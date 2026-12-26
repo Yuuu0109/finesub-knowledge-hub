@@ -292,12 +292,25 @@ def test_disabled_account_loses_existing_session():
     assert m.get('/api/entries').status_code == 401
 
 
-def test_actual_knowledge_round_trip_if_fixture_available():
-    if not os.getenv('REVIEW_KNOWLEDGE_TEST_ROOT'):
-        pytest.skip('Supply an explicit isolated Markdown fixture')
-    root = Path(os.environ['REVIEW_KNOWLEDGE_TEST_ROOT'])
-    if not root.exists():
-        pytest.skip('Local real-world knowledge fixture not available')
+def test_knowledge_round_trip_on_explicit_or_synthetic_fixture(tmp_path):
+    supplied = os.getenv('REVIEW_KNOWLEDGE_TEST_ROOT')
+    if supplied:
+        root = Path(supplied).resolve(strict=True)
+    else:
+        # Never discover a library next to the checkout. A fresh checkout can
+        # exercise the full multi-entry workflow without any outside content.
+        root = tmp_path / 'synthetic'
+        for category in ('common', 'streamer', 'translation'):
+            (root / category).mkdir(parents=True)
+        for number in range(48):
+            name = f'合成条目{number:02}'
+            category = 'streamer' if number % 5 == 0 else 'common'
+            text = document(name).replace('辛苦柑', f'合成别名{number:02}')
+            (root / category / (name + '.md')).write_text(text, encoding='utf-8')
+        (root / 'translation/common-mistake.md').write_text(
+            '# 常见翻译错误\n\n## 精选\n\n- M0001\n\n## 条目\n\n### M0001\n'
+            '- 原文片段: `X`\n- 错误译文: `甲`\n- 正确译文: `乙`\n- 说明: 自制演示\n- 记录时间: 2026-09\n',
+            encoding='utf-8')
     a = client()
     source = {p.relative_to(root).as_posix(): p.read_text(encoding='utf-8-sig') for p in root.rglob('*.md') if '.git' not in p.parts}
     batch = upload(a, source)
@@ -308,7 +321,6 @@ def test_actual_knowledge_round_trip_if_fixture_available():
         approve(a, entry)
     rid = publish(a, rows)
     exported = zip_files(a, rid)
-    (ROOT / 'test-results' / 'native-export.zip').write_bytes(a.get(f'/api/releases/{rid}/download').content)
     projection = root / 'rendered' if (root / 'rendered').is_dir() else root
     for category in ('common', 'streamer'):
         for file in (projection / category).glob('*.md'):
@@ -386,7 +398,8 @@ def test_schema_sync_adds_columns_missing_from_an_existing_database(tmp_path):
     # looked healthy until the first query failed with "no such column".
     legacy = tmp_path / 'legacy.db'
     raw = sqlite3.connect(legacy)
-    for statement in _legacy_ddl({'entries.assignee_id', 'revisions.group_id', 'releases.changes'}):
+    for statement in _legacy_ddl({'entries.assignee_id', 'revisions.group_id', 'releases.changes',
+                                  'revisions.origin', 'users.review_as_id'}):
         raw.execute(statement)
     raw.commit()
     raw.close()
@@ -399,8 +412,10 @@ def test_schema_sync_adds_columns_missing_from_an_existing_database(tmp_path):
         revisions = {column['name'] for column in inspect(connection).get_columns('revisions')}
         releases = {column['name'] for column in inspect(connection).get_columns('releases')}
         indexes = {index['name'] for index in inspect(connection).get_indexes('entries')}
+        users = {column['name'] for column in inspect(connection).get_columns('users')}
     assert {'published_revision', 'assignee_id'} <= entries
-    assert 'group_id' in revisions
+    assert 'review_as_id' in users
+    assert {'group_id', 'origin'} <= revisions
     # NOT NULL column whose only default is a Python-side empty container.
     assert 'changes' in releases
     assert 'ix_entries_assignee_id' in indexes
