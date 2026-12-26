@@ -176,7 +176,7 @@ def assess(db, requested=None):
         if r.category == 'style':
             risks.append('翻译风格')
         if any(row['kind'] == 'document' or '|' in row['before'] + row['after'] or
-               re.match(r'^\[(本名|别名|读音|类型)\]', row['after']) for row in rows):
+               re.match(r'^\[(本名|别名|读音|类型|官方译名)\]', row['after']) for row in rows):
             risks.append('结构、身份或术语')
         if base.get(r.entry_id) != r.base_published:
             risks.append('发布基线冲突')

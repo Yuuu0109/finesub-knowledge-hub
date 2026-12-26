@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import load_only
 
-from . import compat, contributions, native, quick
+from . import compat, contributions, materials, native, quick
 from .db import AccessGate, AccessSession, Asset, Audit, Batch, Decision, Entry, ImportItem, Job, LoginSession, Notice, Release, Review, Revision, User, Workspace, init_db, now
 from .security import access_session, admin, current_user, db_session, hash_password, token_hash, user_view, verify_password
 from .services import admins, audit, compatibility_baseline, confirm_batch, current_revisions, decide, new_revision, notify, prepare_release, publication_candidates, require, revision_view, snapshot, workspace_lock
@@ -608,6 +608,7 @@ def audit_log(page: int = Query(1, ge=1), user=Depends(admin, scope='function'),
 
 app.include_router(quick.router)
 app.include_router(contributions.router)
+app.include_router(materials.router)
 
 DIST = Path(__file__).resolve().parents[2] / 'frontend' / 'dist'
 # Windows registry associations can mark .js as text/plain. Module scripts

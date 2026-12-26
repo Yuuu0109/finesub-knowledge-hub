@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { api, labels, type Release } from "../api";
 import { useApp } from "../context";
+import Materials from "../components/Materials.vue";
 import Comparison from "../components/Comparison.vue";
 type Item = {
   path: string;
@@ -22,6 +23,7 @@ const { settings, user, go, refresh } = useApp();
 const versions = ref<Release[]>([]),
   base = ref(""),
   category = ref("common");
+const selection = ref<{ material: string; title: string; facts: number[] }>();
 const mode = ref("file"),
   source = ref(""),
   path = ref(""),
@@ -40,7 +42,11 @@ const grouped = computed(
     preview.value.items.length > 1,
 );
 const canPreview = computed(() =>
-  mode.value === "file" ? !!file.value : !!path.value.trim(),
+  mode.value === "file"
+    ? !!file.value
+    : mode.value === "material"
+      ? !!selection.value
+      : !!path.value.trim(),
 );
 function reset() {
   preview.value = undefined;
@@ -48,7 +54,7 @@ function reset() {
   submitted.value = 0;
   error.value = "";
 }
-watch([base, mode, category, source, path, file], reset);
+watch([base, mode, category, source, path, file, selection], reset);
 onMounted(async () => {
   try {
     const rows = await api<Release[]>("/releases");
@@ -69,6 +75,10 @@ async function send(submit: boolean) {
     if (mode.value === "file" && file.value) {
       form.append("file", file.value);
       form.append("category", category.value);
+    } else if (mode.value === "material" && selection.value) {
+      form.append("material", selection.value.material);
+      form.append("title", selection.value.title);
+      selection.value.facts.forEach((i) => form.append("facts", String(i)));
     } else form.append("delete_path", path.value.trim());
     if (submit) selected.value.forEach((s) => form.append("selected", s));
     const result = await api(
@@ -124,6 +134,7 @@ async function send(submit: boolean) {
           class="button"
           @click="
             file = undefined;
+            selection = undefined;
             reset();
           "
         >
@@ -160,6 +171,17 @@ async function send(submit: boolean) {
           <button
             type="button"
             class="button"
+            :aria-pressed="mode === 'material'"
+            @click="
+              mode = 'material';
+              selection = undefined;
+            "
+          >
+            公开资料
+          </button>
+          <button
+            type="button"
+            class="button"
             :aria-pressed="mode === 'delete'"
             @click="mode = 'delete'"
           >
@@ -189,6 +211,7 @@ async function send(submit: boolean) {
             JSONL。只选要分享的导出文件，不要上传数据库。缺失文件不会被删除。
           </p>
         </template>
+        <Materials v-else-if="mode === 'material'" v-model="selection" />
         <label v-else
           >已发布的条目路径<input
             v-model="path"

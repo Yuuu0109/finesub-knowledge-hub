@@ -172,6 +172,14 @@ class Review(Base):
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
 
+class Material(Base):
+    __tablename__ = 'material_previews'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    author_id: Mapped[str] = mapped_column(ForeignKey('users.id'))
+    expires: Mapped[int] = mapped_column(Integer, index=True)
+    info: Mapped[dict] = mapped_column(JSON)
+
+
 class QuickVote(Base):
     __tablename__ = 'quick_votes'
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)

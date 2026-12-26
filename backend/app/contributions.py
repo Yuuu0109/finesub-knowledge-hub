@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import select
 
-from . import compat, delta, native, node_markdown
+from . import compat, delta, materials, native, node_markdown
 from .db import Entry, Release, Revision, Workspace, uid
 from .security import current_user, db_session
 from .services import audit, current_revisions, new_revision, require, workspace_lock
@@ -161,6 +161,8 @@ def commit(db, user, items, selected, documents, origin, source, base_id):
 def contribute(action: Literal['preview', 'submit'], base: str = Form('', max_length=32),
                category: Literal['common', 'streamer', 'style'] = Form('common'),
                file: UploadFile | None = File(None), source: str = Form('', max_length=500),
+               material: str = Form('', max_length=32), facts: list[int] = Form(default=[]),
+               title: str = Form('', max_length=100),
                selected: list[str] = Form(default=[]), delete_path: str = Form('', max_length=450),
                user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
     ws = workspace_lock(db) if action == 'submit' else db.get(Workspace, 1)
@@ -169,12 +171,16 @@ def contribute(action: Literal['preview', 'submit'], base: str = Form('', max_le
         raise HTTPException(409, '请选择已发布的基准版本后重新预览')
     baseline = published(db, base_id)
     try:
-        if delete_path and not file:
-            documents, kinds, origin, notices = {delete_path: None}, {}, {'format': '删除提案'}, []
-        elif file and not delete_path:
-            documents, kinds, origin, notices = read_files(file, category, ws.profile, baseline)
-        else:
+        if sum(map(bool, (file, material, delete_path))) != 1:
             raise ValueError('请选择一种提交方式')
+        if material:
+            documents, kinds, origin, notices, evidence = materials.material_documents(
+                db, user, material, facts, title, baseline, ws.profile)
+            source = evidence + ('\n说明 · ' + source if source else '')
+        elif delete_path:
+            documents, kinds, origin, notices = {delete_path: None}, {}, {'format': '删除提案'}, []
+        else:
+            documents, kinds, origin, notices = read_files(file, category, ws.profile, baseline)
         items, duplicates = plan(db, user, ws, base_id, baseline, documents, kinds, origin, source)
     except (ValueError, TypeError, RecursionError) as exc:
         raise HTTPException(422, str(exc)[:500]) from exc
