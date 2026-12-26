@@ -147,6 +147,7 @@ def test_explicit_rendered_folder_selection_and_private_archive_rejection():
     assert inspect([path], stamps(preview)).is_success
     row = a.get('/api/quick/queue').json()['items'][0]
     assert '原生版本待核对' in row['risks']
-    for filename in ['knowledge.sqlite', 'user/config.toml', 'secret.key']:
+    for filename in ['knowledge.sqlite', 'user/config.toml', 'secret.key', '.env', 'user/.keys/notes.md',
+                     'credentials.json', 'knowledge.sqlite-wal', 'nested.zip']:
         result = send(c, compat.make_zip({path: DOC, filename: 'synthetic'}), name='export.zip')
         assert result.status_code == 422

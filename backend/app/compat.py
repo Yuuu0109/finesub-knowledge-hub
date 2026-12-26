@@ -48,7 +48,7 @@ def knowledge_path(path):
     raise ValueError('请保留 streamer、common、style 或 translation 目录；单文件请在上传时选择所属分类')
 
 
-def unpack(filename, data):
+def unpack(filename, data, *, contribution=False):
     safe_path(filename)
     if len(data) > MAX_TOTAL:
         raise ValueError('上传内容超过 30 MB')
@@ -64,7 +64,13 @@ def unpack(filename, data):
                     path = safe_path(item.filename)
                     if stat.S_ISLNK(item.external_attr >> 16):
                         raise ValueError('压缩包不能包含符号链接')
-                    if item.is_dir() or any(p.startswith('.') or p == '__MACOSX' for p in path.split('/')):
+                    if item.is_dir():
+                        continue
+                    hidden = any(p.startswith('.') or p == '__MACOSX' for p in path.split('/'))
+                    if contribution and (hidden or not (path == 'finesub-review-profile.json'
+                                                       or path.lower().endswith(('.md', '.jsonl')))):
+                        raise ValueError('提交包仅接受公开的 Markdown、单份 JSONL 或团队版本声明，请重新打包')
+                    if hidden:
                         continue
                     if path.casefold() in seen:
                         raise ValueError(f'压缩包存在重名文件：{path}')

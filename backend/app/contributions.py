@@ -30,9 +30,7 @@ def read_files(upload, category, profile, baseline):
         raise ValueError('请选择 Markdown、rendered 导出 ZIP 或 JSONL 提案')
     if '/' not in name and name.lower().endswith('.md'):
         name = category + '/' + name
-    files = compat.unpack(name, raw)
-    if any(p.lower().endswith(('.sqlite', '.sqlite3', '.db', '.key', '.pem', '.toml', '.env')) for p, _ in files):
-        raise ValueError('导出包夹带数据库、配置或密钥文件，请只选择 rendered 中可分享的 Markdown')
+    files = compat.unpack(name, raw, contribution=True)
     return parse_sources(files, profile, baseline)
 
 

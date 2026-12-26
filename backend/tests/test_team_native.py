@@ -116,3 +116,26 @@ def test_nonoka_010_knowledge_host_uses_its_own_versions(tmp_path):
     assert '已被其他任务修改' in manage('save', **update)['error']
     assert '[天气] 雨' in manage('read', id=entry_id)['result']['content']
     assert '未知知识库操作' in manage('share_pull')['error']
+
+
+@pytest.mark.skipif(not native.configured('finesub-0.10.0'), reason='Requires pinned standalone FineSub')
+def test_standalone_ingest_dry_run_only_renders_a_prompt(tmp_path):
+    src = Path(os.environ['REVIEW_FS10_SRC']).resolve()
+    root = tmp_path / 'isolated'
+    material = tmp_path / 'material.txt'
+    material.write_text('合成资料：蓝杉的生日在十月。', encoding='utf-8')
+    native.verify('finesub-0.10.0', {'common/蓝杉.md': {'content': '# 蓝杉\n合成角色示例\n## 档案\n- [本名] 蓝杉\n'}},
+                  src=src, target=root)
+    env = {k: v for k, v in os.environ.items() if k.upper() in ('PATH', 'SYSTEMROOT', 'WINDIR')}
+    env.update({k: str(tmp_path) for k in ('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TMP', 'TEMP')})
+    env.update(FINESUB_KNOWLEDGE_ROOT=str(root), PYTHONPATH=str(src), PYTHONUTF8='1', PYTHONNOUSERSITE='1')
+    cli = [sys.executable, '-B', '-m', 'finesub.llm.knowledge', '--root', str(root), 'ingest', '--subject']
+    for subject, ok in (('蓝杉', True), ('不存在的条目', False)):
+        cmd = [*cli, subject, '--material', str(material)]
+        result = subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True, timeout=30, encoding='utf-8')
+        assert (result.returncode == 0) is ok, result.stderr
+        if ok:
+            assert 'dry-run: ingest prompt rendered' in result.stdout
+        else:
+            assert 'create it with ' in result.stderr
+    assert '十月' not in (root / 'rendered/common/蓝杉.md').read_text(encoding='utf-8')
