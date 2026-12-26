@@ -16,6 +16,11 @@ const rows = ref<Release[]>([]),
   rollback = ref<Release | null>(null),
   name = ref(""),
   notes = ref("");
+const rollbackPreview = ref<{
+  parent_id: string;
+  compensating: boolean;
+  items: { entry_id: string; path: string; operation: "new" | "changed" | "deleted"; before: string; after: string }[];
+} | null>(null);
 const latest = computed(()=>rows.value.find(r=>r.current));
 const admin = computed(() => user.value?.role === "admin");
 const eligible = computed(() => candidates.value.filter(c => !c.blockers.length));
@@ -41,15 +46,25 @@ async function load() {
 }
 function startPublish() {
   rollback.value = null;
+  rollbackPreview.value = null;
   name.value = `知识库 · ${new Date().toLocaleDateString("zh-CN")}`;
   notes.value = "";
   publishOpen.value = true;
 }
-function startRollback(row: Release) {
-  rollback.value = row;
-  name.value = `回退至 ${row.name}`;
-  notes.value = "";
-  publishOpen.value = true;
+async function startRollback(row: Release) {
+  if (busy.value || processing.value) return;
+  busy.value = true;
+  try {
+    rollbackPreview.value = await api("/releases/" + row.id + "/rollback-preview");
+    rollback.value = row;
+    name.value = ("回退至 " + row.name).slice(0, 120);
+    notes.value = "";
+    publishOpen.value = true;
+  } catch (e) {
+    toast((e as Error).message, true);
+  } finally {
+    busy.value = false;
+  }
 }
 async function publish() {
   busy.value = true;
@@ -59,6 +74,7 @@ async function publish() {
       notes: notes.value,
       revision_ids: rollback.value ? [] : selected.value,
       rollback_id: rollback.value?.id || null,
+      expected_parent: rollbackPreview.value?.parent_id,
     });
     publishOpen.value = false;
     selected.value = [];
@@ -237,6 +253,7 @@ onUnmounted(() => clearInterval(timer));
         ><button
           v-if="!row.current"
           class="text-button"
+          :disabled="busy || processing || loading"
           @click="startRollback(row)"
         >
           回退到此版本
@@ -257,9 +274,22 @@ onUnmounted(() => clearInterval(timer));
     :title="rollback ? '回退正式知识库' : '创建发布版本'"
     @close="!busy && (publishOpen = false)"
     ><form @submit.prevent="publish">
-      <div v-if="rollback" class="callout">
-        正式知识库将恢复为「{{ rollback.name }}」的完整内容。
-      </div>
+      <template v-if="rollback && rollbackPreview">
+        <div class="callout">
+          请核对恢复到「{{ rollback.name }}」的 {{ rollbackPreview.items.length }} 项变化。
+          <span v-if="rollbackPreview.compensating">
+            确认后将创建补偿修订并重新校验发布。历史版本保持不变，内容不会发往原生共享服务。
+          </span>
+          <span v-else>将沿用旧版回退流程，生成新的兼容包。</span>
+        </div>
+        <section class="rollback-items" aria-label="撤销差异">
+          <details v-for="item in rollbackPreview.items" :key="item.entry_id" :open="item.operation === 'deleted'">
+            <summary>{{ labels[item.operation] }} · {{ item.path }}</summary>
+            <strong>当前内容</strong><pre>{{ item.before || '无' }}</pre>
+            <strong>恢复后</strong><pre>{{ item.after || '无' }}</pre>
+          </details>
+        </section>
+      </template>
       <label>版本名称<input v-model="name" required maxlength="120" /></label
       ><label
         >发布说明<textarea
@@ -289,6 +319,9 @@ onUnmounted(() => clearInterval(timer));
 </template>
 
 <style scoped>
+.rollback-items {max-height:36vh; overflow:auto; overflow-wrap:anywhere;}
+.rollback-items summary {padding:12px 0; cursor:pointer; font-weight:600;}
+.rollback-items pre {white-space:pre-wrap; font:inherit; margin:6px 0 12px; color:var(--ink-2);}
 .team-version {padding:20px; margin-bottom:20px; overflow-wrap:anywhere;}
 .team-version p,.package-info p {margin:9px 0; line-height:1.65; color:var(--ink-2);}
 .package-info {max-width:100%; overflow-wrap:anywhere;}

@@ -5,7 +5,7 @@ from collections import Counter
 from fastapi import HTTPException
 from sqlalchemy import select, update
 
-from . import compat
+from . import compat, node_markdown
 from .db import Asset, Audit, Batch, Decision, Entry, ImportItem, Job, Notice, Release, Review, Revision, User, Workspace
 
 
@@ -198,7 +198,67 @@ def publication_candidates(db):
     return result
 
 
-def prepare_release(db, user, name, notes, revision_ids=None, rollback_id=None):
+def rollback_plan(db, ws, old, *, show_content=False):
+    """Compare immutable releases. Never replace pending work to restore a package."""
+    if old.status != 'ready' or old.profile != ws.profile or old.id == ws.latest_release:
+        raise HTTPException(409, '请选择同一引擎的历史成功版本')
+    base = snapshot(db)
+    items = []
+    for eid in sorted(base.keys() | old.snapshot.keys()):
+        prior, desired = base.get(eid), old.snapshot.get(eid)
+        if prior == desired:
+            continue
+        before = db.get(Revision, prior) if prior else None
+        after = db.get(Revision, desired) if desired else None
+        if (prior and not before) or (desired and not after):
+            raise HTTPException(409, '历史版本记录不全，无法安全撤销')
+        if before and after and (before.path, before.digest, before.kind) == (after.path, after.digest, after.kind):
+            continue
+        entry = require(db, Entry, eid)
+        if ws.profile in node_markdown.MODERN:
+            if (entry.current_revision != entry.published_revision or
+                    prior and prior != entry.published_revision or after and after.path != entry.path):
+                raise HTTPException(409, f'「{entry.path}」存在未合并修订或改名，请先人工处理')
+        items.append({'entry_id': eid, 'path': (after or before).path, 'prior': prior, 'desired': desired,
+                      'operation': 'deleted' if not desired else 'changed' if prior else 'new'})
+        if show_content:
+            items[-1].update(before=before.content if before else '', after=after.content if after else '')
+    if not items:
+        raise HTTPException(409, '与当前版本没有内容差异')
+    return {'parent_id': ws.latest_release, 'compensating': ws.profile in node_markdown.MODERN, 'items': items}
+
+
+def compensate(db, ws, release):
+    """Create new *review* revisions in the worker transaction. Native history stays native."""
+    old = require(db, Release, release.rollback_of)
+    changes = rollback_plan(db, ws, old)['items']
+    target, ids = snapshot(db), []
+    actor = require(db, User, release.author_id)
+    if not actor.active or actor.role != 'admin':
+        raise ValueError('发起撤销的管理员已停用')
+    for item in changes:
+        eid = item['entry_id']
+        previous = require(db, Revision, item['desired'] or item['prior'])
+        deleted = item['operation'] == 'deleted'
+        rev = new_revision(db, require(db, Entry, eid), '' if deleted else previous.content, actor,
+                           previous.source, kind_hint=previous.kind,
+                           operation='delete' if deleted else 'upsert')
+        rev.status = 'approved'
+        rev.origin = {**previous.origin, 'matched': False, 'rollback_of': old.id,
+                      'restored_from': item['desired'], 'base': release.parent_id}
+        db.add(Decision(revision_id=rev.id, author_id=actor.id, status='approved',
+                        reason=release.notes.strip() or '管理员确认历史版本差异并发布补偿修订'))
+        audit(db, actor, 'release.compensate', rev.id, **item, release=release.id)
+        ids.append(rev.id)
+        if deleted:
+            target.pop(eid)
+        else:
+            target[eid] = rev.id
+    release.snapshot, release.changes = target, ids
+    db.flush()
+
+
+def prepare_release(db, user, name, notes, revision_ids=None, rollback_id=None, expected_parent=None):
     ws = workspace_lock(db)
     if db.scalar(select(Release.id).where(Release.status.in_(['queued', 'processing']))):
         raise HTTPException(409, '已有发布任务正在执行，请稍后再试')
@@ -211,6 +271,10 @@ def prepare_release(db, user, name, notes, revision_ids=None, rollback_id=None):
             raise HTTPException(409, '历史版本规则不同，请先核对引擎，不能跨版本回退')
         if old.status != 'ready':
             raise HTTPException(409, '只能回退到成功的历史发布版本')
+        if ws.profile in node_markdown.MODERN:
+            if not expected_parent or expected_parent != ws.latest_release:
+                raise HTTPException(409, '请核对当前发布基准及撤销差异后确认')
+            rollback_plan(db, ws, old)
         target = dict(old.snapshot)
     else:
         selected = set(revision_ids or [])

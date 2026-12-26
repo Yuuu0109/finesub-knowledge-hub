@@ -8,7 +8,7 @@ from sqlalchemy import delete, select, update
 
 from . import compat, native, node_markdown
 from .db import Asset, Audit, Batch, Decision, Entry, ImportItem, Job, Release, Review, QuickVote, Revision, Session, Workspace, init_db, now
-from .services import admins, current_revisions, export_baseline, notify, published_revision_ids, workspace_lock
+from .services import admins, compensate, current_revisions, export_baseline, notify, published_revision_ids, workspace_lock
 
 log = logging.getLogger('finesub-review.worker')
 
@@ -80,6 +80,8 @@ def publish(db, release):
         raise ValueError('校验规则在排队期间发生变化，请重新创建发布')
     if ws.latest_release != release.parent_id:
         raise ValueError('发布基线已经变化，请重新创建发布')
+    if release.rollback_of and release.profile in node_markdown.MODERN:
+        compensate(db, ws, release)
     if not release.rollback_of:
         satisfied = set(release.changes) | published_revision_ids(db)
         for rid in release.changes:
@@ -106,12 +108,14 @@ def publish(db, release):
         report['verification'] = report['native']['verification']
     before = parent_release.snapshot if parent_release else {}
     differences = []
+    removed = dict(db.execute(select(Revision.entry_id, Revision.id).where(
+        Revision.id.in_(release.changes), Revision.operation == 'delete')).all())
     for entry_id in sorted(before.keys() | release.snapshot.keys()):
         old, new = before.get(entry_id), release.snapshot.get(entry_id)
         if old != new:
             revision = db.get(Revision, new or old)
             differences.append({'path': revision.path, 'operation': 'deleted' if not new else 'changed' if old else 'new',
-                                'revision_id': new or old})
+                                'revision_id': new or removed.get(entry_id, old)})
     release.artifact = compat.make_zip(files)
     if report.get('native'):
         compat.package_records(release.artifact, release.profile)
@@ -141,7 +145,7 @@ def publish(db, release):
     release.status = 'ready'
     ws.latest_release = release.id
     for entry in db.scalars(select(Entry)).all():
-        if release.rollback_of or entry.id in release.snapshot:
+        if entry.id in release.snapshot or (release.rollback_of and release.profile not in node_markdown.MODERN):
             entry.published_revision = release.snapshot.get(entry.id)
     for rid in release.changes:
         revision = db.get(Revision, rid)

@@ -2,6 +2,9 @@
 
 A directory owned by this helper contains immutable native stores and a small
 atomic selection file. It never rewrites a live or personal knowledge root.
+--remote is an explicit, read-only pull of a PUBLIC snapshot. A signature
+authenticates data, it does not give the endpoint access control. This tool
+never uses a default remote, registers, pushes, publishes or loads private keys.
 """
 import argparse
 from contextlib import ExitStack
@@ -246,7 +249,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--package', type=Path)
     mode.add_argument('--snapshot', type=Path)
-    mode.add_argument('--remote', help='FineSub share server URL. Read-only conditional GETs only.')
+    mode.add_argument('--remote', help='Explicit public FineSub share URL. No built-in default or membership auth.')
     mode.add_argument('--rollback', action='store_true')
     mode.add_argument('--status', action='store_true')
     try:

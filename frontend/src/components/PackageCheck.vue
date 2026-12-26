@@ -61,6 +61,11 @@ async function check(file?: File) {
       --status 查询已切换的版本。
     </p>
     <p v-else>此包仅供查阅。当前没有经过验证的 Nonoka 自动写入入口。</p>
+    <p>
+      团队包需要登录审核站下载。FineSub 原生 /snapshot
+      默认可匿名读取，验签不能保密。
+      私有内容请勿发往公开端点。拉取公开快照时须明确指定服务地址和可信公钥。
+    </p>
   </details>
 </template>
 

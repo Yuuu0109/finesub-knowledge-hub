@@ -6,6 +6,7 @@ default server, in a separate temporary WebView2 profile.
 """
 import argparse
 from contextlib import contextmanager
+import gzip
 from hashlib import sha256
 import json
 import os
@@ -156,6 +157,12 @@ def web(browser, origin, captures, metrics):
         author = new(390, 844)
         metrics['browser_load_ms'] = author.evaluate(
             'Math.round(performance.getEntriesByType("navigation")[0].loadEventEnd)')
+        resources = author.evaluate('performance.getEntriesByType("resource").map(item => new URL(item.name).pathname)')
+        paths = {DIST / 'index.html'} | {
+            DIST / 'assets' / Path(path).name for path in resources if path.startswith('/assets/')}
+        for label, assets in [('review', paths), ('dist', {p for p in DIST.rglob('*') if p.is_file()})]:
+            metrics[label + '_bytes'] = sum(p.stat().st_size for p in assets)
+            metrics[label + '_gzip_bytes'] = sum(len(gzip.compress(p.read_bytes(), 6)) for p in assets)
         capture(author, captures, 'phone-empty')
         author.locator('.finish').get_by_text('提交改动').click()
         choose_file(author)
@@ -233,6 +240,29 @@ def web(browser, origin, captures, metrics):
         expect(member.locator('.check-result')).to_contain_text('与当前版本一致')
         picker.set_input_files({'name': 'bad.zip', 'mimeType': 'application/zip', 'buffer': b'invalid'})
         expect(member.locator('.check-result')).to_contain_text('未匹配')
+        # An explicit self-review by one administrator and compensating publication.
+        navigate(admin, '提交改动')
+        choose_file(admin, '云岸.md', DOC.replace('晴', '雪').encode())
+        submit(admin)
+        navigate(admin, '待确认')
+        button(admin, '确认此项').click()
+        button(admin, '最终确认').click()
+        admin.get_by_text('待审队列已清空').wait_for()
+        button(admin, '去发布').click()
+        admin.get_by_text('选择全部可发布变更（1）').click()
+        button(admin, '创建发布 · 1').click()
+        button(admin, '确认并生成发布包').click()
+        expect(admin.locator('.package-info')).to_have_count(2, timeout=30000)
+        button(admin, '回退到此版本').click()
+        admin.locator('.rollback-items summary').click()
+        expect(admin.locator('.rollback-items pre').first).to_contain_text('[天气] 雪')
+        expect(admin.locator('.rollback-items pre').last).to_contain_text('[天气] 晴')
+        capture(admin, captures, 'web-compensation')
+        admin.get_by_placeholder('回退原因').fill('隔离演示，确认还原合成场景')
+        button(admin, '确认回退并生成版本').click()
+        expect(admin.locator('.package-info')).to_have_count(3, timeout=30000)
+        expect(admin.locator('.team-version h2')).to_contain_text('回退至')
+        metrics['compensation'] = 'ok'
         navigate(author, '提交改动')
         choose_file(author)
         author.get_by_text('没有新变化，无需提交。').wait_for()

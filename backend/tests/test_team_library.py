@@ -7,7 +7,11 @@ import sys
 
 import pytest
 from app import compat
-from app.db import Release, Session
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.db import Audit, Decision, Entry, Release, Revision, Session
+from app.main import app
 from app.worker import run_once
 from test_workflow import approve, client, isolated_database, latest, publish, upload
 
@@ -68,16 +72,84 @@ def test_package_publish_download_stage_lock_and_rollback(tmp_path, monkeypatch)
     assert tool(tmp_path, '--rollback', '--apply')['rollback'] == str(one)
     assert tool(tmp_path, '--status')['current'] == str(one)
     assert a.post('/api/releases', json={'name':'恢复', 'rollback_id':first, 'revision_ids':[latest(a)['id']]}).status_code == 422
-    assert a.post('/api/releases', json={'name':'恢复', 'rollback_id':first}).is_success
+    assert TestClient(app).get(f'/api/releases/{first}/package').status_code == 401
+    preview = f'/api/releases/{first}/rollback-preview'
+    assert m.get(preview).status_code == 403
+    plan = a.get(preview).json()
+    assert plan['parent_id'] == second and plan['compensating']
+    item = plan['items'][0]
+    assert item['before'] == text.replace('晴', '雨') and item['after'] == text
+    action = {'name': '恢复', 'notes': '已核对', 'rollback_id': first}
+    assert a.post('/api/releases', json=action).status_code == 409
+    assert a.post('/api/releases', json={**action, 'expected_parent': first}).status_code == 409
+    assert a.post('/api/releases', json={**action, 'expected_parent': second}).is_success
     assert run_once()
     row = m.get('/api/releases').json()[0]
     assert row['current'] and row['parent_id'] == second and row['rollback_of'] == first
     assert row['report']['delta'][0]['operation'] == 'changed'
+    rid = row['report']['delta'][0]['revision_id']
+    assert rid not in (item['prior'], item['desired'])
+    with Session.begin() as db:
+        revision = db.get(Revision, rid)
+        assert revision.parent_id == item['prior'] and revision.content == text
+        assert db.get(Release, first).snapshot[item['entry_id']] == item['desired']
+        assert db.scalar(select(Decision).where(Decision.revision_id == rid)).reason == '已核对'
+        assert db.scalar(select(Audit).where(Audit.target_id == rid, Audit.action == 'release.compensate'))
+    assert a.get(preview).status_code == 409  # no effective difference
     (one / 'rendered/common/云岸.md').write_text('本地未合并内容', encoding='utf-8')
     assert '本地更改' in tool(tmp_path, *args, '--apply', success=False)
     with Session.begin() as db:
         db.get(Release, second).artifact = b'corrupt synthetic bytes'
     assert m.get(f'/api/releases/{second}/package').status_code == 409
+
+
+def test_compensation_restores_deletes_and_preserves_pending_on_failure(monkeypatch):
+    from test_contributions import DOC, send, stamps
+
+    a = client()
+    a.put('/api/settings', json={'name': '隔离', 'profile': PROFILE})
+    upload(a, {'common/彩舟.md': DOC, 'common/小岛.md': DOC.replace('彩舟', '小岛')})
+    entries = a.get('/api/entries').json()['items']
+    for r in entries:
+        approve(a, r)
+    first = publish(a, entries)
+    opts = {'delete_path': 'common/彩舟.md'}
+    preview = send(a, None, first, extra=opts)
+    assert send(a, None, first, stamps(preview), extra=opts).is_success
+    deleted = next(r for r in a.get('/api/entries').json()['items'] if r['operation'] == 'delete')
+    approve(a, deleted)
+    second = publish(a, [deleted])
+    entry_id = deleted['entry_id']
+
+    def restore(target, base, operation):
+        plan = a.get(f'/api/releases/{target}/rollback-preview').json()
+        assert plan['parent_id'] == base
+        assert len(plan['items']) == 1 and plan['items'][0]['operation'] == operation
+        task = a.post('/api/releases', json={'name': '核对撤销', 'rollback_id': target, 'expected_parent': base})
+        assert task.is_success, task.text
+        assert run_once()
+        return a.get('/api/releases').json()[0]
+
+    with monkeypatch.context() as env:
+        env.delenv('REVIEW_FS10_SRC')
+        assert restore(first, second, 'new')['status'] == 'failed'
+    with Session.begin() as db:
+        assert db.get(Entry, entry_id).current_revision == deleted['id']
+        assert not db.scalar(select(Audit).where(Audit.action == 'release.compensate'))
+    restored = restore(first, second, 'new')
+    assert restored['current'] and restored['count'] == 2
+    removed = restore(second, restored['id'], 'deleted')
+    assert removed['current'] and removed['count'] == 1
+    with Session.begin() as db:
+        final = db.get(Entry, entry_id)
+        assert final.current_revision == final.published_revision == removed['report']['delta'][0]['revision_id']
+        assert db.get(Revision, final.current_revision).operation == 'delete'
+    again = restore(first, removed['id'], 'new')
+    assert again['current'] and again['count'] == 2
+    updated = DOC.replace('车站', '码头')
+    assert send(a, updated, again['id'], stamps(send(a, updated, again['id']))).is_success
+    assert a.get(f'/api/releases/{second}/rollback-preview').status_code == 409
+    assert a.post('/api/releases', json={'name': '冲突', 'rollback_id': second, 'expected_parent': again['id']}).status_code == 409
 
 
 def test_native_push_review_signature_and_pull(tmp_path, monkeypatch):
@@ -147,6 +219,8 @@ def test_native_http_share_and_conditional_update(tmp_path, monkeypatch):
     try:
         url = f'http://127.0.0.1:{httpd.server_port}'
         flags = ['--remote', url, '--trusted-key', pub]
+        assert '--remote' in tool(tmp_path, '--apply', success=False)
+        assert '可信公钥' in tool(tmp_path, '--remote', '/', '--trusted-key', pub, success=False)
         assert '可信公钥' in tool(tmp_path, '--remote', url, success=False)
         assert '可信公钥' in tool(tmp_path, '--remote', url + '?key=test', '--trusted-key', pub, success=False)
         token = share.register(url)
@@ -168,7 +242,9 @@ def test_native_http_share_and_conditional_update(tmp_path, monkeypatch):
             finally:
                 KnowledgeRepo.forget(root)
             if not index:
+                # Anonymous GET is allowed by upstream. A valid signature is not access control.
                 old = share.fetch_snapshot(url)
+                assert old['content']['nodes']
                 assert '未切换' in tool(tmp_path, '--remote', url, '--trusted-key', other, '--apply', success=False)
                 assert tool(tmp_path, *flags)['dry_run']
                 assert not (tmp_path / 'team').exists()

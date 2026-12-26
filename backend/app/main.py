@@ -20,7 +20,7 @@ from sqlalchemy.orm import load_only
 from . import compat, contributions, materials, native, quick
 from .db import AccessGate, AccessSession, Asset, Audit, Batch, Decision, Entry, ImportItem, Job, LoginSession, Notice, Release, Review, Revision, User, Workspace, init_db, now
 from .security import access_session, admin, current_user, db_session, hash_password, token_hash, user_view, verify_password
-from .services import admins, audit, compatibility_baseline, confirm_batch, current_revisions, decide, new_revision, notify, prepare_release, publication_candidates, require, revision_view, snapshot, workspace_lock
+from .services import admins, audit, compatibility_baseline, confirm_batch, current_revisions, decide, new_revision, notify, prepare_release, publication_candidates, require, revision_view, rollback_plan, snapshot, workspace_lock
 
 
 @asynccontextmanager
@@ -121,6 +121,7 @@ class ReleasePayload(Payload):
     notes: str = Field(default='', max_length=10000)
     revision_ids: list[str] = Field(default_factory=list, max_length=2000)
     rollback_id: str | None = None
+    expected_parent: str | None = Field(default=None, max_length=32)
 
 
 class ResolutionPayload(Payload):
@@ -591,9 +592,14 @@ def release_candidates(user=Depends(admin, scope='function'), db=Depends(db_sess
     return publication_candidates(db)
 
 
+@app.get('/api/releases/{release_id}/rollback-preview')
+def rollback_preview(release_id: str, user=Depends(admin, scope='function'), db=Depends(db_session, scope='function')):
+    return rollback_plan(db, db.get(Workspace, 1), require(db, Release, release_id), show_content=True)
+
+
 @app.post('/api/releases')
 def release(body: ReleasePayload, user=Depends(admin, scope='function'), db=Depends(db_session, scope='function')):
-    result = prepare_release(db, user, body.name, body.notes, body.revision_ids, body.rollback_id)
+    result = prepare_release(db, user, body.name, body.notes, body.revision_ids, body.rollback_id, body.expected_parent)
     return {'id': result.id, 'status': result.status}
 
 

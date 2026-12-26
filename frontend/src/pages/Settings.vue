@@ -47,6 +47,7 @@ const actions: Record<string, string> = {
   "review.decide": "管理员裁决",
   "release.request": "创建发布任务",
   "release.complete": "完成发布",
+  "release.compensate": "按历史版本生成补偿修订",
   "release.download": "下载发布包",
   "job.retry": "重试后台任务",
 };
