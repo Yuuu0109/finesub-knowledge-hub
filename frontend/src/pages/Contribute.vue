@@ -101,6 +101,7 @@ async function send(submit: boolean) {
       )
         selected.value = [];
     }
+    window.scrollTo({ top: 0, behavior: "instant" });
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -143,7 +144,7 @@ async function send(submit: boolean) {
       </div>
     </section>
     <template v-else>
-      <fieldset class="panel block" :disabled="busy">
+      <fieldset v-show="!preview" class="panel block" :disabled="busy">
         <div class="field-grid">
           <label
             >当前知识库<strong>{{ settings.name }}</strong></label
@@ -234,10 +235,21 @@ async function send(submit: boolean) {
       </fieldset>
       <p v-if="error" role="alert" class="form-error">{{ error }}</p>
       <section v-if="preview" class="panel block">
-        <h2>
+        <div class="line preview-head">
+          <h2>核对差异</h2>
+          <button class="button small" :disabled="busy" @click="reset">
+            调整提交
+          </button>
+        </div>
+        <p>
+          {{ settings.name }} ·
+          {{ base ? "基准 " + base.slice(0, 8) : "首次提交" }}
+        </p>
+        <p>
           {{ preview.origin.format }} ·
           {{ preview.origin.profile || "版本未声明" }}
-        </h2>
+          {{ file && mode === "file" ? " · " + file.name : "" }}
+        </p>
         <p v-for="note in preview.notices" :key="note" class="callout">
           {{ note }}
         </p>
@@ -368,9 +380,10 @@ summary {
   cursor: pointer;
   padding: 9px 0;
 }
+.preview-head {
+  justify-content: space-between;
+}
 footer {
-  position: sticky;
-  bottom: 0;
   padding: 12px 0;
   background: var(--surface-1);
   justify-content: space-between;

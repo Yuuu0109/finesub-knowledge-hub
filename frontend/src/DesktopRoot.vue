@@ -23,7 +23,7 @@ async function connect() {
     selectServer(value);
     const resumeKey = scopedDraftKey("finesub-update-route");
     const resume = localStorage.getItem(resumeKey);
-    if (resume && /^#\/(dashboard|entries|mine|review|imports|releases|streamer)([/?]|$)/.test(resume)) location.hash = resume;
+    if (resume && /^#\/(quick|contribute|dashboard|entries|mine|review|imports|releases|streamer|settings)([/?]|$)/.test(resume)) location.hash = resume;
     localStorage.removeItem(resumeKey);
     address.value = value;
     connected.value = true;

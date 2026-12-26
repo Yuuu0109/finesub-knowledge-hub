@@ -136,6 +136,7 @@ try {
             const data = {
               '/api/users': [user], '/api/notices': [], '/api/settings': { name: 'FineSub 知识库' },
               '/api/auth/me': { user, csrf: 'fixture' },
+              '/api/quick/queue': { total: 0, risk: 0, count: 0, items: [] },
               '/api/dashboard': { total: 128, counts: { pending: 24, needs_changes: 6 }, pending_publish: 12, reviews: 86, recent_batches: [] },
               '/api/entries': { items: [entry], total: 1 },
             };
@@ -285,9 +286,11 @@ try {
   await see('已安装 · 重启生效');
   assert.equal(await page.evaluate(() => window.counts.install), 2, 'reopening must not install again');
   await click('稍后重启');
-  await page.evaluate(() => { location.hash = '#/dashboard'; });
+  await page.evaluate(() => { location.hash = '#/quick'; });
   await page.getByLabel('访问口令', { exact: true }).fill('test-passphrase');
   await click('进入知识库');
+  await page.getByRole('heading', { name: '待确认', exact: true }).waitFor();
+  await click('工作台');
   await page.getByRole('heading', { name: '工作台', exact: true }).waitFor();
   await page.screenshot({ path: join(evidence, 'dashboard.png'), fullPage: true });
   await page.keyboard.press('Control+k');

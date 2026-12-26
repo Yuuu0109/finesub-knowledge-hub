@@ -185,7 +185,9 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
         <template v-else-if="!error">
           <h2>{{ deck.total ? "这一轮答完了" : "暂无需要你判断的改动" }}</h2>
           <p>自己的提交会留给其他成员和管理员审核。</p>
-          <button class="button primary" @click="go('contribute')">提交改动</button>
+          <button class="button primary" @click="go('contribute')">
+            提交改动
+          </button>
           <button class="button" @click="go('releases')">查看团队版本</button>
         </template>
       </div>
@@ -257,6 +259,10 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
   white-space: nowrap;
 }
 progress {
+  appearance: none;
+  border: none;
+  background: var(--line-1);
+  border-radius: 9px;
   flex: 1;
   min-width: 30px;
   width: auto;
@@ -313,6 +319,7 @@ progress::-webkit-progress-value {
   border-radius: 0 0 var(--r-lg) var(--r-lg);
 }
 .answers .button {
+  touch-action: manipulation;
   flex: 1;
   min-height: 54px;
   font-size: 16px;
