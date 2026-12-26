@@ -1,6 +1,9 @@
 """Synthetic modern profile probes. No implicit checkouts or knowledge directories."""
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -66,3 +69,50 @@ def test_native_validation_and_publication(profile, tmp_path):
     other = next(p for p in grammar.MODERN if p != profile)
     with pytest.raises(ValueError, match='版本不同'):
         native.verify(other, {}, src=Path(os.environ[native.SOURCES[profile]]))
+
+
+def test_nonoka_010_knowledge_host_uses_its_own_versions(tmp_path):
+    """Exercise the real package process. Never target a running Nonoka or its data."""
+    if not native.configured('finesub-0.9.0'):
+        pytest.skip('Set REVIEW_FS09_SRC to the bundled Nonoka Sub X 0.10.0 src')
+    src = Path(os.environ['REVIEW_FS09_SRC']).resolve()
+    if not (src.parent / 'UPSTREAM.json').is_file():
+        pytest.skip('This check requires the Nonoka bundle, not standalone FineSub')
+    adapter = src.parent / 'adapter'
+    profile = 'finesub-0.9.0'
+    root = tmp_path / 'isolated-team'
+    content = '# 松林\n合成地点。\n## 背景\n- [天气] 晴\n'
+    report = native.verify(profile, {'common/松林.md': {'content': content}}, target=root)
+    assert report['engine'] == 'nonoka/finesub-knowledge'
+    assert report['commit'] == grammar.MODERN[profile]
+    assert not report['shared_snapshot']
+    run = tmp_path / 'run'
+    run.mkdir()
+
+    def manage(action, **fields):
+        env = {k: v for k, v in os.environ.items() if k.upper() in ('PATH', 'SYSTEMROOT', 'WINDIR')}
+        env.update({k: str(tmp_path) for k in ('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TMP', 'TEMP')})
+        context = {'paths': {'run': str(run), 'state_file': str(run / 'state.json'), 'knowledge_root': str(root)}}
+        frames = [{'context': context}, {'op': 'manage', 'request': {'action': action, **fields}}]
+        proc = subprocess.run(
+            [sys.executable, '-B', '-I', '-X', 'utf8', '-c',
+             'import runpy, sys; sys.path[:0] = sys.argv[1:]; '
+             'runpy.run_module("finesub_knowledge_host", run_name="__main__")', str(adapter), str(src)],
+            cwd=tmp_path, env=env, input=''.join(json.dumps(frame) + '\n' for frame in frames),
+            capture_output=True, timeout=30, encoding='utf-8')
+        assert proc.returncode == 0, proc.stderr
+        response = json.loads(proc.stdout)
+        assert response['type'] == 'result', response
+        return response['payload']
+
+    listing = manage('list')['result']
+    assert len(listing['entries']) == 1 and listing['entries'][0]['name'] == '松林'
+    entry_id = listing['entries'][0]['id']
+    original = manage('read', id=entry_id)['result']
+    assert '[天气] 晴' in original['content']
+    update = {'id': entry_id, 'version': original['version'], 'content': original['content'].replace('晴', '雨')}
+    saved = manage('save', **update)['result']
+    assert not saved['warnings'] and saved['rev'] > original['rev']
+    assert '已被其他任务修改' in manage('save', **update)['error']
+    assert '[天气] 雨' in manage('read', id=entry_id)['result']['content']
+    assert '未知知识库操作' in manage('share_pull')['error']
