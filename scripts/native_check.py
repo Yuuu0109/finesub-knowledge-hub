@@ -166,8 +166,12 @@ def verify_archive(archive_path, profile):
         if profile == 'auto':
             modern = any(compat.is_node_markdown(p.read_text(encoding='utf-8')) for c in node_markdown.CATEGORIES for p in (root / c).glob('*.md') if p.name != 'index.md')
             profile = node_markdown.profile_for_schema(SCHEMA_VERSION, actual) if modern or (root / 'style').exists() else 'legacy-preserve'
-        if profile in node_markdown.NODE_PROFILES and actual and node_markdown.profile_for_schema(SCHEMA_VERSION, actual) != profile:
-            raise ValueError('原生引擎版本与发布包不匹配')
+        if profile in node_markdown.NODE_PROFILES:
+            required = node_markdown.NODE_PROFILES[profile]['schema']
+            if SCHEMA_VERSION != required:
+                raise ValueError(f'{profile} 要求 schema {required}，实际引擎为 {SCHEMA_VERSION}')
+            if not actual or node_markdown.profile_for_schema(SCHEMA_VERSION, actual) != profile:
+                raise ValueError('原生引擎版本未知或与发布包不匹配')
         if profile in node_markdown.MODERN:
             paths = [p for c in node_markdown.CATEGORIES for p in (root / c).glob('*.md')]
             kinds = compat.index_types([(p.relative_to(root).as_posix(), p.read_bytes()) for p in paths])
