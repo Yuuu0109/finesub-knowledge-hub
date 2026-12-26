@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from . import compat, delta, native, node_markdown
-from .db import Entry, QuickVote, Review, Revision, Workspace
+from .db import Entry, QuickVote, Review, Revision, User, Workspace
 from .security import admin, current_user, db_session
 from .services import (audit, compatibility_baseline, current_revisions, decide, new_revision, require,
                        revision_view, snapshot, workspace_lock)
@@ -67,6 +67,8 @@ def parts(db, r):
             rows = delta.changes(old.content if old else '', r.content)
         except ValueError:
             rows = []
+        if old and old.kind != r.kind:
+            rows.append({'section': '索引类型', 'kind': 'document', 'before': old.kind, 'after': r.kind})
         if old and old.path != r.path:
             rows.insert(0, {'section': '路径', 'kind': 'document', 'before': old.path, 'after': r.path})
         if not rows:
@@ -83,39 +85,70 @@ def votes_for(db, ids):
     return grouped
 
 
+def identities(db):
+    return dict(db.execute(select(User.id, User.review_as_id).where(User.review_as_id.is_not(None))).all())
+
+
+def linked_ids(db, user):
+    key = user.review_as_id or user.id
+    return {key, user.id, *db.scalars(select(User.id).where(User.review_as_id == key))}
+
+
+def independent_counts(db, revisions):
+    if not revisions:
+        return {}
+    links = identities(db)
+    authors = {r.id: links.get(r.author_id, r.author_id) for r in revisions}
+    written = select(Review.revision_id, Review.author_id).where(
+        Review.revision_id.in_(authors.keys()), Review.verdict != 'reply')
+    short = select(QuickVote.revision_id, QuickVote.author_id).where(QuickVote.revision_id.in_(authors.keys()))
+    people = {(rid, links.get(uid, uid)) for rid, uid in db.execute(written.union(short))}
+    return Counter(rid for rid, uid in people if authors[rid] != uid)
+
+
 @router.get('/cards')
 def cards(user=member, db=session):
+    same = linked_ids(db, user)
     pending_revs = db.scalars(select(Revision).join(Entry, Entry.current_revision == Revision.id)
-                              .where(Revision.status == 'pending', Revision.author_id != user.id)
+                              .where(Revision.status == 'pending', Revision.author_id.not_in(same))
                               .order_by(Revision.created_at, Revision.id)).all()
     ids = [r.id for r in pending_revs]
     completed = set(db.scalars(select(Review.revision_id).where(
-        Review.revision_id.in_(ids), Review.author_id == user.id, Review.verdict != 'reply')))
-    voted = set(db.execute(select(QuickVote.revision_id, QuickVote.part).where(
-        QuickVote.revision_id.in_(ids), QuickVote.author_id == user.id)).all())
-    items, total, done = [], 0, 0
+        Review.revision_id.in_(ids), Review.author_id.in_(same), Review.verdict != 'reply')))
+    voted = db.scalars(select(QuickVote).where(QuickVote.revision_id.in_(ids), QuickVote.author_id.in_(same))
+                       .order_by(QuickVote.created_at.desc(), QuickVote.id.desc())).all()
+    last = next((v for v in voted if v.author_id == user.id and v.revision_id not in completed), None)
+    answered = {(v.revision_id, v.part) for v in voted}
+    items, total, done, previous = [], 0, 0, None
     for r in pending_revs:
         for row in parts(db, r):
             total += 1
-            if r.id in completed or (r.id, row['part']) in voted:
+            if r.id in completed or (r.id, row['part']) in answered:
                 done += 1
+                if last and last.revision_id == r.id and last.part == row['part']:
+                    previous = {'id': last.id, 'card': card_view(r, row)}
             elif len(items) < 12:
-                items.append({**revision_view(r), **row, 'context': r.summary if row['section'] != '简介' else ''})
-    return {'items': items, 'total': total, 'done': done}
+                items.append(card_view(r, row))
+    return {'items': items, 'total': total, 'done': done, 'previous': previous}
+
+
+def card_view(r, row):
+    return {**revision_view(r), **row, 'context': r.summary if row['section'] != '简介' else ''}
 
 
 @router.post('/vote')
 def vote(body: Answer, user=member, db=session):
     workspace_lock(db)
     r = pending(db, body.revision_id)
-    if r.author_id == user.id:
+    same = linked_ids(db, user)
+    if r.author_id in same:
         raise HTTPException(403, '提交人不能为自己的修订投票')
     if not any(p['part'] == body.part for p in parts(db, r)):
         raise HTTPException(409, '题目已变化')
     existing = db.scalar(select(QuickVote).where(QuickVote.revision_id == r.id,
-                         QuickVote.part == body.part, QuickVote.author_id == user.id))
+                         QuickVote.part == body.part, QuickVote.author_id.in_(same)))
     if existing or db.scalar(select(Review.id).where(Review.revision_id == r.id,
-                              Review.author_id == user.id, Review.verdict != 'reply')):
+                              Review.author_id.in_(same), Review.verdict != 'reply')):
         raise HTTPException(409, '已经回答过，请先撤回')
     v = QuickVote(author_id=user.id, **body.model_dump())
     db.add(v)
@@ -155,6 +188,7 @@ def assess(db, requested=None):
     ids = [r.id for r in selected]
     if not ids:
         return []
+    links = identities(db)
     votes = votes_for(db, ids)
     records = defaultdict(list)
     for review in db.scalars(select(Review).where(Review.revision_id.in_(ids), Review.verdict != 'reply')):
@@ -169,6 +203,8 @@ def assess(db, requested=None):
         rows = parts(db, r)
         if r.operation == 'delete' or any(not row['after'] for row in rows):
             risks.append('删除')
+        if r.origin.get('edited_from'):
+            risks.append('手工修订')
         if r.origin.get('format') == 'FineSub JSONL':
             risks.append('原生提案')
         if r.group_id or len(rows) > (1 if r.base_published else 5):
@@ -198,22 +234,25 @@ def assess(db, requested=None):
         # One person contributes at most one independent signal for a revision.
         # The most cautious answer wins. A single objection always blocks bulk.
         signals, comments, fingerprint = {}, [], []
+        owner = links.get(r.author_id, r.author_id)
         for v in votes[r.id]:
-            if v.author_id != r.author_id:
+            actor = links.get(v.author_id, v.author_id)
+            if actor != owner:
                 weight = {'ok': 1, 'unsure': 2, 'issue': 3}[v.choice]
-                signals[v.author_id] = max(signals.get(v.author_id, 0), weight)
+                signals[actor] = max(signals.get(actor, 0), weight)
                 if v.choice != 'ok' or v.reason:
                     comments.append({'choice': v.choice, 'part': v.part, 'reason': v.reason})
             fingerprint.append(v.id)
         for record in records[r.id]:
-            if record.author_id != r.author_id:
+            actor = links.get(record.author_id, record.author_id)
+            if actor != owner:
                 weight = {'approve': 1, 'evidence': 2}.get(record.verdict, 3)
-                signals[record.author_id] = max(signals.get(record.author_id, 0), weight)
+                signals[actor] = max(signals.get(actor, 0), weight)
             fingerprint.append(record.id)
         counts = Counter(signals.values())
         if counts[2] or counts[3]:
             risks.append('有问题或不确定')
-        stamp = compat.digest(json.dumps([ws.profile, ws.latest_release, r.id, sorted(fingerprint), risks, errors]))
+        stamp = compat.digest(json.dumps([ws.profile, ws.latest_release, r.id, sorted(fingerprint), sorted(signals.items()), risks, errors]))
         items.append({**revision_view(r), 'stamp': stamp, 'risks': risks, 'errors': errors,
                       'ok': counts[1], 'unsure': counts[2], 'issue': counts[3], 'comments': comments,
                       'rows': rows, 'origin': r.origin})
@@ -261,6 +300,8 @@ def final(body: Final, user=manager, db=session):
     ws = workspace_lock(db)
     checked(db, [body])
     r = pending(db, body.id)
+    if body.action == 'approved' and snapshot(db).get(r.entry_id) != r.base_published:
+        raise HTTPException(409, '发布基线已变化，请先在详情页合并修订')
     if body.content is not None:
         if body.action != 'approved' or r.operation == 'delete' or r.group_id:
             raise HTTPException(422, '该项需在详情页单独修订')
@@ -268,9 +309,9 @@ def final(body: Final, user=manager, db=session):
             _, errors = compat.validate(r.path, body.content, ws.profile, baseline=r.content)
             if errors:
                 raise HTTPException(422, '；'.join(errors))
-            r = new_revision(db, db.get(Entry, r.entry_id), body.content, user, r.source, r.batch_id)
+            origin = {**r.origin, 'edited_from': r.id, 'matched': False}
+            r = new_revision(db, db.get(Entry, r.entry_id), body.content, user, r.source, r.batch_id, kind_hint=r.kind)
+            r.origin = origin
             audit(db, user, 'quick.edit', r.id, previous=body.id)
-    if body.action == 'approved' and snapshot(db).get(r.entry_id) != r.base_published:
-        raise HTTPException(409, '发布基线已变化，请先在详情页合并修订')
     reason = body.reason.strip() or ('管理员逐条确认' if body.action == 'approved' else '请核对后重新提交')
     return decide(db, r.entry_id, r.id, body.action, reason, user)

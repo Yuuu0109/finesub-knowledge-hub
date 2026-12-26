@@ -98,3 +98,69 @@ def test_bulk_risks_and_recheck():
     assert '删除' in deletion['risks']
     assert a.post('/api/quick/bulk', json={'items': [target(deletion)]}).status_code == 409
     assert a.post('/api/quick/final', json={**target(deletion), 'action': 'needs_changes'}).is_success
+
+
+def test_same_access_admin_switch_and_distinct_signals():
+    a, m = client(), client('member')
+    upload(a)
+    row = latest(a)
+    card = m.get('/api/quick/cards').json()['items'][0]
+    result = a.post('/api/auth/logout').json()
+    a.headers['X-CSRF-Token'] = result['csrf']
+    assert a.get('/api/quick/cards').json()['total'] == 0
+    assert a.post('/api/quick/vote', json=answer(card)).status_code == 403
+    url = '/api/entries/' + row['entry_id'] + '/reviews'
+    record = {'revision_id': row['id'], 'verdict': 'approve', 'body': '合成说明'}
+    assert a.post(url, json=record).is_success  # legacy commentary, never independent
+    assert latest(m)['review_count'] == 0
+    token = m.post('/api/quick/vote', json=answer(card)).json()
+    assert m.get('/api/quick/cards').json()['previous'] == {**token, 'card': card}
+    assert m.post(url, json=record).is_success
+    assert latest(m)['review_count'] == 1
+    assert m.get('/api/quick/cards').json()['previous'] is None
+    assert a.get('/api/quick/queue').status_code == 403
+
+
+def test_late_objection_rechecks_even_a_queued_release():
+    from app.worker import run_once
+    from test_workflow import approve
+
+    a, m = client(), client('member')
+    upload(a)
+    entry = latest(a)
+    approve(a, entry)
+    publish(a, [entry], run=False)
+    result = m.post('/api/entries/' + entry['entry_id'] + '/reviews',
+                    json={'revision_id': entry['id'], 'verdict': 'changes', 'body': '新增异议'})
+    assert result.json()['status'] == 'pending'
+    assert run_once() and a.get('/api/releases').json()[0]['status'] == 'failed'
+    row = a.get('/api/quick/queue').json()['items'][0]
+    assert row['issue'] == 1
+    assert a.post('/api/quick/final', json={**target(row), 'action': 'approved'}).is_success
+
+
+def test_quick_edit_cannot_silently_rebase_after_rollback():
+    from app.worker import run_once
+    from test_workflow import approve
+
+    a = client()
+    upload(a)
+    first = latest(a)
+    approve(a, first)
+    rid = publish(a, [first])
+    for extra in ('第二次修改', '第三次修改'):
+        result = a.post('/api/entries/' + first['entry_id'] + '/revisions',
+                        json={'base_revision': latest(a)['id'], 'content': document(extra=extra)})
+        assert result.is_success
+        if extra == '第二次修改':
+            second = latest(a)
+            approve(a, second)
+            publish(a, [second])
+    head = latest(a)
+    assert a.post('/api/releases', json={'name': '合成回退', 'rollback_id': rid}).is_success
+    assert run_once()
+    row = a.get('/api/quick/queue').json()['items'][0]
+    assert '发布基线冲突' in row['risks']
+    assert a.post('/api/quick/final', json={**target(row), 'action': 'approved',
+                                            'content': document(extra='改后确认')}).status_code == 409
+    assert latest(a)['id'] == head['id']

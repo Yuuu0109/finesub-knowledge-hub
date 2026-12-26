@@ -12,11 +12,17 @@ type Card = Entry & {
   section: string;
   context: string;
 };
-type Deck = { items: Card[]; done: number; total: number };
+type Previous = { card: Card; id: string };
+type Deck = {
+  items: Card[];
+  done: number;
+  total: number;
+  previous?: Previous | null;
+};
 const { go, settings, toast } = useApp();
 const deck = ref<Deck>({ items: [], done: 0, total: 0 });
 const card = computed(() => deck.value.items[0]);
-const history = ref<{ card: Card; id: string }[]>([]);
+const previous = ref<Previous | null>(null);
 const busy = ref(false),
   error = ref(""),
   reason = ref(""),
@@ -46,6 +52,7 @@ function reset() {
 }
 async function load() {
   deck.value = await api<Deck>("/quick/cards");
+  previous.value = deck.value.previous ?? null;
   reset();
 }
 function answer(choice: string) {
@@ -58,7 +65,7 @@ function answer(choice: string) {
       choice,
       reason: choice === "ok" ? "" : reason.value.trim(),
     });
-    history.value.push({ card: current, id });
+    previous.value = { card: current, id };
     deck.value.items.shift();
     deck.value.done++;
     reset();
@@ -66,20 +73,23 @@ function answer(choice: string) {
   });
 }
 function undo() {
-  const last = history.value.at(-1);
+  const last = previous.value;
   if (!last) return;
   run(async () => {
     try {
       await post("/quick/undo", { id: last.id });
     } catch (e) {
       if ([404, 409].includes((e as { status: number }).status))
-        history.value.pop();
+        previous.value = null;
       throw e;
     }
-    history.value.pop();
-    deck.value.items.unshift(last.card);
-    deck.value.done = Math.max(0, deck.value.done - 1);
-    reset();
+    previous.value = null;
+    await load();
+    const items = deck.value.items;
+    const idx = items.findIndex(
+      (c) => c.id === last.card.id && c.part === last.card.part,
+    );
+    if (idx > 0) items.unshift(...items.splice(idx, 1));
     toast("已撤回上一题");
   });
 }
@@ -135,11 +145,7 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
           :max="deck.total || 1"
           aria-label="答题进度"
         />
-        <button
-          class="text-button"
-          :disabled="!history.length || busy"
-          @click="undo"
-        >
+        <button class="text-button" :disabled="!previous || busy" @click="undo">
           撤回上一题 <kbd>Z</kbd>
         </button>
       </div>

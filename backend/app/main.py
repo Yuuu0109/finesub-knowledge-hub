@@ -206,6 +206,12 @@ def login(body: Login, request: Request, response: Response, member=Depends(curr
         db.commit()
         raise HTTPException(401, '管理员账号或密码错误，或账号已停用')
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
+    # A passphrase session remains a member when an administrator signs out.
+    # Link its feedback to the first administrator for deduplication, never access.
+    _, visitor = access_session(request, db)
+    if not visitor.review_as_id:
+        workspace_lock(db)
+        db.execute(update(User).where(User.id == visitor.id, User.review_as_id.is_(None)).values(review_as_id=user.id))
     db.execute(delete(LoginSession).where(LoginSession.expires <= int(time.time())))
     old_token = request.cookies.get('review_session')
     if old_token:
@@ -357,7 +363,7 @@ def entries(q: str = '', status: str = '', category: str = '', batch_id: str = '
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rows = db.execute(query.order_by(Revision.created_at.desc(), Revision.id).offset((page - 1) * limit).limit(limit)).all()
     ids = [r.id for r, e in rows]
-    counts = dict(db.execute(select(Review.revision_id, func.count()).where(Review.revision_id.in_(ids), Review.verdict != 'reply').group_by(Review.revision_id)).all()) if ids else {}
+    counts = quick.independent_counts(db, [r for r, _ in rows])
     own_ids = set(db.scalars(select(Review.revision_id).where(Review.revision_id.in_(ids), Review.author_id == user.id, Review.verdict != 'reply')).all()) if ids else set()
     return {'total': total, 'page': page, 'items': [{**revision_view(r), 'assignee_id': e.assignee_id, 'review_count': counts.get(r.id, 0), 'my_review': r.id in own_ids, 'published': e.published_revision == r.id} for r, e in rows]}
 
@@ -415,6 +421,12 @@ def add_review(entry_id: str, body: ReviewPayload, user=Depends(current_user, sc
         raise HTTPException(422, '回复需要指定原记录')
     if body.quote and body.quote not in revision.content:
         raise HTTPException(422, '引用文字不在所选版本中，请重新选择')
+    # A vote that lands between the decision and publication must be seen.
+    if (body.verdict in ('changes', 'reject', 'evidence') and revision.status == 'approved'
+            and entry.current_revision == revision.id and entry.published_revision != revision.id
+            and revision.author_id not in quick.linked_ids(db, user)):
+        revision.status = 'pending'
+        audit(db, user, 'quick.reopen', revision.id)
     record = Review(author_id=user.id, **body.model_dump())
     db.add(record)
     db.flush()
@@ -453,6 +465,8 @@ def revise(entry_id: str, body: RevisionPayload, user=Depends(admin, scope='func
             raise HTTPException(422, '；'.join(errors))
     previous = db.get(Revision, entry.current_revision)
     revision = new_revision(db, entry, body.content, user, body.source, previous.batch_id, body.operation, group_id=previous.group_id)
+    if previous.origin:
+        revision.origin = {**previous.origin, 'matched': False, 'edited_from': previous.id}
     audit(db, user, 'entry.revise', revision.id, operation=body.operation)
     return revision_view(revision)
 

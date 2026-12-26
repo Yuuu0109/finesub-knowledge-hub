@@ -45,6 +45,8 @@ class Base(DeclarativeBase):
 
 class User(Base):
     __tablename__ = 'users'
+    # Advisory signal deduplication only. Never used for access or authorization.
+    review_as_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     username: Mapped[str] = mapped_column(String(80), unique=True)
     name: Mapped[str] = mapped_column(String(80))

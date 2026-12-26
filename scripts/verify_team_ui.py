@@ -174,6 +174,8 @@ def web(browser, origin, captures, metrics):
         member.locator('.answers .ok').click()
         expect(member.locator('.pace span')).to_contain_text('已答 1')
         metrics['answer_ms'] = round((monotonic() - start) * 1000)
+        member.reload()
+        expect(member.locator('.pace span')).to_contain_text('已答 1')
         member.keyboard.press('z')
         expect(member.locator('.pace span')).to_contain_text('已答 0')
         member.locator('.more').click()
