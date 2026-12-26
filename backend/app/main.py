@@ -48,7 +48,9 @@ async def security_headers_middleware(request, call_next):
         length = request.headers.get('content-length')
         if length is None:
             return security_headers(Response('Content-Length required', status_code=411), request.url.path)
-        if not length.isdigit() or int(length) > (32 * 1024 * 1024 if request.url.path in ('/api/imports', '/api/contributions/preview', '/api/contributions/submit') else 3 * 1024 * 1024):
+        upload = request.url.path in ('/api/imports', '/api/contributions/preview', '/api/contributions/submit',
+                                      '/api/contributions/baseline')
+        if len(length) > 12 or not length.isdecimal() or int(length) > (32 if upload else 3) * 1024 * 1024:
             return security_headers(Response('Request body too large', status_code=413), request.url.path)
     return security_headers(await call_next(request), request.url.path)
 

@@ -100,6 +100,8 @@ def test_historical_handoff_is_explicit_complete_and_admin_only():
             'selection_json': json.dumps(selected or stamps(preview))})
 
     assert seed(c).status_code == 403
+    # The full upload allowance applies to preview, submit and baseline alike.
+    assert seed(package=b'bad zip' * 500000).status_code == 422
     assert seed(digest='0'*64).status_code == 422
     assert seed(selected=stamps(preview)[:1]).status_code == 409
     assert seed(source='').status_code == 422
