@@ -104,6 +104,18 @@ def publish(db, release):
         report['native'] = native.verify(release.profile, {
             r.path: {'content': r.content, 'kind': r.kind} for r in revisions})
         report['verification'] = report['native']['verification']
+    before = parent_release.snapshot if parent_release else {}
+    differences = []
+    for entry_id in sorted(before.keys() | release.snapshot.keys()):
+        old, new = before.get(entry_id), release.snapshot.get(entry_id)
+        if old != new:
+            revision = db.get(Revision, new or old)
+            differences.append({'path': revision.path, 'operation': 'deleted' if not new else 'changed' if old else 'new',
+                                'revision_id': new or old})
+    release.artifact = compat.make_zip(files)
+    report = {**report, 'sha256': compat.digest(release.artifact), 'delta': differences,
+              'distribution': 'independent-package' if report.get('native') else 'admin-export'}
+    release.report = report
     manifest = {'id': release.id, 'name': release.name, 'parent_id': release.parent_id,
                 'rollback_of': release.rollback_of, 'profile': release.profile,
                 'created_at': release.created_at, 'notes': release.notes,
@@ -116,9 +128,11 @@ def publish(db, release):
     votes = db.scalars(select(QuickVote).where(QuickVote.revision_id.in_(revision_ids))).all()
     vote_data = [{k: getattr(v, k) for k in ('revision_id', 'part', 'author_id', 'choice', 'reason', 'created_at')}
                  for v in votes]
-    release.artifact = compat.make_zip(files)
     release.archive = compat.make_zip({**{f'knowledge/{p}': c for p, c in files.items()},
                                       'manifest.json': json.dumps(manifest, ensure_ascii=False, indent=2),
+                                      'sources.json': json.dumps({r.id: {'source': r.source, 'origin': r.origin}
+                                                for r in db.scalars(select(Revision).where(Revision.id.in_(revision_ids)))},
+                                                ensure_ascii=False, indent=2),
                                       'quick_votes.json': json.dumps(vote_data, ensure_ascii=False, indent=2),
                                       'reviews.json': json.dumps(record_data, ensure_ascii=False, indent=2),
                                       'decisions.json': json.dumps(decision_data, ensure_ascii=False, indent=2)})

@@ -92,7 +92,19 @@ export type Release = {
   status: string;
   created_at: string;
   count: number;
-  report: { warnings?: string[]; errors?: string[]; files?: number; native_import_requires_compat_tool?: boolean };
+  profile?: string;
+  parent_id?: string | null;
+  report: {
+    sha256?: string;
+    native?: { engine: string; schema: number; subjects: number; style_migrations: string[] };
+    verification?: string;
+    distribution?: string;
+    delta?: { path: string; operation: string; revision_id: string }[];
+    warnings?: string[];
+    errors?: string[];
+    files?: number;
+    native_import_requires_compat_tool?: boolean;
+  };
   rollback_of: string | null;
   current: boolean;
   job_id: string | null;

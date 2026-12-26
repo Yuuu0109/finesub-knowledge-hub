@@ -204,7 +204,11 @@ def prepare_release(db, user, name, notes, revision_ids=None, rollback_id=None):
         raise HTTPException(409, '已有发布任务正在执行，请稍后再试')
     base = snapshot(db)
     if rollback_id:
+        if revision_ids:
+            raise HTTPException(422, '回退不能同时指定新修订')
         old = require(db, Release, rollback_id)
+        if old.profile != ws.profile:
+            raise HTTPException(409, '历史版本规则不同，请先核对引擎，不能跨版本回退')
         if old.status != 'ready':
             raise HTTPException(409, '只能回退到成功的历史发布版本')
         target = dict(old.snapshot)

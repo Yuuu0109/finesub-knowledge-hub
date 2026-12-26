@@ -15,6 +15,7 @@ const rows = ref<Release[]>([]),
   rollback = ref<Release | null>(null),
   name = ref(""),
   notes = ref("");
+const latest = computed(()=>rows.value.find(r=>r.current));
 const admin = computed(() => user.value?.role === "admin");
 const eligible = computed(() => candidates.value.filter(c => !c.blockers.length));
 const processing = computed(() => rows.value.some(r => ['queued', 'processing'].includes(r.status)));
@@ -99,6 +100,16 @@ onUnmounted(() => clearInterval(timer));
       <Icon name="refresh" :size="17" />刷新
     </button>
   </div>
+  <section v-if="latest" class="panel team-version">
+    <h2>团队当前版本 · {{latest.name}}</h2>
+    <p>{{latest.profile}} · {{latest.id.slice(0,8)}} · {{latest.report.delta?.length||0}} 项变化</p>
+    <p>本机应用状态未知。网页和桌面仅下载独立包，不自动写入 FineSub 或 Nonoka。请保留个人库。</p>
+    <DownloadLink v-if="latest.report.distribution==='independent-package'" class="button primary"
+      :path="'/releases/'+latest.id+'/package'" :sha256="latest.report.sha256">
+      <Icon name="download" :size="16"/>校验并下载当前版本
+    </DownloadLink>
+    <p v-else>此版本仅提供管理员兼容导出。</p>
+  </section>
   <p v-if="error" class="form-error" role="alert">{{ error }}</p>
   <p v-if="processing" class="callout" role="status">正在生成发布包…</p>
   <section v-if="admin" class="panel release-candidates">
@@ -178,6 +189,16 @@ onUnmounted(() => clearInterval(timer));
         ><span v-if="row.rollback_of" class="tag rollback-tag">回退版本</span>
       </div>
       <p v-if="row.notes">{{ row.notes }}</p>
+      <details v-if="row.status==='ready'&&row.report.sha256" class="package-info">
+        <summary>{{row.report.native?"原生回读通过":"兼容规则校验"}} · 查看 {{row.report.delta?.length||0}} 项变化与校验值</summary>
+        <p>{{row.profile}} · {{row.report.native?.engine||"导出包"}} · {{row.id}}</p>
+        <p v-if="row.parent_id">上一版本 · {{row.parent_id}}</p>
+        <p v-if="row.report.native?.style_migrations?.length" class="callout">需人工核对风格迁移 · {{row.report.native.style_migrations.join("、")}}</p>
+        <code>SHA-256 {{row.report.sha256}}</code>
+        <p v-for="d in row.report.delta" :key="d.revision_id">{{labels[d.operation]}} · {{d.path}}</p>
+        <DownloadLink v-if="row.report.distribution==='independent-package'&&!row.current"
+          class="button small" :path="'/releases/'+row.id+'/package'" :sha256="row.report.sha256">校验并下载此版本</DownloadLink>
+      </details>
       <div class="release-meta">
         <span>{{ date(row.created_at) }}</span
         ><span>{{ row.count }} 个知识记录</span
@@ -264,3 +285,11 @@ onUnmounted(() => clearInterval(timer));
     </form></Modal
   >
 </template>
+
+<style scoped>
+.team-version {padding:20px; margin-bottom:20px; overflow-wrap:anywhere;}
+.team-version p,.package-info p {margin:9px 0; line-height:1.65; color:var(--ink-2);}
+.package-info {max-width:100%; overflow-wrap:anywhere;}
+.package-info summary {padding:10px 0; cursor:pointer; color:var(--brand-700);}
+.package-info code {display:block;white-space:normal;overflow-wrap:anywhere;}
+</style>

@@ -558,13 +558,18 @@ def retry(job_id: str, user=Depends(admin, scope='function'), db=Depends(db_sess
 
 @app.get('/api/releases')
 def releases(user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
-    rows = db.scalars(select(Release).options(load_only(Release.id, Release.name, Release.notes, Release.status, Release.created_at,
-                                                      Release.snapshot, Release.report, Release.rollback_of))
-                      .order_by(Release.created_at.desc()).limit(100)).all()
     ws = db.get(Workspace, 1)
+    query = select(Release).options(load_only(
+        Release.id, Release.name, Release.notes, Release.status, Release.created_at,
+        Release.snapshot, Release.report, Release.rollback_of, Release.profile, Release.parent_id))
+    rows = db.scalars(query.order_by(Release.created_at.desc()).limit(100)).all()
+    if ws.latest_release and all(r.id != ws.latest_release for r in rows):
+        # Failed and pending jobs must not hide the last downloadable version.
+        rows.extend(db.scalars(query.where(Release.id == ws.latest_release)))
+    jobs = dict(db.execute(select(Job.target_id, Job.id).where(Job.target_id.in_([r.id for r in rows]))).all())
     return [{'id': r.id, 'name': r.name, 'notes': r.notes, 'status': r.status, 'created_at': r.created_at,
-             'count': len(r.snapshot), 'report': r.report, 'rollback_of': r.rollback_of, 'current': r.id == ws.latest_release,
-             'job_id': db.scalar(select(Job.id).where(Job.target_id == r.id))} for r in rows]
+             'profile': r.profile, 'parent_id': r.parent_id, 'count': len(r.snapshot), 'report': r.report, 'rollback_of': r.rollback_of, 'current': r.id == ws.latest_release,
+             'job_id': jobs.get(r.id)} for r in rows]
 
 
 @app.get('/api/releases/candidates')
@@ -576,6 +581,19 @@ def release_candidates(user=Depends(admin, scope='function'), db=Depends(db_sess
 def release(body: ReleasePayload, user=Depends(admin, scope='function'), db=Depends(db_session, scope='function')):
     result = prepare_release(db, user, body.name, body.notes, body.revision_ids, body.rollback_id)
     return {'id': result.id, 'status': result.status}
+
+
+@app.get('/api/releases/{release_id}/package')
+def team_package(release_id: str, user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
+    release = require(db, Release, release_id)
+    report = release.report
+    if release.status != 'ready' or report.get('distribution') != 'independent-package':
+        raise HTTPException(409, '仅可下载经原生校验的独立团队包')
+    if not release.artifact or compat.digest(release.artifact) != report.get('sha256'):
+        raise HTTPException(409, '发布包校验不一致，请联系管理员')
+    audit(db, user, 'team.download', release.id)
+    return Response(release.artifact, media_type='application/zip', headers={
+        'Content-Disposition': f'attachment; filename="team-{release.id}.zip"'})
 
 
 @app.get('/api/releases/{release_id}/download')
