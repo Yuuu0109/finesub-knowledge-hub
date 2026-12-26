@@ -21,8 +21,20 @@ def engine_profile():
     for profile in (node_markdown.PROFILE, node_markdown.CURRENT_PROFILE):
         spec = node_markdown.NODE_PROFILES[profile]
         if spec['schema'] == SCHEMA_VERSION and spec['rules']['commit'] == base:
+            # A copied patch marker must not overrule a conflicting engine version.
+            engine = Path(native_apply.__file__).resolve().parents[5]
+            version = engine / 'VERSION'
+            package = engine / 'UPSTREAM.json'
+            if version.is_file():
+                actual = version.read_text(encoding='utf-8').strip().removeprefix('v')
+                if profile != f'finesub-{actual}':
+                    raise ValueError('原生引擎与受限补丁版本不符；未写入')
+            if package.is_file():
+                actual = json.loads(package.read_text(encoding='utf-8')).get('engine_version', '')
+                if actual and profile != f'finesub-{actual}':
+                    raise ValueError('内置引擎与受限补丁版本不符；未写入')
             return profile
-    raise ValueError('引擎版本不明或缺少受限兼容补丁；未写入')
+    raise ValueError('引擎版本不明或未安装对应的受限兼容补丁；未写入')
 
 
 def check_engine(profile=None):

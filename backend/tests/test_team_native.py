@@ -64,8 +64,10 @@ def test_native_validation_and_publication(profile, tmp_path):
     assert zip_files(a, rid)['common/作品.md'] == COMMON
     with pytest.raises(ValueError, match='隔离团队库'):
         native.verify(profile, {}, target=tmp_path)
-    with pytest.raises(ValueError, match='原生校验失败'):
-        native.verify(profile, {'style/示例.md': {'content': '# 示例\n## 档案\n- [字幕长度] 超长\n'}})
+    for label, value in [('语气词', '全部保留'), ('字幕长度', '超长'), ('背景媒体台词', '随意')]:
+        invalid = f'# 示例\n合成风格。\n## 档案\n- [{label}] {value}\n'
+        with pytest.raises(ValueError, match=rf'\[{label}\] 只能写'):
+            native.verify(profile, {'style/示例.md': {'content': invalid}})
     other = next(p for p in grammar.MODERN if p != profile)
     with pytest.raises(ValueError, match='版本不同'):
         native.verify(other, {}, src=Path(os.environ[native.SOURCES[profile]]))
@@ -139,3 +141,35 @@ def test_standalone_ingest_dry_run_only_renders_a_prompt(tmp_path):
         else:
             assert 'create it with ' in result.stderr
     assert '十月' not in (root / 'rendered/common/蓝杉.md').read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('profile', grammar.MODERN)
+def test_modern_verify_cli_checks_the_distributed_index(tmp_path, profile):
+    if not native.configured(profile):
+        pytest.skip('Set REVIEW_FS09_SRC / REVIEW_FS10_SRC')
+    src = Path(os.environ[native.SOURCES[profile]]).resolve()
+    root = Path(__file__).resolve().parents[2]
+    files, report = compat.build_files({'common/作品.md': COMMON}, profile)
+    assert not report['errors']
+    archive = tmp_path / 'release.zip'
+    cmd = [sys.executable, '-B', '-X', 'utf8', str(root / 'scripts/verify_finesub.py'),
+           '--finesub-src', str(src), '--archive', str(archive)]
+    archive.write_bytes(compat.make_zip(files))
+    verified = subprocess.run(cmd, cwd=tmp_path, capture_output=True, encoding='utf-8', timeout=30)
+    assert verified.returncode == 0, verified.stderr
+    assert json.loads(verified.stdout)['finesub_version'] == profile.removeprefix('finesub-')
+    archive.write_bytes(compat.make_zip({**files, 'common/index.md': 'stale synthetic index'}))
+    mismatch = subprocess.run(cmd, cwd=tmp_path, capture_output=True, encoding='utf-8', timeout=30)
+    assert mismatch.returncode and '索引不匹配' in mismatch.stderr
+
+
+@pytest.mark.parametrize('key', ['FINESUB_REFERENCE_SRC', 'FINESUB6_REFERENCE_SRC', 'REVIEW_FS09_SRC', 'REVIEW_FS10_SRC'])
+def test_unpatched_compat_tool_refuses_before_opening_inputs(tmp_path, key):
+    if not os.getenv(key):
+        pytest.skip('Requires a specific unpatched src')
+    script = Path(__file__).resolve().parents[2] / 'scripts/apply_compat_release.py'
+    cmd = [sys.executable, '-B', '-X', 'utf8', str(script), '--finesub-src', os.environ[key], '--apply',
+           '--knowledge-root', str(tmp_path / 'no-root'), '--archive', str(tmp_path / 'no-input.zip')]
+    blocked = subprocess.run(cmd, cwd=tmp_path, capture_output=True, encoding='utf-8', timeout=30)
+    assert blocked.returncode and '未安装' in blocked.stderr
+    assert not list(tmp_path.iterdir())
