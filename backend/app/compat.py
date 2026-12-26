@@ -71,6 +71,9 @@ def unpack(filename, data):
                     seen.add(path.casefold())
                     if item.file_size > MAX_FILE:
                         raise ValueError(f'单个文件超过 2 MB：{path}')
+                    if path == 'finesub-review-profile.json':
+                        result.append((path, z.read(item)))
+                        continue
                     if not path.lower().endswith(('.md', '.jsonl')):
                         result.append((path, None))
                         continue
@@ -93,6 +96,14 @@ def text_decode(data):
     return value
 
 
+def check_profile(files, target):
+    declarations = [node_markdown.validate_release_profile(json.loads(text_decode(data)))
+                    for path, data in files if path == 'finesub-review-profile.json' and data is not None]
+    if any(profile != target for profile in declarations):
+        raise ValueError('发布包声明版本与团队知识库不匹配，不自动迁移')
+    return declarations[0] if declarations else None
+
+
 def select_sources(files):
     """A current rendered projection supersedes the frozen Markdown archive."""
     rendered_roots = set()
@@ -113,7 +124,8 @@ def select_sources(files):
         if category_at is not None and 'rendered' not in parts and tuple(parts[:category_at]) in rendered_roots and path.lower().endswith('.md'):
             notices.append(f'已使用当前 rendered/ 投影，跳过历史档案：{path}')
             continue
-        selected.append((path, data))
+        if path != 'finesub-review-profile.json':
+            selected.append((path, data))
     return selected, notices
 
 

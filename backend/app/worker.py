@@ -22,6 +22,7 @@ def import_batch(db, batch):
     unpacked = [file for asset in assets for file in compat.unpack(asset.filename, asset.data)]
     if sum(len(data) for _, data in unpacked if data is not None) > compat.MAX_TOTAL:
         raise ValueError('批次解压后总量超过 30 MB')
+    compat.check_profile(unpacked, db.get(Workspace, 1).profile)
     source_files, notices = compat.select_sources(unpacked)
     warnings.extend(notices)
     profile = db.get(Workspace, 1).profile

@@ -169,6 +169,8 @@ def assess(db, requested=None):
         rows = parts(db, r)
         if r.operation == 'delete' or any(not row['after'] for row in rows):
             risks.append('删除')
+        if r.origin.get('format') == 'FineSub JSONL':
+            risks.append('原生提案')
         if r.group_id or len(rows) > (1 if r.base_published else 5):
             risks.append('关联或多处变更')
         if r.category == 'style':

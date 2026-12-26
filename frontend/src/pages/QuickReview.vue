@@ -185,6 +185,7 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
         <template v-else-if="!error">
           <h2>{{ deck.total ? "这一轮答完了" : "暂无需要你判断的改动" }}</h2>
           <p>自己的提交会留给其他成员和管理员审核。</p>
+          <button class="button primary" @click="go('contribute')">提交改动</button>
           <button class="button" @click="go('releases')">查看团队版本</button>
         </template>
       </div>

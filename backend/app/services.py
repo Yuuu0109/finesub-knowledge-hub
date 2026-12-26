@@ -110,7 +110,12 @@ def confirm_batch(db, batch_id, item_ids, user):
     if any(item.grouped and item.error for item in items) and any(item.grouped for item in chosen):
         raise HTTPException(409, 'JSONL 变更组存在错误，请修正后重新上传')
     assets = db.scalars(select(Asset).where(Asset.batch_id == batch.id)).all()
-    files, _ = compat.select_sources([file for asset in assets for file in compat.unpack(asset.filename, asset.data)])
+    raw = [file for asset in assets for file in compat.unpack(asset.filename, asset.data)]
+    try:
+        compat.check_profile(raw, db.get(Workspace, 1).profile)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    files, _ = compat.select_sources(raw)
     kind_hints = compat.index_types(files)
     count = 0
     for item in chosen:

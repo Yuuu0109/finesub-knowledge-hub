@@ -62,10 +62,27 @@ def stage(root, documents, proposals):
             if category == 'style' and waiting(repo, subject_id):
                 migrations.append(path)
         output = {}
-        if proposals:
-            apply_proposals(repo, proposals)
-            output['preview'] = {s.payload['category'] + '/' + s.payload['surface'] + '.md':
-                                 repo.entry_text(s.local_id) for s in repo.subjects()}
+        if proposals is not None:
+            from finesub.llm.knowledge.node.proposals import parse_model_proposals
+
+            ops = parse_model_proposals(proposals)
+            allowed = ('append_lines', 'create_entry', 'retire_entry', 'set_intro')
+            if not 1 <= len(ops) <= 200 or any(op.get('op') not in allowed or op.get('merged_into') for op in ops):
+                raise ValueError('仅支持 1–200 条按名称定位的提案：' + '、'.join(allowed))
+
+            def projections():
+                return {s.payload['category'] + '/' + s.payload['surface'] + '.md':
+                        (repo.entry_text(s.local_id), s.payload.get('entry_type', '')) for s in repo.subjects()}
+
+            if any(not isinstance(o.get('entry'), str) or any(c in o['entry'] for c in '/\\\r\n')
+                   for o in ops):
+                raise ValueError('提案必须使用条目名称，不能使用文件路径')
+            before = projections()
+            apply_proposals(repo, ops)
+            after = projections()
+            output['preview'] = {p: after.get(p, (None, ''))[0] for p in sorted(before.keys() | after.keys())
+                                 if before.get(p) != after.get(p)}
+            output['kinds'] = {p: v[1] for p, v in after.items()}
         repo.refresh_rendered()
         return {'subjects': len(repo.subjects()), 'native_rev': repo.rev,
                 'style_migrations': migrations, **output}

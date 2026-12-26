@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import load_only
 
-from . import compat, native, quick
+from . import compat, contributions, native, quick
 from .db import AccessGate, AccessSession, Asset, Audit, Batch, Decision, Entry, ImportItem, Job, LoginSession, Notice, Release, Review, Revision, User, Workspace, init_db, now
 from .security import access_session, admin, current_user, db_session, hash_password, token_hash, user_view, verify_password
 from .services import admins, audit, compatibility_baseline, confirm_batch, current_revisions, decide, new_revision, notify, prepare_release, publication_candidates, require, revision_view, snapshot, workspace_lock
@@ -48,7 +48,7 @@ async def security_headers_middleware(request, call_next):
         length = request.headers.get('content-length')
         if length is None:
             return security_headers(Response('Content-Length required', status_code=411), request.url.path)
-        if not length.isdigit() or int(length) > (32 * 1024 * 1024 if request.url.path == '/api/imports' else 3 * 1024 * 1024):
+        if not length.isdigit() or int(length) > (32 * 1024 * 1024 if request.url.path in ('/api/imports', '/api/contributions/preview', '/api/contributions/submit') else 3 * 1024 * 1024):
             return security_headers(Response('Request body too large', status_code=413), request.url.path)
     return security_headers(await call_next(request), request.url.path)
 
@@ -607,6 +607,7 @@ def audit_log(page: int = Query(1, ge=1), user=Depends(admin, scope='function'),
 
 
 app.include_router(quick.router)
+app.include_router(contributions.router)
 
 DIST = Path(__file__).resolve().parents[2] / 'frontend' / 'dist'
 # Windows registry associations can mark .js as text/plain. Module scripts

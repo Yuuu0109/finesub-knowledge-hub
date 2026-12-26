@@ -13,6 +13,7 @@ import Streamer from "./pages/Streamer.vue";
 import Imports from "./pages/Imports.vue";
 import Releases from "./pages/Releases.vue";
 import Settings from "./pages/Settings.vue";
+const Contribute = defineAsyncComponent(() => import("./pages/Contribute.vue"));
 const QuickReview = defineAsyncComponent(() => import("./pages/QuickReview.vue"));
 const Triage = defineAsyncComponent(() => import("./pages/Triage.vue"));
 const user = ref<User | null>(null),
@@ -44,6 +45,7 @@ const page = computed(() => routePath.value.split("/")[0] || "dashboard"),
   selectedId = computed(() => routePath.value.split("/")[1] || "");
 const nav = computed(() => [
   { id: "quick", label: user.value?.role === "admin" ? "待确认" : "快速审核", icon: "check" },
+  { id: "contribute", label: "提交改动", icon: "upload" },
   { id: "dashboard", label: "工作台", icon: "grid" },
   { id: "entries", label: "知识库", icon: "book" },
   { id: "streamer", label: "主播档案", icon: "users" },
@@ -387,6 +389,7 @@ onUnmounted(() => {
       >
         <Triage v-if="page === 'quick' && user.role === 'admin'" />
         <QuickReview v-else-if="page === 'quick'" />
+        <Contribute v-else-if="page === 'contribute'" />
         <Dashboard v-else-if="page === 'dashboard'" /><Entries
           v-else-if="page === 'entries' || page === 'mine'"
           :key="route"

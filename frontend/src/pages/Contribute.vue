@@ -1,0 +1,371 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from "vue";
+import { api, labels, type Release } from "../api";
+import { useApp } from "../context";
+import Comparison from "../components/Comparison.vue";
+type Item = {
+  path: string;
+  action: string;
+  warnings: string[];
+  errors: string[];
+  stamp: string;
+  rows: { before: string; after: string; section: string }[];
+};
+type Preview = {
+  items: Item[];
+  duplicates: number;
+  notices: string[];
+  origin: { profile?: string; format: string };
+  summary: Record<string, number>;
+};
+const { settings, user, go, refresh } = useApp();
+const versions = ref<Release[]>([]),
+  base = ref(""),
+  category = ref("common");
+const mode = ref("file"),
+  source = ref(""),
+  path = ref(""),
+  file = ref<File>();
+const preview = ref<Preview>(),
+  selected = ref<string[]>([]),
+  busy = ref(false),
+  error = ref(""),
+  submitted = ref(0);
+const eligible = computed(
+  () => preview.value?.items.filter((i) => !i.errors.length) || [],
+);
+const grouped = computed(
+  () =>
+    preview.value?.origin.format === "FineSub JSONL" &&
+    preview.value.items.length > 1,
+);
+const canPreview = computed(() =>
+  mode.value === "file" ? !!file.value : !!path.value.trim(),
+);
+function reset() {
+  preview.value = undefined;
+  selected.value = [];
+  submitted.value = 0;
+  error.value = "";
+}
+watch([base, mode, category, source, path, file], reset);
+onMounted(async () => {
+  try {
+    const rows = await api<Release[]>("/releases");
+    versions.value = rows.filter((r) => r.status === "ready");
+    base.value = versions.value.find((r) => r.current)?.id || "";
+  } catch (e) {
+    error.value = (e as Error).message;
+  }
+});
+async function send(submit: boolean) {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    const form = new FormData();
+    form.append("base", base.value);
+    form.append("source", source.value);
+    if (mode.value === "file" && file.value) {
+      form.append("file", file.value);
+      form.append("category", category.value);
+    } else form.append("delete_path", path.value.trim());
+    if (submit) selected.value.forEach((s) => form.append("selected", s));
+    const result = await api(
+      "/contributions/" + (submit ? "submit" : "preview"),
+      { method: "POST", body: form },
+    );
+    if (submit) {
+      preview.value = undefined;
+      selected.value = [];
+      submitted.value = result.created;
+      await refresh();
+    } else {
+      preview.value = result;
+      selected.value = eligible.value
+        .filter((i) => i.action !== "deleted" && !i.warnings.length)
+        .map((i) => i.stamp);
+      if (
+        grouped.value &&
+        selected.value.length !== preview.value!.items.length
+      )
+        selected.value = [];
+    }
+  } catch (e) {
+    error.value = (e as Error).message;
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+<template>
+  <section class="contribute">
+    <div class="page-heading">
+      <h1>提交改动</h1>
+      <button
+        v-if="user?.role === 'admin'"
+        class="button"
+        @click="go('imports')"
+      >
+        兼容导入
+      </button>
+    </div>
+    <section v-if="submitted" class="panel block" role="status">
+      <h2>已提交 {{ submitted }} 项改动</h2>
+      <p>等待管理员确认。你可在知识库中查看处理结果。</p>
+      <div class="line">
+        <button
+          class="button primary"
+          @click="go(user?.role === 'admin' ? 'quick' : 'entries')"
+        >
+          {{ user?.role === "admin" ? "去确认" : "查看知识库" }}
+        </button>
+        <button
+          class="button"
+          @click="
+            file = undefined;
+            reset();
+          "
+        >
+          继续提交
+        </button>
+      </div>
+    </section>
+    <template v-else>
+      <fieldset class="panel block" :disabled="busy">
+        <div class="field-grid">
+          <label
+            >当前知识库<strong>{{ settings.name }}</strong></label
+          >
+          <label
+            >基准版本<select v-model="base">
+              <option v-if="!versions.length" value="">首次提交 · 空库</option>
+              <option v-for="v in versions" :key="v.id" :value="v.id">
+                {{ v.name }} · {{ v.id.slice(0, 8)
+                }}{{ v.current ? "（当前）" : "" }}
+              </option>
+            </select></label
+          >
+        </div>
+        <p>团队规则 · {{ settings.profiles?.[settings.profile]?.name }}</p>
+        <div class="line">
+          <button
+            type="button"
+            class="button"
+            :aria-pressed="mode === 'file'"
+            @click="mode = 'file'"
+          >
+            文件与提案
+          </button>
+          <button
+            type="button"
+            class="button"
+            :aria-pressed="mode === 'delete'"
+            @click="mode = 'delete'"
+          >
+            提议删除
+          </button>
+        </div>
+        <template v-if="mode === 'file'">
+          <label
+            >选择已获授权的导出文件<input
+              type="file"
+              accept=".md,.zip,.jsonl"
+              @change="file = ($event.target as HTMLInputElement).files?.[0]"
+          /></label>
+          <label v-if="file?.name.toLowerCase().endsWith('.md')"
+            >文件分类<select v-model="category">
+              <option
+                v-for="id in ['common', 'streamer', 'style']"
+                :value="id"
+                :key="id"
+              >
+                {{ labels[id] }}
+              </option>
+            </select></label
+          >
+          <p>
+            可用单个 Markdown、保留分类目录的 rendered ZIP 或 FineSub
+            JSONL。只选要分享的导出文件，不要上传数据库。缺失文件不会被删除。
+          </p>
+        </template>
+        <label v-else
+          >已发布的条目路径<input
+            v-model="path"
+            placeholder="例如 common/示例.md"
+            maxlength="450"
+        /></label>
+        <label
+          >说明或来源（选填）<input
+            v-model="source"
+            maxlength="500"
+            placeholder="例如第 3 期 02:18，或公开资料链接"
+        /></label>
+        <button
+          class="button primary"
+          :disabled="!canPreview || busy"
+          @click="send(false)"
+        >
+          {{ busy ? "处理中…" : "预览差异" }}
+        </button>
+      </fieldset>
+      <p v-if="error" role="alert" class="form-error">{{ error }}</p>
+      <section v-if="preview" class="panel block">
+        <h2>
+          {{ preview.origin.format }} ·
+          {{ preview.origin.profile || "版本未声明" }}
+        </h2>
+        <p v-for="note in preview.notices" :key="note" class="callout">
+          {{ note }}
+        </p>
+        <p>
+          新增 {{ preview.summary.new || 0 }} · 修改
+          {{ preview.summary.changed || 0 }} · 删除
+          {{ preview.summary.deleted || 0 }} · 已跳过
+          {{ preview.duplicates }} 项重复内容
+        </p>
+        <p v-if="!preview.items.length" role="status">没有新变化，无需提交。</p>
+        <p v-if="grouped" class="callout">
+          关联提案需要整组提交，由管理员逐项处理。
+        </p>
+        <article v-for="item in preview.items" :key="item.stamp">
+          <label class="checkbox-label">
+            <input
+              type="checkbox"
+              :disabled="busy || !!item.errors.length || grouped"
+              :value="item.stamp"
+              v-model="selected"
+            />
+            {{ item.path }}
+            <span class="badge" :class="item.action">{{
+              labels[item.action]
+            }}</span>
+          </label>
+          <p v-for="e in item.errors" :key="e" class="form-error">{{ e }}</p>
+          <p v-for="w in item.warnings" :key="w" class="callout">{{ w }}</p>
+          <details :open="preview.items.length <= 3">
+            <summary>{{ item.rows.length }} 处变化</summary>
+            <Comparison
+              v-for="(row, n) in item.rows"
+              :key="n"
+              :row="row"
+              compact
+            />
+          </details>
+        </article>
+        <footer v-if="eligible.length">
+          <label class="checkbox-label"
+            ><input
+              type="checkbox"
+              :disabled="
+                busy || (grouped && eligible.length !== preview.items.length)
+              "
+              :checked="selected.length === eligible.length"
+              @change="
+                selected =
+                  selected.length === eligible.length
+                    ? []
+                    : eligible.map((i) => i.stamp)
+              "
+            />全选可提交项</label
+          >
+          <button
+            class="button primary"
+            :disabled="busy || !selected.length || !!error"
+            @click="send(true)"
+          >
+            提交审核 · {{ selected.length }}
+          </button>
+        </footer>
+      </section>
+    </template>
+  </section>
+</template>
+<style scoped>
+.contribute {
+  max-width: 900px;
+  margin: auto;
+  overflow-wrap: anywhere;
+}
+.block {
+  padding: 24px;
+  min-width: 0;
+  margin: 16px 0;
+  overflow: visible;
+}
+.field-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+.field-grid label {
+  min-width: 0;
+}
+.field-grid strong {
+  font-size: 19px;
+  line-height: 2;
+}
+.line,
+footer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.line button[aria-pressed="true"] {
+  background: var(--brand-50);
+  border-color: var(--brand-300);
+  color: var(--brand-800);
+}
+p {
+  line-height: 1.7;
+  color: var(--ink-3);
+  margin: 10px 0;
+}
+p.form-error {
+  color: var(--red-600);
+}
+fieldset label {
+  display: grid;
+  gap: 6px;
+  margin: 15px 0;
+}
+fieldset input,
+select {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+}
+article {
+  border-top: 1px solid var(--line-1);
+  padding: 14px 0;
+}
+summary {
+  color: var(--brand-700);
+  cursor: pointer;
+  padding: 9px 0;
+}
+footer {
+  position: sticky;
+  bottom: 0;
+  padding: 12px 0;
+  background: var(--surface-1);
+  justify-content: space-between;
+  border-top: 1px solid var(--line-1);
+}
+@media (max-width: 620px) {
+  .block {
+    padding: 14px;
+  }
+  .field-grid {
+    display: block;
+  }
+  .line .button,
+  footer .button {
+    min-height: 44px;
+  }
+  footer {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+}
+</style>
