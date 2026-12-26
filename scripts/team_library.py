@@ -75,22 +75,7 @@ def locate(root, record):
 def package(raw, expected, src, stage):
     if not expected or compat.digest(raw) != expected.lower():
         raise ValueError('请核对发布页 SHA-256，文件不匹配')
-    files = compat.unpack('team.zip', raw)
-    if compat.check_profile(files, PROFILE) != PROFILE:
-        raise ValueError('需要带有完整引擎版本声明的团队包')
-    kinds = compat.index_types(files)
-    docs = {}
-    for path, data in files:
-        if path == 'finesub-review-profile.json':
-            continue
-        if data is None or not re.fullmatch(r'(common|streamer|style)/[^/]+\.md', path):
-            raise ValueError('包中存在不支持的文件')
-        if not path.endswith('/index.md'):
-            docs[path] = compat.text_decode(data)
-    rebuilt, report = compat.build_files(docs, PROFILE, kind_hints=kinds)
-    if report['errors'] or {p: c.encode() for p, c in rebuilt.items()} != dict(files):
-        raise ValueError('正文或索引不匹配，请重新导出')
-    records = {p: {'content': c, 'kind': kinds.get(p, '')} for p, c in docs.items()}
+    records = compat.package_records(raw, PROFILE)
     return native.verify(PROFILE, records, src=src, target=stage)
 
 

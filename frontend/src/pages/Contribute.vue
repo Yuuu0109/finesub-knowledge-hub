@@ -13,6 +13,7 @@ type Item = {
   rows: { before: string; after: string; section: string }[];
 };
 type Preview = {
+  can_seed: boolean;
   items: Item[];
   duplicates: number;
   notices: string[];
@@ -33,6 +34,19 @@ const preview = ref<Preview>(),
   busy = ref(false),
   error = ref(""),
   submitted = ref(0);
+const baseline = ref(false),
+  checksum = ref("");
+const readyToSeed = computed(
+  () =>
+    !baseline.value ||
+    (!!source.value.trim() &&
+      /^[a-f0-9]{64}$/i.test(checksum.value) &&
+      !!preview.value?.can_seed &&
+      selected.value.length === preview.value.items.length),
+);
+watch([baseline, checksum], () => {
+  error.value = "";
+});
 const eligible = computed(
   () => preview.value?.items.filter((i) => !i.errors.length) || [],
 );
@@ -49,6 +63,8 @@ const canPreview = computed(() =>
       : !!path.value.trim(),
 );
 function reset() {
+  baseline.value = false;
+  checksum.value = "";
   preview.value = undefined;
   selected.value = [];
   submitted.value = 0;
@@ -80,9 +96,13 @@ async function send(submit: boolean) {
       form.append("title", selection.value.title);
       selection.value.facts.forEach((i) => form.append("facts", String(i)));
     } else form.append("delete_path", path.value.trim());
-    if (submit) selected.value.forEach((s) => form.append("selected", s));
+    if (submit) {
+      form.append("selection_json", JSON.stringify(selected.value));
+      if (baseline.value) form.append("trusted_sha256", checksum.value);
+    }
     const result = await api(
-      "/contributions/" + (submit ? "submit" : "preview"),
+      "/contributions/" +
+        (submit ? (baseline.value ? "baseline" : "submit") : "preview"),
       { method: "POST", body: form },
     );
     if (submit) {
@@ -122,14 +142,32 @@ async function send(submit: boolean) {
       </button>
     </div>
     <section v-if="submitted" class="panel block" role="status">
-      <h2>已提交 {{ submitted }} 项改动</h2>
-      <p>等待管理员确认。你可在知识库中查看处理结果。</p>
+      <h2 v-if="baseline">已接入 {{ submitted }} 条已确认记录</h2>
+      <h2 v-else>已提交 {{ submitted }} 项改动</h2>
+      <p v-if="baseline">
+        原生校验通过。请在发布版本中核对并发布首次团队版本。
+      </p>
+      <p v-else>等待管理员确认。你可在知识库中查看处理结果。</p>
       <div class="line">
         <button
           class="button primary"
-          @click="go(user?.role === 'admin' ? 'quick' : 'entries')"
+          @click="
+            go(
+              baseline
+                ? 'releases'
+                : user?.role === 'admin'
+                  ? 'quick'
+                  : 'entries',
+            )
+          "
         >
-          {{ user?.role === "admin" ? "去确认" : "查看知识库" }}
+          {{
+            baseline
+              ? "去发布"
+              : user?.role === "admin"
+                ? "去确认"
+                : "查看知识库"
+          }}
         </button>
         <button
           class="button"
@@ -250,6 +288,7 @@ async function send(submit: boolean) {
           {{ preview.origin.profile || "版本未声明" }}
           {{ file && mode === "file" ? " · " + file.name : "" }}
         </p>
+        <p v-if="source">说明或来源 · {{ source }}</p>
         <p v-for="note in preview.notices" :key="note" class="callout">
           {{ note }}
         </p>
@@ -288,6 +327,37 @@ async function send(submit: boolean) {
             />
           </details>
         </article>
+        <details
+          v-if="preview.can_seed"
+          class="seed"
+          @toggle="
+            if (!($event.target as HTMLDetailsElement).open) baseline = false;
+          "
+        >
+          <summary>已有团队正式发布包？接入历史基准</summary>
+          <p>
+            仅用于空库。请用上一次团队发布记录中独立保存的 SHA-256
+            核对全部条目。普通导出与未审核资料请正常提交。
+          </p>
+          <p v-if="!source.trim()">请先点“调整提交”，填写历史版本的出处。</p>
+          <label class="checkbox-label">
+            <input
+              type="checkbox"
+              v-model="baseline"
+              :disabled="busy || !source.trim()"
+            />
+            我确认全包已由团队审核，接入后免于逐条重审
+          </label>
+          <label v-if="baseline"
+            >历史发布包 SHA-256
+            <input
+              v-model.trim="checksum"
+              maxlength="64"
+              autocomplete="off"
+              :disabled="busy"
+            />
+          </label>
+        </details>
         <footer v-if="eligible.length">
           <label class="checkbox-label"
             ><input
@@ -306,10 +376,11 @@ async function send(submit: boolean) {
           >
           <button
             class="button primary"
-            :disabled="busy || !selected.length || !!error"
+            :disabled="busy || !selected.length || !!error || !readyToSeed"
             @click="send(true)"
           >
-            提交审核 · {{ selected.length }}
+            {{ baseline ? "校验并接入历史基准" : "提交审核" }} ·
+            {{ selected.length }}
           </button>
         </footer>
       </section>
@@ -379,6 +450,19 @@ summary {
   color: var(--brand-700);
   cursor: pointer;
   padding: 9px 0;
+}
+.seed {
+  margin: 10px 0 18px;
+  padding: 10px 14px;
+  background: var(--brand-50);
+  border-radius: var(--r-md);
+}
+.seed label {
+  margin: 10px 0;
+}
+.seed input:not([type="checkbox"]) {
+  width: 100%;
+  margin-top: 6px;
 }
 .preview-head {
   justify-content: space-between;

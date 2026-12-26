@@ -113,6 +113,8 @@ def publish(db, release):
             differences.append({'path': revision.path, 'operation': 'deleted' if not new else 'changed' if old else 'new',
                                 'revision_id': new or old})
     release.artifact = compat.make_zip(files)
+    if report.get('native'):
+        compat.package_records(release.artifact, release.profile)
     report = {**report, 'sha256': compat.digest(release.artifact), 'delta': differences,
               'distribution': 'independent-package' if report.get('native') else 'admin-export'}
     release.report = report

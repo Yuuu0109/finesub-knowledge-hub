@@ -76,3 +76,53 @@ def test_rendered_zip_and_actual_native_proposals():
     assert send(c, proposal, rid, stamps(preview), 'ingest.jsonl').is_success
     assert latest(a)['status'] == 'pending'
     assert send(c, '{"op":"update","id":"@missing"}', rid, name='bad.jsonl').status_code == 422
+
+
+@pytest.mark.skipif(not native.configured(PROFILE), reason="Needs a pinned FineSub 0.10 source")
+def test_historical_handoff_is_explicit_complete_and_admin_only():
+    from app.db import Audit, Decision, Session
+    from sqlalchemy import select
+
+    a, c = client(), client('member')
+    a.put('/api/settings', json={'name': '合成历史', 'profile': PROFILE})
+    files, report = compat.build_files({'common/彩舟.md': DOC,
+        'common/海风.md': DOC.replace('彩舟', '海风')}, PROFILE)
+    assert not report['errors']
+    raw = compat.make_zip(files)
+    preview = send(a, raw, name='release.zip')
+    assert preview.json()['can_seed'] and len(stamps(preview)) == 2
+    assert not send(c, raw, name='release.zip').json()['can_seed']
+    assert not send(a).json()['can_seed']
+
+    def seed(client=a, package=raw, digest=None, selected=None, source='测试资料'):
+        return client.post('/api/contributions/baseline', files={'file': ('release.zip', package)}, data={
+            'source': source, 'trusted_sha256': digest or compat.digest(package),
+            'selection_json': json.dumps(selected or stamps(preview))})
+
+    assert seed(c).status_code == 403
+    assert seed(digest='0'*64).status_code == 422
+    assert seed(selected=stamps(preview)[:1]).status_code == 409
+    assert seed(source='').status_code == 422
+    assert seed(package=compat.make_zip({**files, 'common/index.md': 'wrong'})).status_code == 422
+    assert seed(package=compat.make_zip({**files, '.hidden': 'extra'})).status_code == 422
+    assert a.get('/api/entries').json()['total'] == 0
+
+    result = seed()
+    assert result.is_success and result.json()['created'] == 2, result.text
+    assert c.get('/api/quick/cards').json()['total'] == 0
+    assert seed().status_code == 409
+    assert not c.get('/api/releases').json()
+    with Session() as db:
+        assert len(db.scalars(select(Decision).where(Decision.status == 'approved')).all()) == 2
+        audit = db.scalar(select(Audit).where(Audit.action == 'contribution.baseline'))
+        assert audit.detail['sha256'] == compat.digest(raw)
+    rid = publish(a, a.get('/api/entries').json()['items'])
+    assert send(c, raw, rid, name='release.zip').json()['duplicates'] == 2
+    assert send(c, DOC.replace('车站', '海边'), rid).json()['summary'] == {'changed': 1}
+
+
+@pytest.mark.skipif(not native.configured(PROFILE), reason="Needs a pinned FineSub 0.10 source")
+def test_native_normalization_blocks_historical_alias_collisions():
+    with pytest.raises(ValueError, match='名称或别名冲突'):
+        native.verify(PROFILE, {f'common/{name}.md': {'content': DOC.replace('彩舟', name)}
+                                for name in ('风车', '風車')})

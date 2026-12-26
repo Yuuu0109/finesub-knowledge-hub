@@ -26,6 +26,8 @@ def apply_proposals(repo, proposals):
 
 
 def stage(root, documents, proposals):
+    from finesub.llm.knowledge.base import _match_normalize, _parse_entry_for_index
+    from finesub.text import t2s_converter
     from finesub.llm.knowledge.node.edit import edit_subject
     from finesub.llm.knowledge.node.importer import parse_entry_text
     from finesub.llm.knowledge.node.repo import KnowledgeRepo
@@ -34,6 +36,16 @@ def stage(root, documents, proposals):
 
     if SCHEMA_VERSION != 6:
         raise ValueError('原生 schema 不匹配')
+    if t2s_converter() is None:
+        raise ValueError('需要安装 opencc-python-reimplemented 才能按原生规则检查繁简重名')
+    owners = {}
+    for path, item in documents.items():
+        if path.startswith(('common/', 'streamer/')):
+            title, _, names, aliases = _parse_entry_for_index(item['content'])
+            for value in (title, *names, *aliases):
+                token = _match_normalize(value)
+                if token and owners.setdefault(token, path) != path:
+                    raise ValueError(f'名称或别名冲突：{owners[token]} 与 {path}，请人工核对')
     root.mkdir(exist_ok=False)
     repo = KnowledgeRepo.open(root, auto_import=False)
     migrations = []
@@ -84,7 +96,7 @@ def stage(root, documents, proposals):
                                  if before.get(p) != after.get(p)}
             output['kinds'] = {p: v[1] for p, v in after.items()}
         repo.refresh_rendered()
-        return {'subjects': len(repo.subjects()), 'native_rev': repo.rev,
+        return {'subjects': len(repo.subjects()), 'native_rev': repo.rev, 'normalization': 'opencc-t2s',
                 'style_migrations': migrations, **output}
     finally:
         KnowledgeRepo.forget(root)

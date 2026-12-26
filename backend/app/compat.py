@@ -281,6 +281,29 @@ def index_line(path, content, kind_hint=''):
     return f'- {clean(key)} | {clean(names)} | {clean(meta["aliases"])} | {clean(node_markdown.subject_intro(content))}'
 
 
+def package_records(raw, profile):
+    """Accept exactly what the release worker can distribute to an isolated library."""
+    files = unpack('team.zip', raw)
+    if profile not in node_markdown.MODERN or check_profile(files, profile) != profile:
+        raise ValueError('需要带有完整引擎版本声明的团队包')
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        if sorted(z.namelist()) != sorted(p for p, _ in files):
+            raise ValueError('团队包不能包含额外的隐藏文件或目录')
+    kinds = index_types(files)
+    docs = {}
+    for path, data in files:
+        if path == 'finesub-review-profile.json':
+            continue
+        if data is None or not re.fullmatch(r'(common|streamer|style)/[^/]+\.md', path):
+            raise ValueError('包中存在不支持的文件')
+        if not path.endswith('/index.md'):
+            docs[path] = text_decode(data)
+    rebuilt, report = build_files(docs, profile, kind_hints=kinds)
+    if report['errors'] or {p: c.encode() for p, c in rebuilt.items()} != dict(files):
+        raise ValueError('正文或索引不匹配，请重新导出')
+    return {p: {'content': c, 'kind': kinds.get(p, '')} for p, c in docs.items()}
+
+
 def build_files(documents, profile, kind_hints=None, baselines=None):
     files, warnings, errors = {}, [], []
     if profile in node_markdown.NODE_PROFILES:

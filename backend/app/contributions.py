@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import select
 
 from . import compat, delta, materials, native, node_markdown
-from .db import Entry, Release, Revision, Workspace, uid
+from .db import Decision, Entry, Release, Revision, Workspace, uid
 from .security import current_user, db_session
 from .services import audit, current_revisions, new_revision, require, workspace_lock
 
@@ -157,20 +157,73 @@ def commit(db, user, items, selected, documents, origin, source, base_id):
     return {'created': len(ids), 'ids': ids}
 
 
+def can_seed(db, user, ws, file, origin, items):
+    """A baseline is a complete, previously published team package, never a raw import."""
+    return bool(user.role == 'admin' and not ws.latest_release and file and
+                (file.filename or '').lower().endswith('.zip') and native.configured(ws.profile) and
+                origin.get('profile') == ws.profile and origin['format'] == 'Markdown' and items and
+                not any(i['warnings'] or i['errors'] or i['action'] != 'new' for i in items) and
+                not db.scalar(select(Entry.id).limit(1)) and not db.scalar(select(Release.id).limit(1)))
+
+
+def seed(db, user, ws, file, origin, items, selected, source, expected):
+    if not source.strip():
+        raise HTTPException(422, '请填写历史版本的出处')
+    if not can_seed(db, user, ws, file, origin, items) or {i['stamp'] for i in items} != set(selected):
+        raise HTTPException(409, '只能在空库一次接入核对过的完整正式版本，请重新预览')
+    file.file.seek(0)
+    raw = file.file.read(compat.MAX_TOTAL + 1)
+    checksum = compat.digest(raw)
+    if checksum != expected.lower():
+        raise HTTPException(422, '与历史发布记录的 SHA-256 不同，未接入')
+    try:
+        records = compat.package_records(raw, ws.profile)
+        if set(records) != {i['path'] for i in items}:
+            raise ValueError('并非完整的团队包')
+        # Only a zero-warning round-trip may skip the normal pending queue.
+        verified = native.verify(ws.profile, records)
+        if verified['style_migrations']:
+            raise ValueError('有待处理的风格迁移，请先在原生引擎中处理')
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    origin = {**origin, 'baseline_sha256': checksum}
+    documents = {p: record['content'] for p, record in records.items()}
+    result = commit(db, user, items, selected, documents, origin, source, None)
+    for rid in result['ids']:
+        revision = require(db, Revision, rid)
+        revision.status = 'approved'
+        db.add(Decision(revision_id=rid, author_id=user.id, status='approved',
+                        reason='管理员已核对完整历史正式包及其独立校验值'))
+    audit(db, user, 'contribution.baseline', result['ids'][0], sha256=checksum,
+          verification=verified, count=result['created'])
+    return {**result, 'baseline': True}
+
+
 @router.post('/{action}')
-def contribute(action: Literal['preview', 'submit'], base: str = Form('', max_length=32),
+def contribute(action: Literal['preview', 'submit', 'baseline'], base: str = Form('', max_length=32),
                category: Literal['common', 'streamer', 'style'] = Form('common'),
+               trusted_sha256: str = Form('', max_length=64),
+               selection_json: str = Form('', max_length=160000),
                file: UploadFile | None = File(None), source: str = Form('', max_length=500),
                material: str = Form('', max_length=32), facts: list[int] = Form(default=[]),
                title: str = Form('', max_length=100),
                selected: list[str] = Form(default=[]), delete_path: str = Form('', max_length=450),
                user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
-    ws = workspace_lock(db) if action == 'submit' else db.get(Workspace, 1)
+    if action == 'baseline' and user.role != 'admin':
+        raise HTTPException(403, '只有管理员可以接入历史版本')
+    ws = workspace_lock(db) if action != 'preview' else db.get(Workspace, 1)
     base_id = base or None
     if ws.latest_release and not base_id:
         raise HTTPException(409, '请选择已发布的基准版本后重新预览')
     baseline = published(db, base_id)
     try:
+        if selection_json:
+            # One field also works above Starlette's 1000-part form limit.
+            values = json.loads(selection_json)
+            if (selected or not isinstance(values, list) or len(values) > compat.MAX_FILES or
+                    not all(isinstance(v, str) and len(v) == 64 for v in values)):
+                raise ValueError('无效的预览选择')
+            selected = values
         if sum(map(bool, (file, material, delete_path))) != 1:
             raise ValueError('请选择一种提交方式')
         if material:
@@ -184,8 +237,11 @@ def contribute(action: Literal['preview', 'submit'], base: str = Form('', max_le
         items, duplicates = plan(db, user, ws, base_id, baseline, documents, kinds, origin, source)
     except (ValueError, TypeError, RecursionError) as exc:
         raise HTTPException(422, str(exc)[:500]) from exc
+    if action == 'baseline':
+        return seed(db, user, ws, file, origin, items, selected, source, trusted_sha256)
     if action == 'preview':
-        return {'items': [{k: v for k, v in i.items() if k != 'head'} for i in items],
+        return {'can_seed': can_seed(db, user, ws, file, origin, items),
+                'items': [{k: v for k, v in i.items() if k != 'head'} for i in items],
                 'duplicates': duplicates, 'notices': notices[:10], 'origin': origin,
                 'profile': ws.profile, 'base': base_id, 'summary': Counter(i['action'] for i in items)}
     return commit(db, user, items, set(selected), documents, origin, source, base_id)
