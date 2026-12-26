@@ -17,6 +17,8 @@ MAX_FILES = 2000
 PROFILES = {
     'legacy-preserve': {'name': '现有 Markdown · 保留分类', 'types': None},
     'finesub-code-v17': {'name': 'FineSub 本地 v17 校验规则', 'types': ['游戏', '梗', '事件', '人物']},
+    'finesub-0.10.0': {'name': 'FineSub 0.10.0 · schema 6', 'types': None},
+    'finesub-0.9.0': {'name': 'FineSub 0.9.0 · Nonoka X 0.10.0 内置规则', 'types': None},
     node_markdown.CURRENT_PROFILE: {'name': 'FineSub 0.6.0 · schema 6', 'types': None},
     node_markdown.PROFILE: {'name': 'FineSub 0.5.1 · schema 5', 'types': None},
 }
@@ -182,7 +184,7 @@ def validate(path, content, profile='legacy-preserve', baseline=None):
     if not content.strip():
         errors.append('内容为空')
     if profile in node_markdown.NODE_PROFILES and path.startswith('translation/'):
-        errors.append('FineSub 0.5.1 / 0.6.0 不再读取旧 translation 纠错文件；保留旧归档请使用 legacy-preserve，当前知识请人工整理到对应条目或 style')
+        errors.append('FineSub 节点格式不再读取旧 translation 纠错文件；保留旧归档请使用 legacy-preserve，当前知识请人工整理到对应条目或 style')
         return warnings, errors
     if path.startswith(tuple(category + '/' for category in node_markdown.CATEGORIES)):
         if len(path.split('/')) != 2 or not path.endswith('.md'):
@@ -195,7 +197,9 @@ def validate(path, content, profile='legacy-preserve', baseline=None):
         if profile in node_markdown.NODE_PROFILES or path.startswith('style/'):
             node_profile = profile if profile in node_markdown.NODE_PROFILES else node_markdown.PROFILE
             w, e = node_markdown.validate(content, path.split('/')[0], node_profile)
-            if not errors and profile in node_markdown.NODE_PROFILES and baseline is not None and path.startswith(('common/', 'streamer/')):
+            if profile in node_markdown.MODERN and node_compat.is_legacy_projection(content):
+                e.append('历史身份字段需先在原生引擎迁移，不能按新版节点直接发布')
+            if not errors and profile in (node_markdown.PROFILE, node_markdown.CURRENT_PROFILE) and baseline is not None and path.startswith(('common/', 'streamer/')):
                 _, old_errors = node_markdown.validate(baseline, path.split('/')[0], profile)
                 if old_errors or node_compat.is_legacy_projection(baseline):
                     return node_compat.validate(baseline, content, path.split('/')[0], profile)

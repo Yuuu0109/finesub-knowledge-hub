@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select, update
 
-from . import compat
+from . import compat, native, node_markdown
 from .db import Asset, Audit, Batch, Decision, Entry, ImportItem, Job, Release, Review, Revision, Session, Workspace, init_db, now
 from .services import admins, current_revisions, export_baseline, notify, published_revision_ids, workspace_lock
 
@@ -75,6 +75,8 @@ def import_batch(db, batch):
 
 def publish(db, release):
     ws = workspace_lock(db)
+    if ws.profile != release.profile:
+        raise ValueError('校验规则在排队期间发生变化，请重新创建发布')
     if ws.latest_release != release.parent_id:
         raise ValueError('发布基线已经变化，请重新创建发布')
     if not release.rollback_of:
@@ -97,6 +99,10 @@ def publish(db, release):
     release.report = report
     if report['errors']:
         raise ValueError('；'.join(report['errors'][:20]))
+    if release.profile in node_markdown.MODERN:
+        report['native'] = native.verify(release.profile, {
+            r.path: {'content': r.content, 'kind': r.kind} for r in revisions})
+        report['verification'] = report['native']['verification']
     manifest = {'id': release.id, 'name': release.name, 'parent_id': release.parent_id,
                 'rollback_of': release.rollback_of, 'profile': release.profile,
                 'created_at': release.created_at, 'notes': release.notes,

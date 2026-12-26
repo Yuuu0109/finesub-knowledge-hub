@@ -16,7 +16,13 @@ ENGINE_BASE = 'af32b0145f70a98199b246704076c384bfda95ee'
 
 def engine_profile():
     from finesub.llm.knowledge.node.schema import SCHEMA_VERSION
-    return node_markdown.profile_for_schema(SCHEMA_VERSION)
+    from finesub.llm.knowledge.node import apply as native_apply
+    base = getattr(native_apply, 'PRESERVED_ENGINE_BASE', None)
+    for profile in (node_markdown.PROFILE, node_markdown.CURRENT_PROFILE):
+        spec = node_markdown.NODE_PROFILES[profile]
+        if spec['schema'] == SCHEMA_VERSION and spec['rules']['commit'] == base:
+            return profile
+    raise ValueError('引擎版本不明或缺少受限兼容补丁；未写入')
 
 
 def check_engine(profile=None):

@@ -240,6 +240,10 @@ function detailTitle(value: unknown) {
             </option>
           </select></label
         >
+        <p v-if="['finesub-0.9.0', 'finesub-0.10.0'].includes(profile)" class="callout">
+          {{ settings.native_profiles?.includes(profile) ? "已配置原生引擎，发布时在临时库校验。" : "未配置对应原生引擎。可预审，暂不能批量确认或发布。" }}
+          仅分发独立包，不会覆盖个人库。历史风格请先用原生 migrate-style 核对。
+        </p>
         <button class="button primary" :disabled="busy">保存设置</button>
       </form>
     </section>

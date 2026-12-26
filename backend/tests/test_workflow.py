@@ -4,14 +4,14 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-os.environ['REVIEW_DATA_DIR'] = str(ROOT / 'test-results' / 'db')
+os.environ['REVIEW_DATA_DIR'] = os.getenv('REVIEW_TEST_DATA_DIR', str(ROOT / 'test-results' / 'db'))
 test_url = os.environ.get('TEST_DATABASE_URL')
 if test_url:
     if not test_url.rsplit('/', 1)[-1].endswith('_test'):
         raise RuntimeError('Integration tests require a dedicated database ending in _test')
     os.environ['DATABASE_URL'] = test_url
 else:
-    os.environ['DATABASE_URL'] = f'sqlite:///{ROOT / "test-results" / "db" / "test.db"}'
+    os.environ['DATABASE_URL'] = f'sqlite:///{Path(os.environ["REVIEW_DATA_DIR"]) / "test.db"}'
 
 import pytest
 from fastapi.testclient import TestClient
@@ -293,7 +293,9 @@ def test_disabled_account_loses_existing_session():
 
 
 def test_actual_knowledge_round_trip_if_fixture_available():
-    root = Path(os.environ.get('REVIEW_KNOWLEDGE_TEST_ROOT', str(ROOT.parent / 'knowledge')))
+    if not os.getenv('REVIEW_KNOWLEDGE_TEST_ROOT'):
+        pytest.skip('Supply an explicit isolated Markdown fixture')
+    root = Path(os.environ['REVIEW_KNOWLEDGE_TEST_ROOT'])
     if not root.exists():
         pytest.skip('Local real-world knowledge fixture not available')
     a = client()

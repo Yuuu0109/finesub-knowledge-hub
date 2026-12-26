@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import load_only
 
-from . import compat
+from . import compat, native
 from .db import AccessGate, AccessSession, Asset, Audit, Batch, Decision, Entry, ImportItem, Job, LoginSession, Notice, Release, Review, Revision, User, Workspace, init_db, now
 from .security import access_session, admin, current_user, db_session, hash_password, token_hash, user_view, verify_password
 from .services import admins, audit, compatibility_baseline, confirm_batch, current_revisions, decide, new_revision, notify, prepare_release, publication_candidates, require, revision_view, snapshot, workspace_lock
@@ -134,7 +134,7 @@ class Assignment(Payload):
 
 class SettingsPayload(Payload):
     name: str = Field(min_length=1, max_length=100)
-    profile: Literal['legacy-preserve', 'finesub-code-v17', 'finesub-0.5.1', 'finesub-0.6.0']
+    profile: Literal['legacy-preserve', 'finesub-code-v17', 'finesub-0.5.1', 'finesub-0.6.0', 'finesub-0.9.0', 'finesub-0.10.0']
 
 
 @app.get('/api/health')
@@ -298,7 +298,7 @@ def change_user(user_id: str, body: UserUpdate, user=Depends(admin, scope='funct
 @app.get('/api/settings')
 def settings(user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
     ws = db.get(Workspace, 1)
-    return {'name': ws.name, 'profile': ws.profile, 'profiles': compat.PROFILES, 'latest_release': ws.latest_release}
+    return {'name': ws.name, 'profile': ws.profile, 'profiles': compat.PROFILES, 'native_profiles': [p for p in native.SOURCES if native.configured(p)], 'latest_release': ws.latest_release}
 
 
 @app.put('/api/settings')
