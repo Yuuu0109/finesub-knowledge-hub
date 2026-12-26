@@ -177,6 +177,13 @@ def web(browser, origin, captures, metrics):
         for option in ('ok', 'issue', 'unsure'):
             rect = member.locator('.answers .' + option).bounding_box()
             assert rect['height'] >= 44 and rect['y'] + rect['height'] <= 740, rect
+        member.keyboard.press('s')
+        expect(member.locator('.comparison')).to_contain_text('[本名]')
+        expect(member.locator('.pace span')).to_contain_text('已答 0')
+        button(member, '跳过').click()
+        expect(member.locator('.comparison')).to_contain_text('[天气]')
+        member.keyboard.press('s')
+        expect(member.locator('.comparison')).to_contain_text('合成场景')
         start = monotonic()
         member.locator('.answers .ok').click()
         expect(member.locator('.pace span')).to_contain_text('已答 1')
@@ -185,7 +192,7 @@ def web(browser, origin, captures, metrics):
         expect(member.locator('.pace span')).to_contain_text('已答 1')
         member.keyboard.press('z')
         expect(member.locator('.pace span')).to_contain_text('已答 0')
-        member.locator('.more').click()
+        button(member, '有疑问？选填原因或建议').click()
         button(member, '需要出处').click()
         member.locator('.answers .issue').click()
         expect(member.locator('.pace span')).to_contain_text('已答 1')
@@ -286,8 +293,13 @@ def web(browser, origin, captures, metrics):
         author.locator('.materials label').filter(has_text='松松').last.locator('input').check()
         button(author, '预览差异').click()
         author.get_by_text('全选可提交项').wait_for()
+        expect(author.locator('.evidence')).to_contain_text('自制合成资料')
         capture(author, captures, 'phone-reference')
         submit(author)
+        navigate(member, '快速审核')
+        expect(member.locator('.source')).to_contain_text('第 2 行')
+        expect(member.locator('.pace span')).to_contain_text('已答 0 / 1')
+        capture(member, captures, 'phone-evidence')
         assert not errors, errors
         metrics['web'] = 'ok'
     except Exception:

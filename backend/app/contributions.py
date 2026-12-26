@@ -277,5 +277,6 @@ def contribute(action: Literal['preview', 'submit', 'baseline'], base: str = For
         return {'can_seed': can_seed(db, user, ws, file, origin, items),
                 'items': [{k: v for k, v in i.items() if k != 'head'} for i in items],
                 'duplicates': duplicates, 'notices': notices[:10], 'origin': origin,
+                'evidence': source if material else '',
                 'profile': ws.profile, 'base': base_id, 'summary': Counter(i['action'] for i in items)}
     return commit(db, user, items, set(selected), documents, origin, source, base_id)

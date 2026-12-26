@@ -67,6 +67,9 @@ def parts(db, r):
             rows = delta.changes(old.content if old else '', r.content)
         except ValueError:
             rows = []
+        # Native create_entry needs an intro. A generated heading is context, not a second fact.
+        if not old and r.origin.get('external') and not r.origin.get('edited_from'):
+            rows = [row for row in rows if row['section'] != '简介' or row['after'] != f'{r.title} · 公开资料']
         if old and old.kind != r.kind:
             rows.append({'section': '索引类型', 'kind': 'document', 'before': old.kind, 'after': r.kind})
         if old and old.path != r.path:
@@ -133,7 +136,19 @@ def cards(user=member, db=session):
 
 
 def card_view(r, row):
-    return {**revision_view(r), **row, 'context': r.summary if row['section'] != '简介' else ''}
+    card = {**revision_view(r), **row, 'context': r.summary if row['section'] != '简介' else ''}
+    if row['kind'] == 'term':
+        card['topic'] = '术语'
+    elif r.category == 'common' and re.match(r'^\[(角色名|本名|别名|读音|关系|配音)\]', row['after'] or row['before']):
+        card['topic'] = '人物资料'
+    if r.origin.get('external') and not r.origin.get('edited_from'):
+        for fact in r.origin.get('facts', []):
+            if row['after'] == f"[{fact['label']}] {fact['value']}":
+                table = f"表 {fact['table']} · " if fact.get('table') else ''
+                card['citation'] = (r.source.partition('\n')[0] + '\n' + table +
+                                    f"第 {fact['position']} 行 · {fact['evidence']}")
+                break
+    return card
 
 
 @router.post('/vote')

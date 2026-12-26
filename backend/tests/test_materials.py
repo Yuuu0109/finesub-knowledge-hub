@@ -79,10 +79,16 @@ def test_source_owner_evidence_and_priority(monkeypatch):
     assert other.post(route+'preview', data=data).status_code == 409
     result = m.post(route+'preview', data=data).json()
     assert result['origin']['matched'] and result['origin']['level'] == 'cited'
+    assert '十月' in result['evidence'] and BODY['attribution'] in result['evidence']
     stamp = result['items'][0]['stamp']
     assert m.post(route+'submit', data={**data, 'selected': stamp}).is_success
     entry = latest(a)
     assert '修订号 123' in entry['source'] and '蓝树' not in entry['source']
+    cards = other.get('/api/quick/cards').json()['items']
+    assert len(cards) == 2  # No redundant question for the generated intro
+    assert cards[0]['topic'] == '人物资料'
+    assert '蓝杉' in cards[0]['citation'] and '十月' not in cards[0]['citation']
+    assert '十月' in cards[1]['citation'] and '第 2 行' in cards[1]['citation']
     assert not m.post(route+'preview', data=data).json()['items']
     with Session() as db:
         assert 'secret fixture' not in str(db.get(Material,info['id']).info)

@@ -11,6 +11,8 @@ type Card = Entry & {
   after: string;
   section: string;
   context: string;
+  topic?: string;
+  citation?: string;
 };
 type Previous = { card: Card; id: string };
 type Deck = {
@@ -93,6 +95,12 @@ function undo() {
     toast("已撤回上一题");
   });
 }
+function postpone() {
+  if (busy.value || error.value || deck.value.items.length < 2) return;
+  const next = deck.value.items.shift();
+  if (next) deck.value.items.push(next);
+  reset();
+}
 function hotkey(e: KeyboardEvent) {
   if (
     e.repeat ||
@@ -112,6 +120,10 @@ function hotkey(e: KeyboardEvent) {
   if (option) {
     e.preventDefault();
     answer(option.value);
+  }
+  if (e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    postpone();
   }
   if (e.key.toLowerCase() === "z") {
     e.preventDefault();
@@ -151,7 +163,10 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
       </div>
       <div v-if="card" :key="card.part + card.id" class="sheet">
         <div class="caption">
-          <span>{{ labels[card.category] }} · 第 {{ card.number }} 版</span>
+          <span
+            >{{ card.topic || labels[card.category] }} · 第
+            {{ card.number }} 版</span
+          >
           <button class="text-button" @click="go('review', card.entry_id)">
             查看全文 <Icon name="arrow" :size="15" />
           </button>
@@ -160,15 +175,34 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
         <p v-if="card.context" class="context">{{ card.context }}</p>
         <Comparison :row="card" />
         <div class="source">
-          <b>来源</b><span>{{ card.source || "未附证据" }}</span>
+          <b>来源</b>
+          <div v-if="card.citation">
+            {{ card.citation }}
+            <details>
+              <summary>完整出处与许可</summary>
+              {{ card.source }}
+            </details>
+          </div>
+          <span v-else>{{ card.source || "未附证据" }}</span>
         </div>
-        <button
-          class="text-button more"
-          :aria-expanded="explain"
-          @click="explain = !explain"
-        >
-          {{ explain ? "收起说明" : "有疑问？选填原因或建议" }}
-        </button>
+        <div class="options">
+          <button
+            class="text-button more"
+            :aria-expanded="explain"
+            @click="explain = !explain"
+          >
+            {{ explain ? "收起说明" : "有疑问？选填原因或建议" }}
+          </button>
+          <button
+            v-if="deck.items.length > 1"
+            class="text-button more"
+            :disabled="busy || !!error"
+            aria-keyshortcuts="S"
+            @click="postpone"
+          >
+            跳过 <kbd>S</kbd>
+          </button>
+        </div>
         <div v-if="explain" class="reason">
           <button
             v-for="tag in ['译名不一致', '需要出处', '语境不符']"
@@ -212,7 +246,7 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
       </div>
     </article>
     <p class="hint">
-      选择后自动进入下一题。不确定也可以提交，由管理员最终确认。
+      选择后自动进入下一题。“不确定”会交给管理员核对，跳过只把题目放到这一组的末尾。
     </p>
   </section>
 </template>
@@ -307,9 +341,18 @@ progress::-webkit-progress-value {
   color: var(--ink-3);
   font-size: 13px;
 }
+.options {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+}
+.source summary {
+  cursor: pointer;
+  color: var(--brand-700);
+}
 .more {
-  margin-top: 12px;
-  min-height: 32px;
+  min-height: 44px;
 }
 .reason {
   flex-wrap: wrap;

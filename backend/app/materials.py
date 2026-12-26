@@ -289,7 +289,7 @@ def material_documents(db, user, token, indices, title, baseline, profile):
             raise ValueError(f'{label} 与正式内容冲突，请在导出的 Markdown 中手工合并后提交')
         additions.append('- ' + line)
     if not old:
-        content = f'# {title}\n{facts[0]["evidence"]}\n\n## 公开资料\n'
+        content = f'# {title}\n{title} · 公开资料\n\n## 公开资料\n'
     else:
         content = old.content
     if additions:

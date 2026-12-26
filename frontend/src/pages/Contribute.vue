@@ -16,6 +16,7 @@ type Preview = {
   can_seed: boolean;
   items: Item[];
   duplicates: number;
+  evidence?: string;
   notices: string[];
   origin: { profile?: string; format: string };
   summary: Record<string, number>;
@@ -346,7 +347,11 @@ async function send(submit: boolean) {
           {{ preview.origin.profile || "版本未声明" }}
           {{ file && mode === "file" ? " · " + file.name : "" }}
         </p>
-        <p v-if="source">说明或来源 · {{ source }}</p>
+        <details v-if="preview.evidence" open>
+          <summary>将保留的出处与许可</summary>
+          <p class="evidence">{{ preview.evidence }}</p>
+        </details>
+        <p v-else-if="source">说明或来源 · {{ source }}</p>
         <p v-for="note in preview.notices" :key="note" class="callout">
           {{ note }}
         </p>
@@ -446,6 +451,10 @@ async function send(submit: boolean) {
   </section>
 </template>
 <style scoped>
+.evidence {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
 .contribute {
   max-width: 900px;
   margin: auto;
