@@ -227,6 +227,12 @@ def web(browser, origin, captures, metrics):
         with ZipFile(package) as z:
             assert {'common/云岸.md', 'common/校车.md'} <= set(z.namelist())
             assert 'quick_votes.json' not in z.namelist()
+        member.get_by_text('核对手上的团队包').click()
+        picker = member.get_by_label('选择本机团队包')
+        picker.set_input_files({'name': 'team.zip', 'mimeType': 'application/zip', 'buffer': package.read_bytes()})
+        expect(member.locator('.check-result')).to_contain_text('与当前版本一致')
+        picker.set_input_files({'name': 'bad.zip', 'mimeType': 'application/zip', 'buffer': b'invalid'})
+        expect(member.locator('.check-result')).to_contain_text('未匹配')
         navigate(author, '提交改动')
         choose_file(author)
         author.get_by_text('没有新变化，无需提交。').wait_for()

@@ -5,6 +5,7 @@ import { useApp } from "../context";
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
 import DownloadLink from "../components/DownloadLink.vue";
+import PackageCheck from "../components/PackageCheck.vue";
 import { toggleGroup } from "../workflow";
 const { user, go, toast, refresh } = useApp();
 const rows = ref<Release[]>([]),
@@ -109,6 +110,7 @@ onUnmounted(() => clearInterval(timer));
       <Icon name="download" :size="16"/>校验并下载当前版本
     </DownloadLink>
     <p v-else>此版本仅提供管理员兼容导出。</p>
+    <PackageCheck v-if="latest.report.distribution === 'independent-package'" :versions="rows" :latest="latest" />
   </section>
   <p v-if="error" class="form-error" role="alert">{{ error }}</p>
   <p v-if="processing" class="callout" role="status">正在生成发布包…</p>

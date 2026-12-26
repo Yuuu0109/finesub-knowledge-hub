@@ -1,4 +1,4 @@
-"""Offline, opt-in staging for standalone FineSub 0.10 only.
+"""Opt-in package and signed-snapshot staging for standalone FineSub 0.10 only.
 
 A directory owned by this helper contains immutable native stores and a small
 atomic selection file. It never rewrites a live or personal knowledge root.
@@ -13,6 +13,7 @@ import shutil
 import sys
 import tempfile
 import uuid
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 from app import compat, native, node_markdown
@@ -20,6 +21,7 @@ from app import compat, native, node_markdown
 PROFILE = 'finesub-0.10.0'
 POINTER = 'team-current.json'
 PINNED = {
+    'finesub/llm/knowledge/share/client.py': 'e87e9a11559d98187ce47c06fadeba43505e347d674215b5c889108f4b3557b6',
     'finesub_bootstrap/locks.py': '1c05788e2735e8e05534fe36c2d836dc764ecbd16e46d8ce5b809823f0e535bc',
     'finesub/llm/knowledge/share/signing.py': '14a80fea99f37bae77a22f0c30031f5bc0271d3f9246db74162b0e63672acfbb',
     'finesub/llm/knowledge/share/sync.py': 'e988dea08e13cecacaeeb34ea19333a04669418f6ffd40e85fae8618bc1f15ab',
@@ -79,7 +81,34 @@ def package(raw, expected, src, stage):
     return native.verify(PROFILE, records, src=src, target=stage)
 
 
-def signed(raw, key, previous, active, stage):
+def fetch_signed(url, key, previous):
+    # This URL is chosen on the local CLI, never by a web request or an upload.
+    from finesub.llm.knowledge.share import client
+    from finesub.llm.knowledge.share.exchange import CORPUS_ID_RE
+
+    parts = urlsplit(url)
+    if (not key or not parts.hostname or parts.username is not None or parts.password is not None or
+            parts.query or parts.fragment or '\\' in url or any(c.isspace() for c in url) or
+            not (parts.scheme == 'https' or (parts.scheme == 'http' and parts.hostname == '127.0.0.1'))):
+        raise ValueError('请提供可信公钥和无凭据的 HTTPS 共享库地址，本机仅允许 127.0.0.1')
+    if previous and (previous['mode'] != 'snapshot' or previous['key'] != key or
+                     previous.get('remote') not in (None, '', url)):
+        raise ValueError('共享库模式、地址或公钥发生变化，请独立核实后另选目录')
+    identity = client.fetch_identity(url).get('corpus_id', '')
+    if not CORPUS_ID_RE.fullmatch(identity) or previous and previous['corpus'] != identity:
+        raise ValueError('共享库身份不一致')
+    chain = previous.get('chain_hash', '') if previous else ''
+    data = client.fetch_snapshot(url, known_chain_hash=chain)
+    if data is client.UNCHANGED:
+        if not chain:
+            raise ValueError('缺少本地锚点，无法核对版本')
+        return None
+    if data.get('corpus_id') != identity:
+        raise ValueError('快照与服务声明的共享库身份不一致')
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+
+
+def signed(raw, key, previous, active, stage, remote=''):
     from finesub.llm.knowledge.node.repo import KnowledgeRepo
     from finesub.llm.knowledge.share.sync import apply_snapshot
     from finesub.llm.knowledge.share.signing import verify_signature
@@ -95,11 +124,12 @@ def signed(raw, key, previous, active, stage):
         shutil.copytree(active, stage)
     repo = KnowledgeRepo.open(stage, auto_import=False)
     try:
-        report = apply_snapshot(repo.store, data, remote=corpus, trusted_key=key)
+        report = apply_snapshot(repo.store, data, remote=corpus, trusted_key=key, label=remote)
         if report.unsettled() or report.diverged_moves:
             raise ValueError('有未合并字段或移动冲突，请使用原生 conflicts 人工处理')
         repo.refresh_rendered()
         return {'corpus': corpus, 'key': key, 'server_rev': report.server_rev,
+                'chain_hash': data['chain_hash'], 'remote': remote or (previous or {}).get('remote', ''),
                 'verification': 'native-signed-snapshot', 'subjects': len(repo.subjects())}
     finally:
         KnowledgeRepo.forget(stage)
@@ -133,6 +163,11 @@ def run(args):
     from finesub_bootstrap.locks import active_lock_path, holding_activity_barrier, holding_lock
     from finesub.llm.knowledge.base import knowledge_lock_path
 
+    remote = args.remote.rstrip('/') if args.remote else ''
+    if args.remote is not None:
+        observed = read_state(root).get('current')
+        # Network waits do not hold the launcher task barrier.
+        raw = fetch_signed(remote, args.trusted_key, observed)
     with ExitStack() as stack:
         if args.apply:
             if not all(p and p.is_dir() for p in (args.user_data, args.tasks)):
@@ -145,6 +180,13 @@ def run(args):
         active = locate(root, previous) if previous else None
         if args.apply and active:
             stack.enter_context(holding_lock(knowledge_lock_path(active), timeout=0))
+            locate(root, previous)
+        if remote:
+            if observed != previous:
+                raise ValueError('拉取期间本地版本已改变，请重试')
+            if raw is None:
+                return {'unchanged': True, 'current': str(active), 'server_rev': previous['server_rev'],
+                        'dry_run': not args.apply}
         if args.rollback:
             if not state.get('previous') or previous['mode'] != 'package':
                 raise ValueError('没有可回退的独立包。签名库须由上游发布新的修正版本')
@@ -153,28 +195,33 @@ def run(args):
                 stack.enter_context(holding_lock(knowledge_lock_path(backup), timeout=0))
                 activate(root, state['previous'], previous)
             return {'dry_run': not args.apply, 'rollback': str(backup)}
-        mode = 'snapshot' if args.snapshot else 'package'
+        mode = 'snapshot' if args.snapshot or remote else 'package'
         if previous and previous['mode'] != mode:
             raise ValueError('独立包和签名共享库需分别存放')
-        path = args.snapshot or args.package
-        with path.open('rb') as handle:
-            raw = handle.read(compat.MAX_TOTAL + 1)
+        if not remote:
+            path = args.snapshot or args.package
+            with path.open('rb') as handle:
+                raw = handle.read(compat.MAX_TOTAL + 1)
         if len(raw) > compat.MAX_TOTAL:
             raise ValueError('输入超过 30 MB')
-        if args.apply:
-            root.mkdir(exist_ok=True)
-        tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix='team-stage-', dir=root if args.apply else None))
+        # First use must leave even the target directory uncreated on failed verification.
+        new_root = args.apply and not root.exists()
+        stage_parent = (root.parent if new_root else root) if args.apply else None
+        tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix='team-stage-', dir=stage_parent))
         stage = Path(tmp) / 'library'
-        report = (signed(raw, args.trusted_key, previous, active, stage) if args.snapshot
+        report = (signed(raw, args.trusted_key, previous, active, stage, remote) if mode == 'snapshot'
                   else package(raw, args.sha256, src, stage))
         if active:
             locate(root, previous)  # old version must still be pristine
         stamp = compat.digest(raw)
-        if previous and previous['sha256'] == stamp:
+        if previous and (previous['sha256'] == stamp or
+                         mode == 'snapshot' and previous.get('chain_hash') == report['chain_hash']):
             return {'unchanged': True, 'current': str(active), 'dry_run': not args.apply}
         if args.apply:
             name = 'version-' + uuid.uuid4().hex
             item = {'mode': mode, 'folder': name, 'inventory': inventory(stage), 'sha256': stamp, **report}
+            if new_root:
+                root.mkdir()
             stage.rename(root / name)
             try:
                 activate(root, item, previous)
@@ -199,6 +246,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--package', type=Path)
     mode.add_argument('--snapshot', type=Path)
+    mode.add_argument('--remote', help='FineSub share server URL. Read-only conditional GETs only.')
     mode.add_argument('--rollback', action='store_true')
     mode.add_argument('--status', action='store_true')
     try:

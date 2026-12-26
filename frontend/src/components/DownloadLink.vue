@@ -5,6 +5,7 @@ import { desktop } from "../transport";
 import { apiResponse } from "../api";
 import { downloadFilename } from "../server";
 import { useApp } from "../context";
+import { sha256 } from "../checksum";
 const props = defineProps<{
   path: string;
   filename?: string;
@@ -27,12 +28,7 @@ async function download(event: MouseEvent) {
       props.filename || "download.zip",
     );
     if (props.sha256) {
-      if (!globalThis.crypto?.subtle)
-        throw Error("请通过 HTTPS 或本机地址校验下载包");
-      const hash = await crypto.subtle.digest("SHA-256", bytes);
-      const actual = Array.from(new Uint8Array(hash), (b) =>
-        b.toString(16).padStart(2, "0"),
-      ).join("");
+      const actual = await sha256(bytes.buffer);
       if (actual !== props.sha256) throw Error("下载包校验不一致，已停止保存");
       if (!desktop) {
         const link = document.createElement("a");
