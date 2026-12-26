@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, provide, ref } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref } from "vue";
 import { api, post, setCsrf, type User, type Notice, date } from "./api";
 import { request } from "./transport";
 import Icon from "./components/Icon.vue";
@@ -13,6 +13,8 @@ import Streamer from "./pages/Streamer.vue";
 import Imports from "./pages/Imports.vue";
 import Releases from "./pages/Releases.vue";
 import Settings from "./pages/Settings.vue";
+const QuickReview = defineAsyncComponent(() => import("./pages/QuickReview.vue"));
+const Triage = defineAsyncComponent(() => import("./pages/Triage.vue"));
 const user = ref<User | null>(null),
   people = ref<User[]>([]),
   settings = ref<any>({ name: "FineSub 知识库" }),
@@ -26,7 +28,7 @@ const loading = ref(true),
   accessConfigured = ref(false),
   adminLoginOpen = ref(false),
   initialized = ref(true);
-const route = ref(location.hash.slice(2) || "dashboard"),
+const route = ref(location.hash.slice(2) || "quick"),
   sidebar = ref(false),
   noticeOpen = ref(false),
   globalSearch = ref(""),
@@ -40,14 +42,15 @@ const routePath = computed(() => route.value.split("?")[0] || "dashboard");
 const routeQuery = computed(() => route.value.split("?").slice(1).join("?"));
 const page = computed(() => routePath.value.split("/")[0] || "dashboard"),
   selectedId = computed(() => routePath.value.split("/")[1] || "");
-const nav = [
+const nav = computed(() => [
+  { id: "quick", label: user.value?.role === "admin" ? "待确认" : "快速审核", icon: "check" },
   { id: "dashboard", label: "工作台", icon: "grid" },
   { id: "entries", label: "知识库", icon: "book" },
   { id: "streamer", label: "主播档案", icon: "users" },
   { id: "mine", label: "我的审核", icon: "check" },
   { id: "imports", label: "导入批次", icon: "upload" },
   { id: "releases", label: "发布版本", icon: "download" },
-];
+]);
 const title = computed(() =>
   page.value === "review"
     ? "词条审核"
@@ -55,7 +58,7 @@ const title = computed(() =>
       ? "管理设置"
       : page.value === "account"
         ? "账号设置"
-        : nav.find((n) => n.id === page.value)?.label || "工作台",
+        : nav.value.find((n) => n.id === page.value)?.label || "工作台",
 );
 const unread = computed(() => notices.value.filter((n) => !n.read).length);
 function toast(message: string, error = false) {
@@ -69,7 +72,7 @@ function go(target: string, id?: string, query?: string) {
   sidebar.value = false;
 }
 function hashChanged() {
-  route.value = location.hash.slice(2) || "dashboard";
+  route.value = location.hash.slice(2) || "quick";
 }
 function closeSidebar(event: KeyboardEvent) {
   if (event.key === "Escape") sidebar.value = false;
@@ -133,6 +136,7 @@ async function signIn() {
     setCsrf(result.csrf);
     password.value = "";
     adminLoginOpen.value = false;
+    go("quick");
     await refresh();
   } catch (e) {
     loginError.value = (e as Error).message;
@@ -153,7 +157,7 @@ async function signOut() {
       setCsrf("");
       notices.value = [];
     }
-    go("dashboard");
+    go("quick");
   } catch (e) {
     toast((e as Error).message, true);
   }
@@ -167,7 +171,7 @@ async function expired() {
     const body = await result.json();
     user.value = body.user;
     setCsrf(body.csrf);
-    go("dashboard");
+    go("quick");
     await refresh();
   } catch {
     user.value = null;
@@ -381,7 +385,9 @@ onUnmounted(() => {
         class="page"
         :class="{ 'review-layout': page === 'review' }"
       >
-        <Dashboard v-if="page === 'dashboard'" /><Entries
+        <Triage v-if="page === 'quick' && user.role === 'admin'" />
+        <QuickReview v-else-if="page === 'quick'" />
+        <Dashboard v-else-if="page === 'dashboard'" /><Entries
           v-else-if="page === 'entries' || page === 'mine'"
           :key="route"
           :mine="page === 'mine'"

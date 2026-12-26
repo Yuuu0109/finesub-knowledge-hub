@@ -13,7 +13,7 @@ from test_workflow import approve, client, isolated_database, latest, publish, u
 @pytest.mark.parametrize('label,bad', [('语气词', '全部保留'), ('字幕长度', '超长'), ('背景媒体台词', '随意')])
 def test_values_are_profile_specific(profile, label, bad):
     def errors(value, target):
-        return compat.validate('style/测试.md', f'# 测试\n## 档案\n- [{label}] {value}\n', target)[1]
+        return compat.validate('style/测试.md', f'# 测试\n测试简介\n## 档案\n- [{label}] {value}\n', target)[1]
     assert errors(bad, profile)
     assert not errors(bad, grammar.CURRENT_PROFILE)
     for value in grammar.STYLE_VALUES[label]:

@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, LargeBinary, String, Text, create_engine, event, inspect, text
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, create_engine, event, inspect, text
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -96,6 +96,7 @@ class Entry(Base):
 
 
 class Revision(Base):
+    origin: Mapped[dict] = mapped_column(JSON, default=dict)
     __tablename__ = 'revisions'
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     entry_id: Mapped[str] = mapped_column(ForeignKey('entries.id'), index=True)
@@ -169,6 +170,18 @@ class Review(Base):
     resolution: Mapped[str] = mapped_column(String(24), default='open')
     resolution_note: Mapped[str] = mapped_column(Text, default='')
     created_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
+class QuickVote(Base):
+    __tablename__ = 'quick_votes'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    revision_id: Mapped[str] = mapped_column(ForeignKey('revisions.id'), index=True)
+    author_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    part: Mapped[str] = mapped_column(String(64))
+    choice: Mapped[str] = mapped_column(String(12))
+    reason: Mapped[str] = mapped_column(String(200), default='')
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    __table_args__ = (UniqueConstraint('revision_id', 'author_id', 'part'),)
 
 
 class Decision(Base):

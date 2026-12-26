@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import load_only
 
-from . import compat, native
+from . import compat, native, quick
 from .db import AccessGate, AccessSession, Asset, Audit, Batch, Decision, Entry, ImportItem, Job, LoginSession, Notice, Release, Review, Revision, User, Workspace, init_db, now
 from .security import access_session, admin, current_user, db_session, hash_password, token_hash, user_view, verify_password
 from .services import admins, audit, compatibility_baseline, confirm_batch, current_revisions, decide, new_revision, notify, prepare_release, publication_candidates, require, revision_view, snapshot, workspace_lock
@@ -388,7 +388,9 @@ def entry_detail(entry_id: str, revision_id: str = '', compare_to: Literal['prev
         for other in overlap:
             if aliases.intersection(set(re.split(r'[,、，]', other.aliases)) | {other.title}):
                 warnings.append(f'别名与「{other.title}」有重叠，请核实是否同一对象')
-    return {'entry': {**revision_view(revision), 'content': revision.content, 'current_revision': entry.current_revision, 'assignee_id': entry.assignee_id,
+    answers = quick.votes_for(db, [revision.id])[revision.id]
+    return {'quick_votes': [{'part': v.part, 'choice': v.choice, 'reason': v.reason} for v in answers],
+            'entry': {**revision_view(revision), 'content': revision.content, 'current_revision': entry.current_revision, 'assignee_id': entry.assignee_id,
                       'published': entry.published_revision == revision.id},
             'versions': [revision_view(r) for r in versions], 'diff': diff, 'warnings': warnings, 'errors': errors,
             'comparison': {'kind': compare_to, 'number': old.number if old else None, 'id': base_id},
@@ -400,6 +402,7 @@ def entry_detail(entry_id: str, revision_id: str = '', compare_to: Literal['prev
 
 @app.post('/api/entries/{entry_id}/reviews')
 def add_review(entry_id: str, body: ReviewPayload, user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
+    workspace_lock(db)
     entry = require(db, Entry, entry_id)
     revision = require(db, Revision, body.revision_id)
     if revision.entry_id != entry.id:
@@ -602,6 +605,8 @@ def audit_log(page: int = Query(1, ge=1), user=Depends(admin, scope='function'),
     people = {u.id: u.name for u in db.scalars(select(User)).all()}
     return [{**{k: getattr(a, k) for k in ('id', 'action', 'target_id', 'detail', 'created_at')}, 'actor': people.get(a.actor_id, '系统')} for a in rows]
 
+
+app.include_router(quick.router)
 
 DIST = Path(__file__).resolve().parents[2] / 'frontend' / 'dist'
 # Windows registry associations can mark .js as text/plain. Module scripts

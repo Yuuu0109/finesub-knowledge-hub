@@ -47,6 +47,7 @@ export type RecordItem = {
   stale: boolean;
 };
 export type Detail = {
+  quick_votes?: { part: string; choice: "ok" | "issue" | "unsure"; reason: string }[];
   entry: Entry & { content: string; current_revision: string };
   versions: Entry[];
   diff: string[];

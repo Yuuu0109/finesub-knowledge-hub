@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, select, update
 
 from . import compat, native, node_markdown
-from .db import Asset, Audit, Batch, Decision, Entry, ImportItem, Job, Release, Review, Revision, Session, Workspace, init_db, now
+from .db import Asset, Audit, Batch, Decision, Entry, ImportItem, Job, Release, Review, QuickVote, Revision, Session, Workspace, init_db, now
 from .services import admins, current_revisions, export_baseline, notify, published_revision_ids, workspace_lock
 
 log = logging.getLogger('finesub-review.worker')
@@ -112,9 +112,13 @@ def publish(db, release):
     decisions = db.scalars(select(Decision).where(Decision.revision_id.in_(revision_ids))).all() if revision_ids else []
     record_data = [{k: getattr(r, k) for k in ('id', 'revision_id', 'author_id', 'verdict', 'body', 'quote', 'suggestion', 'evidence', 'resolution', 'resolution_note', 'created_at')} for r in records]
     decision_data = [{k: getattr(d, k) for k in ('revision_id', 'author_id', 'status', 'reason', 'created_at')} for d in decisions]
+    votes = db.scalars(select(QuickVote).where(QuickVote.revision_id.in_(revision_ids))).all()
+    vote_data = [{k: getattr(v, k) for k in ('revision_id', 'part', 'author_id', 'choice', 'reason', 'created_at')}
+                 for v in votes]
     release.artifact = compat.make_zip(files)
     release.archive = compat.make_zip({**{f'knowledge/{p}': c for p, c in files.items()},
                                       'manifest.json': json.dumps(manifest, ensure_ascii=False, indent=2),
+                                      'quick_votes.json': json.dumps(vote_data, ensure_ascii=False, indent=2),
                                       'reviews.json': json.dumps(record_data, ensure_ascii=False, indent=2),
                                       'decisions.json': json.dumps(decision_data, ensure_ascii=False, indent=2)})
     release.status = 'ready'

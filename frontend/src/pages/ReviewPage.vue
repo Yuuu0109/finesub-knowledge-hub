@@ -580,13 +580,19 @@ onUnmounted(() => {
             <h2>成员审核记录</h2>
             <span class="count-chip">{{ currentRecords.length }}</span>
           </div>
+          <details v-if="detail.quick_votes?.length" class="callout">
+            <summary>本版快速回答 · {{ detail.quick_votes.length }} 条</summary>
+            <p v-for="(v, i) in detail.quick_votes" :key="i">
+              {{ ({ok: "正确", issue: "有问题", unsure: "不确定"})[v.choice] }} {{ v.reason }}
+            </p>
+          </details>
           <label class="checkbox-label history-toggle"
             ><input
               v-model="showHistory"
               type="checkbox"
             />包含其他版本的记录</label
           >
-          <div v-if="!roots.length" class="record-empty">
+          <div v-if="!roots.length && !detail.quick_votes?.length" class="record-empty">
             暂无审核记录
           </div>
           <article v-for="record in roots" :key="record.id" class="record">

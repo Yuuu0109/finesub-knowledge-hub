@@ -157,7 +157,7 @@ def decide(db, entry_id, revision_id, status, reason, user):
     db.add(Decision(revision_id=revision.id, author_id=user.id, status=status, reason=reason))
     recipients = db.scalars(select(Review.author_id).where(Review.revision_id == revision.id)).all()
     labels = {'approved': '通过', 'rejected': '驳回', 'needs_changes': '待补充', 'pending': '重新审核'}
-    notify(db, [*recipients, entry.assignee_id], f'管理员将「{revision.title}」决定为：{labels[status]}', entry.id, user.id)
+    notify(db, [*recipients, entry.assignee_id, revision.author_id], f'管理员将「{revision.title}」决定为：{labels[status]}', entry.id, user.id)
     audit(db, user, 'review.decide', revision.id, status=status, reason=reason[:500])
     return revision_view(revision)
 

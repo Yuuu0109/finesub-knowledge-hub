@@ -197,6 +197,8 @@ def validate(path, content, profile='legacy-preserve', baseline=None):
         if profile in node_markdown.NODE_PROFILES or path.startswith('style/'):
             node_profile = profile if profile in node_markdown.NODE_PROFILES else node_markdown.PROFILE
             w, e = node_markdown.validate(content, path.split('/')[0], node_profile)
+            if profile in node_markdown.MODERN and not meta['summary']:
+                e.append('原生新建条目需要在标题与章节之间填写一行简介')
             if profile in node_markdown.MODERN and node_compat.is_legacy_projection(content):
                 e.append('历史身份字段需先在原生引擎迁移，不能按新版节点直接发布')
             if not errors and profile in (node_markdown.PROFILE, node_markdown.CURRENT_PROFILE) and baseline is not None and path.startswith(('common/', 'streamer/')):
