@@ -87,3 +87,38 @@ def test_source_owner_evidence_and_priority(monkeypatch):
     with Session() as db:
         assert 'secret fixture' not in str(db.get(Material,info['id']).info)
         assert 'never run' not in db.scalar(select(Revision)).content
+
+
+def test_horizontal_and_wikitext_tables_stay_with_their_subjects():
+    html = """<table><tr><th>姓名</th><th>别名</th><th>读音</th></tr>
+      <tr><td>一号</td><td>甲</td><td>いち</td></tr>
+      <tr><td>二号</td><td>乙</td><td>に</td></tr></table>"""
+    wiki = "{| class=wikitable\n! 姓名 !! 别名 !! 读音\n|-\n| 一号 || 甲 || いち\n|-\n| 二号 || 乙 || に\n|}"
+    a = client('member')
+    for sample in (html, wiki):
+        facts, _ = materials.extract(sample)
+        assert [f['value'] for f in facts] == ['一号','甲','いち','二号','乙','に']
+        assert facts[0]['group'] == facts[1]['group'] != facts[4]['group']
+        info = a.post('/api/materials/extract', json={**BODY, 'text': sample}).json()
+        data = {'material': info['id'], 'title': '一号', 'facts': [0,4]}
+        response = a.post('/api/contributions/preview', data=data)
+        assert response.status_code == 422 and '不同人物' in response.text
+
+
+def test_rejected_unchanged_fact_is_not_requeued_by_source_refresh(monkeypatch):
+    async def simulated(url):
+        return PAGE
+    monkeypatch.setattr(materials, 'fetch', simulated)
+    a, m = client(), client('member')
+    a.put('/api/settings', json={'name': '演示', 'profile': 'finesub-0.10.0'})
+    assert m.post('/api/materials/extract', json={**BODY,'url': URL+'?oldid=409'}).status_code == 422
+    info = m.post('/api/materials/extract', json={**BODY, 'url': URL+'?oldid=123'}).json()
+    data = {'material':info['id'], 'title':'蓝杉', 'facts':[0,1]}
+    proposal = m.post('/api/contributions/preview', data=data).json()['items'][0]
+    assert m.post('/api/contributions/submit', data={**data, 'selected':proposal['stamp']}).is_success
+    row = a.get('/api/quick/queue').json()['items'][0]
+    assert a.post('/api/quick/final', json={'id':row['id'],'stamp':row['stamp'],'action':'needs_changes'}).is_success
+    info = m.post('/api/materials/extract', json={**BODY, 'url': URL+'?oldid=123'}).json()
+    data['material'] = info['id']
+    assert m.post('/api/contributions/preview', data=data).json()['duplicates'] == 1
+    assert m.post('/api/contributions/preview', data={**data, 'source': '增加另一个独立来源'}).json()['items']

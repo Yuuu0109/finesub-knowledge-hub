@@ -134,7 +134,9 @@ def plan(db, user, ws, base_id, baseline, documents, kinds, origin, source):
                 continue
             if not rows and not errors:
                 errors.append('无有效正文')
-        if head and head.status in ('pending', 'approved') and not errors:
+        same_source = (head and origin.get('external') and head.origin.get('external')
+                       and all(head.origin.get(k) == origin.get(k) for k in ('url', 'level', 'attribution', 'note')))
+        if head and (head.status in ('pending', 'approved') or same_source) and not errors:
             same = (head.operation == 'delete') if deleted else (
                 head.operation != 'delete' and head.kind == kind and not delta.changes(head.content, content))
             if same and head.id != getattr(live, 'id', None) and getattr(old, 'id', None) == getattr(live, 'id', None):
@@ -259,6 +261,7 @@ def contribute(action: Literal['preview', 'submit', 'baseline'], base: str = For
         if material:
             documents, kinds, origin, notices, evidence = materials.material_documents(
                 db, user, material, facts, title, baseline, ws.profile)
+            origin['note'] = source
             source = evidence + ('\n说明 · ' + source if source else '')
         elif folder:
             documents, kinds, origin, notices = parse_sources(read_rendered(folder, relative_json), ws.profile, baseline)

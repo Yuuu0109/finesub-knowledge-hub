@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { post } from "../api";
 
 type Info = {
@@ -11,6 +11,8 @@ type Info = {
     label: string;
     value: string;
     evidence: string;
+    group: number;
+    table: number;
     position: number;
     cited: boolean;
   }[];
@@ -28,6 +30,18 @@ const result = ref<Info>(),
   title = ref(""),
   busy = ref(false),
   error = ref("");
+const group = ref<number>();
+const groups = computed(() => [
+  ...new Set(result.value?.facts.map((f) => f.group)),
+]);
+const groupName = (id: number) =>
+  result.value?.facts.find((f) => f.group === id && f.label === "角色名")
+    ?.value;
+function chooseGroup(id: number) {
+  group.value = id;
+  chosen.value = [];
+  title.value = groupName(id) || "";
+}
 watch([url, text, attribution, revision, permitted], () => {
   result.value = undefined;
   error.value = "";
@@ -57,7 +71,7 @@ async function extract() {
       permitted: permitted.value,
     });
     result.value = data;
-    title.value = data.facts.find((f) => f.label === "角色名")?.value || "";
+    chooseGroup(data.facts[0].group);
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -142,17 +156,40 @@ async function read(file?: File) {
         · {{ result.date.slice(0, 10) }}
         {{ result.revision ? "· 修订 " + result.revision : "" }}
       </p>
+      <label v-if="groups.length > 1"
+        >选择资料中的人物或表格
+        <select
+          :value="group"
+          @change="
+            chooseGroup(Number(($event.target as HTMLSelectElement).value))
+          "
+        >
+          <option v-for="(g, i) in groups" :key="g" :value="g">
+            {{ i + 1 }} · {{ groupName(g) || "未注明角色名" }}
+          </option>
+        </select>
+      </label>
       <label
         >目标通用条目<input
           v-model="title"
           maxlength="100"
           placeholder="已有或新建的条目名"
       /></label>
-      <p>核对后勾选需要的事实。只保留短证据。官方译名不会替换团队定名。</p>
-      <label v-for="(f, i) in result.facts" :key="i" class="checkbox-label">
+      <p>
+        每次最多提取 20
+        条短证据。核对后勾选需要的事实。官方译名不会替换团队定名。
+      </p>
+      <label
+        v-for="(f, i) in result.facts"
+        v-show="f.group === group"
+        :key="i"
+        class="checkbox-label"
+      >
         <input type="checkbox" v-model="chosen" :value="i" /> {{ f.evidence }}
         <small
-          >第 {{ f.position }} 行{{ f.cited ? " · 有引文标记" : "" }}</small
+          >{{ f.table ? "表 " + f.table + " · " : "" }}第 {{ f.position }} 行{{
+            f.cited ? " · 有引文标记" : ""
+          }}</small
         >
       </label>
     </div>
@@ -160,10 +197,14 @@ async function read(file?: File) {
       <summary>自由文本或 PDF 如何处理？</summary>
       <p>
         请先在本机整理成 UTF-8 文本。FineSub 0.10 可对已有条目运行
-        <code>knowledge ingest --subject "条目名" --material "材料.txt"</code>
+        <code
+          >finesub knowledge --root "隔离库目录" ingest --subject "条目名"
+          --material "材料.txt"</code
+        >
         预演。加
         <code>--execute</code>
-        会发送材料和条目给模型并可能收费。仅在确认授权后使用，把按名称定位的提案保存为
+        会发送材料和条目给模型并可能收费。仅在确认授权后使用，只把提案中的
+        append_lines、create_entry、set_intro 或 retire_entry 按名称操作行保存为
         JSONL，回到“文件与提案”预览。无需添加 <code>--apply</code>。
       </p>
     </details>

@@ -42,10 +42,14 @@ def public_url(raw):
         raise ValueError('网址包含空白或非法分隔符')
     url = urlsplit(raw)
     host = url.hostname or ''
+    fields = parse_qsl(url.query, keep_blank_values=True, max_num_fields=2)
+    if len({k for k, _ in fields}) != len(fields) or any(
+            not (k == 'oldid' and re.fullmatch(r'[0-9]{1,20}', v) or k == 'title' and v and len(v) <= 250)
+            for k, v in fields):
+        raise ValueError('只允许保留有效的 title 和 oldid')
     if (url.scheme != 'https' or url.username is not None or url.password is not None or url.port not in (None, 443)
             or not re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z]{2,63}', host)
-            or host.endswith(('.local', '.internal', '.localhost', '.home', '.arpa'))
-            or any(k not in ('oldid', 'title') for k, _ in parse_qsl(url.query, keep_blank_values=True))):
+            or host.endswith(('.local', '.internal', '.localhost', '.home', '.arpa'))):
         raise ValueError('仅接受不含凭据的公开 HTTPS 网址，可保留 title 和 oldid')
     return url
 
@@ -81,10 +85,44 @@ async def fetch(raw):
 
 
 class Table(HTMLParser):
+    """Keep infobox facts together and each horizontal character row separate."""
     def __init__(self):
         super().__init__()
         self.rows, self.row, self.cell = [], [], None
-        self.skip, self.rev, self.cited = '', '', False
+        self.skip, self.rev = '', ''
+        self.group = self.position = self.table = 0
+        self.headers = []
+        self.named = self.ambiguous = False
+
+    def start_table(self):
+        self.group += 1
+        self.table += 1
+        self.position, self.headers, self.named = 0, [], False
+
+    def add(self, key, value, cited=False):
+        key = key.strip().rstrip(':：')
+        label = INDEX.get(key.casefold())
+        if not label:
+            return
+        if label == '角色名':
+            if self.named:
+                self.group += 1
+            self.named = True
+        self.rows.append((key, value, cited, self.group, self.table, self.position))
+
+    def cells(self, row):
+        labels = [INDEX.get(value.strip().rstrip(':：').casefold()) for value, _ in row]
+        if '角色名' in labels and sum(bool(label) for label in labels) >= 2:
+            self.headers = [value for value, _ in row]
+        elif self.headers:
+            if len(row) != len(self.headers):
+                return  # ambiguous spanning or absent columns
+            self.group += 1
+            self.named = False
+            for key, (value, cited) in zip(self.headers, row):
+                self.add(key, value, cited)
+        elif len(row) == 2:
+            self.add(row[0][0], *row[1])
 
     def handle_starttag(self, tag, attrs):
         if self.skip:
@@ -98,12 +136,17 @@ class Table(HTMLParser):
             match = re.search(r'/revision/(\d+)$', attr.get('about') or '', re.I)
             if match:
                 self.rev = match[1]
+        elif tag == 'table':
+            self.start_table()
         elif tag == 'tr':
-            self.row, self.cited = [], False
+            self.row, self.ambiguous = [], False
+            self.position += 1
         elif tag in ('td', 'th'):
-            self.cell = []
+            self.cell, self.cited = [], False
+            if attr.get('rowspan', '1') != '1' or attr.get('colspan', '1') != '1':
+                self.cell, self.ambiguous = None, True
         elif tag == 'sup':
-            if 'reference' in (attr.get('class') or '').split():
+            if self.cell is not None and 'reference' in (attr.get('class') or '').split():
                 self.cited = True
             self.skip = tag
         elif tag == 'br' and self.cell is not None:
@@ -114,10 +157,11 @@ class Table(HTMLParser):
             if tag == self.skip:
                 self.skip = ''
         elif tag in ('td', 'th') and self.cell is not None:
-            self.row.append(''.join(self.cell))
+            self.row.append((''.join(self.cell), self.cited))
             self.cell = None
-        elif tag == 'tr' and len(self.row) == 2:
-            self.rows.append((*self.row, self.cited))
+        elif tag == 'tr':
+            if not self.ambiguous:
+                self.cells(self.row)
             self.row = []
 
     def handle_data(self, data):
@@ -131,19 +175,30 @@ def extract(text):
         table.feed(text)
         table.close()
     else:
-        for line in text.splitlines():
-            match = re.match(r'^\s*\|?\s*([^:=：\t|]{1,20}?)\s*[:=：\t]\s*(.+)$', line)
+        for pos, line in enumerate(text.splitlines(), 1):
+            line = line.strip()
+            if line.startswith('{|'):
+                table.start_table()
+                continue
+            table.position = pos
+            delimiter = ('!!' if line.startswith('!') and '!!' in line else
+                         '||' if line.startswith('|') and '||' in line else
+                         '\t' if '\t' in line else '')
+            if delimiter:
+                table.cells([(v.strip(), False) for v in line.lstrip('!|').split(delimiter)])
+                continue
+            match = re.match(r'^\|?\s*([^:=：\t|]{1,20}?)\s*[:=：\t]\s*(.+)$', line)
             if match:
-                table.rows.append((match[1], match[2], False))
+                table.add(match[1], match[2])
     facts = []
-    for pos, (key, value, cited) in enumerate(table.rows, 1):
-        field = INDEX.get(key.strip().rstrip(':：').casefold())
+    for key, value, cited, group, number, pos in table.rows:
+        field = INDEX[key.casefold()]
         value = re.sub(r'\[\[(?:[^|\]]+\|)?([^|\]]+)\]\]', r'\1', ' '.join(value.split()))
-        if not field or not 1 <= len(value) <= 90 or re.search(r'[<>\[\]{}|\\\x00-\x1f]', value):
+        if not 1 <= len(value) <= 90 or re.search(r'[<>\[\]{}|\\\x00-\x1f]', value):
             continue
-        if not any(f['label'] == field and f['value'] == value for f in facts):
-            facts.append({'label': field, 'value': value, 'evidence': f'{key.strip()} · {value}',
-                          'position': pos, 'cited': cited})
+        if not any(f['group'] == group and f['label'] == field and f['value'] == value for f in facts):
+            facts.append({'label': field, 'value': value, 'evidence': f'{key} · {value}',
+                          'group': group, 'table': number, 'position': pos, 'cited': cited})
         if len(facts) == 20:
             break
     if not facts:
@@ -170,6 +225,9 @@ async def preview(body: Request, user=Depends(current_user, scope='function'), d
             raise ValueError('请提供网址或复制的资料')
         text = body.text or await asyncio.wait_for(fetch(body.url), timeout=8)
         facts, revision = extract(text)
+        requested = dict(parse_qsl(public_url(body.url).query)).get('oldid') if body.url else None
+        if not body.text and requested and requested != revision:
+            raise ValueError('页面修订号无法与指定的 oldid 核对，请复制资料并人工标明出处')
     except (httpx.HTTPError, OSError, UnicodeError, TimeoutError) as exc:
         raise HTTPException(422, '读取网页失败，请改用 UTF-8 文本') from exc
     except ValueError as exc:
@@ -204,6 +262,8 @@ def material_documents(db, user, token, indices, title, baseline, profile):
     facts = [fact for i, fact in enumerate(info['facts']) if i in indices]
     if not facts or len(facts) != len(set(indices)):
         raise ValueError('请选择有效的资料字段')
+    if len({f.get('group') for f in facts}) != 1:
+        raise ValueError('请分别核对不同条目，不能合并不同人物或表格')
     labels = [f['label'] for f in facts]
     if len(labels) != len(set(labels)):
         raise ValueError('同一字段有多个值，请先核实并只选一条')
@@ -241,5 +301,6 @@ def material_documents(db, user, token, indices, title, baseline, profile):
     source = '\n'.join(filter(None, [
         rank + ' · ' + ('粘贴' if info['method'] == 'paste' else '抓取') + ' ' + info['date'][:10],
         info['url'], ('修订号' if info['revision_source'] == 'page' else '自报修订号') + ' ' + info['revision'] if info['revision'] else '',
-        info['attribution'], *(f'第 {f["position"]} 行 · {f["evidence"]}' for f in facts)]))
+        info['attribution'], *((f'表 {f["table"]} · ' if f.get('table') else '') +
+            f'第 {f["position"]} 行 · {f["evidence"]}' for f in facts)]))
     return {path: content}, {}, origin, ['只生成候选事实，官方译名不会替换团队定名。'], source
