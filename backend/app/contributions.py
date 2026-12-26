@@ -31,6 +31,35 @@ def read_files(upload, category, profile, baseline):
     if '/' not in name and name.lower().endswith('.md'):
         name = category + '/' + name
     files = compat.unpack(name, raw)
+    if any(p.lower().endswith(('.sqlite', '.sqlite3', '.db', '.key', '.pem', '.toml', '.env')) for p, _ in files):
+        raise ValueError('导出包夹带数据库、配置或密钥文件，请只选择 rendered 中可分享的 Markdown')
+    return parse_sources(files, profile, baseline)
+
+
+def read_rendered(uploads, paths_json):
+    paths = json.loads(paths_json)
+    if not isinstance(paths, list) or len(paths) != len(uploads) or len(uploads) > 900:
+        raise ValueError('请重新选择 rendered 文件夹，超过 900 个文件请使用 ZIP')
+    result, seen, total = [], set(), 0
+    for path, upload in zip(paths, uploads):
+        if not isinstance(path, str):
+            raise ValueError('无效的导出文件名')
+        path = compat.safe_path(path)
+        parts = path.split('/')
+        if (len(parts) != 3 or parts[0] != 'rendered' or parts[1] not in node_markdown.CATEGORIES
+                or parts[2] != compat.safe_path(upload.filename or '') or parts[2].startswith('.')
+                or not parts[2].endswith('.md') or path.casefold() in seen):
+            raise ValueError('仅接受 rendered 分类目录内不重名的 Markdown 文件')
+        seen.add(path.casefold())
+        data = upload.file.read(compat.MAX_FILE + 1)
+        total += len(data)
+        if len(data) > compat.MAX_FILE or total > compat.MAX_TOTAL:
+            raise ValueError('单个文件上限 2 MB，合计上限 30 MB')
+        result.append((path, data))
+    return result
+
+
+def parse_sources(files, profile, baseline):
     declared = compat.check_profile(files, profile)
     files, notices = compat.select_sources(files)
     origin = {'format': 'rendered' if any('rendered' in p.split('/') for p, _ in files) else 'Markdown',
@@ -204,6 +233,7 @@ def contribute(action: Literal['preview', 'submit', 'baseline'], base: str = For
                category: Literal['common', 'streamer', 'style'] = Form('common'),
                trusted_sha256: str = Form('', max_length=64),
                selection_json: str = Form('', max_length=160000),
+               folder: list[UploadFile] = File(default=[]), relative_json: str = Form('', max_length=500000),
                file: UploadFile | None = File(None), source: str = Form('', max_length=500),
                material: str = Form('', max_length=32), facts: list[int] = Form(default=[]),
                title: str = Form('', max_length=100),
@@ -224,12 +254,14 @@ def contribute(action: Literal['preview', 'submit', 'baseline'], base: str = For
                     not all(isinstance(v, str) and len(v) == 64 for v in values)):
                 raise ValueError('无效的预览选择')
             selected = values
-        if sum(map(bool, (file, material, delete_path))) != 1:
+        if sum(map(bool, (file, folder, material, delete_path))) != 1:
             raise ValueError('请选择一种提交方式')
         if material:
             documents, kinds, origin, notices, evidence = materials.material_documents(
                 db, user, material, facts, title, baseline, ws.profile)
             source = evidence + ('\n说明 · ' + source if source else '')
+        elif folder:
+            documents, kinds, origin, notices = parse_sources(read_rendered(folder, relative_json), ws.profile, baseline)
         elif delete_path:
             documents, kinds, origin, notices = {delete_path: None}, {}, {'format': '删除提案'}, []
         else:

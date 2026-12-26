@@ -126,3 +126,27 @@ def test_native_normalization_blocks_historical_alias_collisions():
     with pytest.raises(ValueError, match='名称或别名冲突'):
         native.verify(PROFILE, {f'common/{name}.md': {'content': DOC.replace('彩舟', name)}
                                 for name in ('风车', '風車')})
+
+
+def test_explicit_rendered_folder_selection_and_private_archive_rejection():
+    a, c = client(), client('member')
+    a.put('/api/settings', json={'name': '隔离', 'profile': PROFILE})
+    path = 'rendered/common/彩舟.md'
+
+    def inspect(paths, selected=None):
+        return c.post('/api/contributions/' + ('submit' if selected else 'preview'),
+                      data={'relative_json': json.dumps(paths), 'selection_json': json.dumps(selected or [])},
+                      files=[('folder', ('彩舟.md', DOC.encode())) for _ in paths])
+
+    for unsafe in ('knowledge/common/彩舟.md', 'rendered/../彩舟.md', 'rendered/common/其他.md',
+                   'rendered/common/彩舟.sqlite', 'rendered/common/sub/彩舟.md'):
+        assert inspect([unsafe]).status_code == 422
+    assert inspect([path, path]).status_code == 422
+    preview = inspect([path])
+    assert preview.json()['origin'] == {'format': 'rendered', 'profile': None}
+    assert inspect([path], stamps(preview)).is_success
+    row = a.get('/api/quick/queue').json()['items'][0]
+    assert '原生版本待核对' in row['risks']
+    for filename in ['knowledge.sqlite', 'user/config.toml', 'secret.key']:
+        result = send(c, compat.make_zip({path: DOC, filename: 'synthetic'}), name='export.zip')
+        assert result.status_code == 422

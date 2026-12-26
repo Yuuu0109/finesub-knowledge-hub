@@ -29,6 +29,33 @@ const mode = ref("file"),
   source = ref(""),
   path = ref(""),
   file = ref<File>();
+const canPickFolder = "webkitdirectory" in document.createElement("input");
+const folder = ref<File[]>([]),
+  pickingFolder = ref(false);
+function selectFolder(input: HTMLInputElement) {
+  reset();
+  folder.value = [];
+  const all = Array.from(input.files ?? []);
+  const files = all.filter((f) =>
+    /^rendered\/(common|streamer|style)\/[^./][^/]*\.md$/.test(
+      f.webkitRelativePath,
+    ),
+  );
+  if (
+    !files.length ||
+    all.some((f) => !f.webkitRelativePath.startsWith("rendered/"))
+  )
+    error.value =
+      "请直接选择含有 common、streamer 或 style 的 rendered 文件夹。";
+  else if (files.length > 900) error.value = "超过 900 个文件时，请改用 ZIP。";
+  else if (
+    files.some((f) => f.size > 2 * 1024 * 1024) ||
+    files.reduce((n, f) => n + f.size, 0) > 30 * 1024 * 1024
+  )
+    error.value = "单个文件上限 2 MB，合计上限 30 MB。";
+  else folder.value = files;
+  if (error.value) input.value = "";
+}
 const preview = ref<Preview>(),
   selected = ref<string[]>([]),
   busy = ref(false),
@@ -57,7 +84,9 @@ const grouped = computed(
 );
 const canPreview = computed(() =>
   mode.value === "file"
-    ? !!file.value
+    ? pickingFolder.value
+      ? !!folder.value.length
+      : !!file.value
     : mode.value === "material"
       ? !!selection.value
       : !!path.value.trim(),
@@ -70,7 +99,19 @@ function reset() {
   submitted.value = 0;
   error.value = "";
 }
+function startOver() {
+  file.value = undefined;
+  folder.value = [];
+  source.value = path.value = "";
+  selection.value = undefined;
+  reset();
+}
 watch([base, mode, category, source, path, file, selection], reset);
+watch([mode, pickingFolder], () => {
+  file.value = undefined;
+  folder.value = [];
+  reset();
+});
 onMounted(async () => {
   try {
     const rows = await api<Release[]>("/releases");
@@ -88,7 +129,13 @@ async function send(submit: boolean) {
     const form = new FormData();
     form.append("base", base.value);
     form.append("source", source.value);
-    if (mode.value === "file" && file.value) {
+    if (mode.value === "file" && pickingFolder.value) {
+      form.append(
+        "relative_json",
+        JSON.stringify(folder.value.map((f) => f.webkitRelativePath)),
+      );
+      folder.value.forEach((f) => form.append("folder", f, f.name));
+    } else if (mode.value === "file" && file.value) {
       form.append("file", file.value);
       form.append("category", category.value);
     } else if (mode.value === "material" && selection.value) {
@@ -169,16 +216,7 @@ async function send(submit: boolean) {
                 : "查看知识库"
           }}
         </button>
-        <button
-          class="button"
-          @click="
-            file = undefined;
-            selection = undefined;
-            reset();
-          "
-        >
-          继续提交
-        </button>
+        <button class="button" @click="startOver">继续提交</button>
       </div>
     </section>
     <template v-else>
@@ -211,10 +249,7 @@ async function send(submit: boolean) {
             type="button"
             class="button"
             :aria-pressed="mode === 'material'"
-            @click="
-              mode = 'material';
-              selection = undefined;
-            "
+            @click="mode = 'material'"
           >
             公开资料
           </button>
@@ -228,12 +263,35 @@ async function send(submit: boolean) {
           </button>
         </div>
         <template v-if="mode === 'file'">
-          <label
+          <label v-if="pickingFolder">
+            选择已获授权的 rendered 文件夹<input
+              type="file"
+              webkitdirectory
+              multiple
+              @change="selectFolder($event.target as HTMLInputElement)"
+            />
+          </label>
+          <label v-else
             >选择已获授权的导出文件<input
               type="file"
               accept=".md,.zip,.jsonl"
               @change="file = ($event.target as HTMLInputElement).files?.[0]"
           /></label>
+          <button
+            v-if="canPickFolder"
+            class="text-button"
+            type="button"
+            @click="pickingFolder = !pickingFolder"
+          >
+            {{
+              pickingFolder ? "改用单个文件或 ZIP" : "直接选择 rendered 文件夹"
+            }}
+          </button>
+          <p v-if="pickingFolder">
+            只读取 common、streamer、style 下的
+            Markdown。点预览时将向团队服务发送选中的
+            {{ folder.length }} 个文件，请先移除私人资料。
+          </p>
           <label v-if="file?.name.toLowerCase().endsWith('.md')"
             >文件分类<select v-model="category">
               <option
@@ -245,7 +303,7 @@ async function send(submit: boolean) {
               </option>
             </select></label
           >
-          <p>
+          <p v-if="!pickingFolder">
             可用单个 Markdown、保留分类目录的 rendered ZIP 或 FineSub
             JSONL。只选要分享的导出文件，不要上传数据库。缺失文件不会被删除。
           </p>

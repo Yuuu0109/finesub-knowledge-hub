@@ -237,6 +237,17 @@ def web(browser, origin, captures, metrics):
         choose_file(author)
         author.get_by_text('没有新变化，无需提交。').wait_for()
         button(author, '调整提交').click()
+        with tempfile.TemporaryDirectory() as export:
+            rendered = Path(export) / 'rendered'
+            (rendered / 'common').mkdir(parents=True)
+            (rendered / 'common/云岸.md').write_text(DOC, encoding='utf-8')
+            (rendered / 'other.txt').write_text('excluded fixture', encoding='utf-8')
+            button(author, '直接选择 rendered 文件夹').click()
+            author.locator('input[webkitdirectory]').set_input_files(rendered)
+            author.get_by_text('选中的 1 个文件', exact=False).wait_for()
+            button(author, '预览差异').click()
+            author.get_by_text('没有新变化，无需提交。').wait_for()
+            button(author, '调整提交').click()
         button(author, '公开资料').click()
         author.locator('.materials textarea').fill('角色名：海松\n别名：松松\n读音：うみまつ')
         author.get_by_placeholder('来源名称、作者和授权或许可说明').fill('自制合成资料，许可演示')
