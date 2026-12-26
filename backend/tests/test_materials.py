@@ -5,7 +5,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from app import materials
+from app import materials, native
 from app.db import Material, Revision, Session
 from test_workflow import client, isolated_database, latest
 
@@ -71,7 +71,7 @@ def test_source_owner_evidence_and_priority(monkeypatch):
     a.put('/api/settings', json={'name':'试用', 'profile':'finesub-0.10.0'})
     assert m.post('/api/materials/extract', json={**BODY, 'permitted':False}).status_code == 422
     pasted = m.post('/api/materials/extract', json={**BODY,'text':PAGE}).json()
-    assert pasted['level'] == 'unknown'
+    assert pasted['level'] == 'unknown' and pasted['revision_source'] == 'manual'
     info = m.post('/api/materials/extract', json=BODY).json()
     assert info['level'] == 'cited'
     data = {'material':info['id'], 'title':'蓝杉', 'facts':[0,1]}
@@ -122,3 +122,42 @@ def test_rejected_unchanged_fact_is_not_requeued_by_source_refresh(monkeypatch):
     data['material'] = info['id']
     assert m.post('/api/contributions/preview', data=data).json()['duplicates'] == 1
     assert m.post('/api/contributions/preview', data={**data, 'source': '增加另一个独立来源'}).json()['items']
+    async def newer(url):
+        return PAGE.replace('/revision/123', '/revision/124')
+    monkeypatch.setattr(materials, 'fetch', newer)
+    updated = m.post('/api/materials/extract', json={**BODY, 'url': URL+'?oldid=124#section'}).json()
+    assert updated['revision'] == '124'
+    data['material'] = updated['id']
+    assert m.post('/api/contributions/preview', data=data).json()['duplicates'] == 1
+    assert materials.source_identity(URL+'?title=A') != materials.source_identity(URL+'?title=B')
+
+
+@pytest.mark.skipif(not native.configured('finesub-0.10.0'), reason='Requires the pinned standalone src')
+@pytest.mark.parametrize('scenario,can_batch', [
+    ('cited', True), ('official', True), ('pasted', False), ('uncited', False), ('unmatched', False),
+])
+def test_public_trust_is_provisional_and_tied_to_selected_evidence(monkeypatch, scenario, can_batch):
+    async def simulated(url):
+        return PAGE
+    monkeypatch.setattr(materials, 'fetch', simulated)
+    monkeypatch.setenv('REVIEW_OFFICIAL_HOSTS', 'example.org')
+    a, m = client(), client('member')
+    a.put('/api/settings', json={'name': '合成测试', 'profile': 'finesub-0.10.0'})
+    body = BODY.copy()
+    if scenario in ('pasted', 'official'):
+        body['url'] = 'https://example.org/fixture'
+    if scenario == 'pasted':
+        body['text'] = PAGE
+    info = m.post('/api/materials/extract', json=body).json()
+    data = {'material': info['id'], 'title': '其他人' if scenario == 'unmatched' else '蓝杉',
+            'facts': [0, 2] if scenario == 'uncited' else [0, 1]}
+    preview = m.post('/api/contributions/preview', data=data).json()
+    assert m.post('/api/contributions/submit', data={**data, 'selected': preview['items'][0]['stamp']}).is_success
+    assert latest(a)['status'] == 'pending' and not a.get('/api/releases').json()
+    item = a.get('/api/quick/queue').json()['items'][0]
+    assert (not item['risks']) == can_batch, item['risks']
+    result = a.post('/api/quick/bulk', json={'items': [{'id':item['id'], 'stamp':item['stamp']}]})
+    assert result.status_code == (200 if can_batch else 409), result.text
+    if can_batch:
+        assert result.json()['native']['verification'] == 'native-roundtrip'
+        assert not a.get('/api/releases').json()

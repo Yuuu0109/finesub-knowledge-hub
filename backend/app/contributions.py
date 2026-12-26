@@ -135,7 +135,8 @@ def plan(db, user, ws, base_id, baseline, documents, kinds, origin, source):
             if not rows and not errors:
                 errors.append('无有效正文')
         same_source = (head and origin.get('external') and head.origin.get('external')
-                       and all(head.origin.get(k) == origin.get(k) for k in ('url', 'level', 'attribution', 'note')))
+                       and materials.source_identity(head.origin.get('url')) == materials.source_identity(origin.get('url'))
+                       and all(head.origin.get(k) == origin.get(k) for k in ('level', 'attribution', 'note')))
         if head and (head.status in ('pending', 'approved') or same_source) and not errors:
             same = (head.operation == 'delete') if deleted else (
                 head.operation != 'delete' and head.kind == kind and not delta.changes(head.content, content))

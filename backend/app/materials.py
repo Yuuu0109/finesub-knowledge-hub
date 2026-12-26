@@ -54,6 +54,14 @@ def public_url(raw):
     return url
 
 
+def source_identity(raw):
+    """A new oldid or fragment alone is not new evidence for unchanged facts."""
+    if not raw:
+        return None
+    url = public_url(raw)
+    return url.hostname, url.path, dict(parse_qsl(url.query)).get('title', '')
+
+
 async def fetch(raw):
     url = public_url(raw)
     host = url.hostname
@@ -193,7 +201,9 @@ def extract(text):
     facts = []
     for key, value, cited, group, number, pos in table.rows:
         field = INDEX[key.casefold()]
-        value = re.sub(r'\[\[(?:[^|\]]+\|)?([^|\]]+)\]\]', r'\1', ' '.join(value.split()))
+        if len(value) > 1024:
+            continue
+        value = re.sub(r'\[\[(?:[^\[|\]]+\|)?([^\[|\]]+)\]\]', r'\1', ' '.join(value.split()))
         if not 1 <= len(value) <= 90 or re.search(r'[<>\[\]{}|\\\x00-\x1f]', value):
             continue
         if not any(f['group'] == group and f['label'] == field and f['value'] == value for f in facts):
@@ -228,7 +238,7 @@ async def preview(body: Request, user=Depends(current_user, scope='function'), d
         requested = dict(parse_qsl(public_url(body.url).query)).get('oldid') if body.url else None
         if not body.text and requested and requested != revision:
             raise ValueError('页面修订号无法与指定的 oldid 核对，请复制资料并人工标明出处')
-    except (httpx.HTTPError, OSError, UnicodeError, TimeoutError) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, UnicodeError, TimeoutError) as exc:
         raise HTTPException(422, '读取网页失败，请改用 UTF-8 文本') from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -241,7 +251,7 @@ async def preview(body: Request, user=Depends(current_user, scope='function'), d
             level = 'cited'
     stamp = now()
     info = {'url': body.url, 'date': stamp, 'revision': revision or body.revision,
-            'revision_source': 'page' if revision else 'manual', 'attribution': body.attribution,
+            'revision_source': 'page' if mode == 'fetch' and revision else 'manual', 'attribution': body.attribution,
             'level': level, 'method': mode, 'facts': facts}
     db.execute(delete(Material).where(Material.expires <= int(time.time())))
     ticket = Material(author_id=user.id, expires=int(time.time()) + 1800, info=info)
