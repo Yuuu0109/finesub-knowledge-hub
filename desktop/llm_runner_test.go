@@ -70,6 +70,26 @@ func TestLLMConnectionCredentialScope(t *testing.T) {
 		t.Run(tc.provider, func(t *testing.T) {
 			svc := isolatedModelService(t)
 			t.Setenv(tc.env, "environment-key")
+			official := apiBaseURL(tc.provider, "")
+			for _, base := range []string{"", official + "/"} {
+				cfg, err := mergeConfigInput(defaultLocalConfig(), LocalConfigInput{Provider: tc.provider, BaseURL: base, Model: "test"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				invoker, err := buildLLMInvoker(cfg.LLM, false)
+				if err != nil || invoker.(*httpAPIInvoker).apiKey != "environment-key" {
+					t.Fatalf("official endpoint lost environment credentials: %v", err)
+				}
+				if cfg.LLM.resolveAPIKey(true) != "" {
+					t.Fatal("clear-key request used an environment credential")
+				}
+			}
+			for _, base := range []string{official + "/proxy", strings.Replace(official, "/v1", ".example.test/v1", 1)} {
+				cfg := LocalLLMConfig{Provider: tc.provider, BaseURL: base}
+				if cfg.resolveAPIKey(false) != "" {
+					t.Fatalf("unexpected credential for %s", base)
+				}
+			}
 			requests := make(chan string, 8)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests <- r.Header.Get(tc.header)
@@ -96,7 +116,17 @@ func TestLLMConnectionCredentialScope(t *testing.T) {
 			if _, err := svc.SaveLocalConfig(saved); err != nil {
 				t.Fatal(err)
 			}
-			check(saved, "environment-key")
+			check(saved, "")
+			if _, err := svc.ListLLMModels(saved); err == nil || !strings.Contains(err.Error(), "API Key") {
+				t.Fatalf("model list accepted a custom endpoint without a key: %v", err)
+			}
+			svc.client = server.Client()
+			if _, err := svc.StartMergeRunner(server.URL, "test"); err == nil || !strings.Contains(err.Error(), "API Key") {
+				t.Fatalf("merge accepted a custom endpoint without a key: %v", err)
+			}
+			if len(requests) != 0 {
+				t.Fatal("a saved custom endpoint received an environment key")
+			}
 			saved.APIKey = "saved-key"
 			if _, err := svc.SaveLocalConfig(saved); err != nil {
 				t.Fatal(err)
