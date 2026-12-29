@@ -1,4 +1,5 @@
 import { call, on } from "mygo-runtime";
+import type { Release } from "./api";
 import { desktop, savedServer } from "./transport";
 
 export type LLMProviderId = "codex" | "agy" | "openai_compat" | "gemini" | "anthropic";
@@ -151,8 +152,21 @@ export function pickNonokaDir(): Promise<LocalConfigView> {
   return call<LocalConfigView>("shell.PickNonokaDir");
 }
 
-export function applyNonokaRelease(releaseId: string, expectedSha256 = "", slotName = ""): Promise<NonokaApplyResult> {
+export function applyNonokaRelease(releaseId: string, expectedSha256: string, slotName = ""): Promise<NonokaApplyResult> {
   return call<NonokaApplyResult>("shell.ApplyNonokaRelease", savedServer(), releaseId, expectedSha256, slotName);
+}
+
+export function applyNonokaPackage(row: Release, team: { slug?: string; name?: string }): Promise<NonokaApplyResult> {
+  return call<NonokaApplyResult>("shell.ApplyNonokaPackage", savedServer(), {
+    releaseId: row.id,
+    releaseName: row.name,
+    profile: row.profile || "",
+    sha256: row.report.sha256,
+    subjects: row.count,
+    independent: row.report.distribution === "independent-package",
+    teamSlug: team.slug || "default",
+    teamName: team.name || "团队知识库",
+  });
 }
 
 export function switchNonokaSlot(slotName: string): Promise<NonokaApplyResult> {
