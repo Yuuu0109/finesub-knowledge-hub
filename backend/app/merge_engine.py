@@ -762,7 +762,124 @@ def split_distinct(unit: dict, baseline_docs: dict, source_docs: list[dict], pro
     return build_merge_units(bases, docs, profile, exact_only=True)
 
 
-def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content: str | None = None) -> dict:
+def reconcile_absorptions(target_path, content, absorb_paths, baseline_docs, evidence_pool, provenance, *,
+                          prefer_target=False):
+    """Union published facts before deleting aliases. Conflicting values require a human choice."""
+    intro, rows = _extract_rows_with_lines(content)
+    sections = defaultdict(list)
+    positions = {}
+    citations = {(p['section'], p['body']): p for p in provenance}
+    choices = []
+    aliases = [PurePosixPath(p).stem for p in absorb_paths]
+    alias_ids = []
+    use_aliases = not target_path.startswith('style/')
+
+    def row_key(r):
+        return r['section'], r['kind'], exact_key(r['key']) if r['key'] else r['body']
+
+    for r in rows:
+        positions[row_key(r)] = len(sections[r['section']])
+        sections[r['section']].append(r['body'])
+
+    def cite(section, body, ids, previous=None):
+        row = citations.pop((section, previous or body), None)
+        if row is None:
+            row = {'section': section, 'evidence_ids': [], 'synthesis': 'direct'}
+            provenance.append(row)
+        row['body'] = body
+        row['evidence_ids'] = list(dict.fromkeys([*row['evidence_ids'], *ids]))
+        citations[section, body] = row
+
+    for index, path in enumerate([target_path, *absorb_paths]):
+        if path not in baseline_docs:
+            continue
+        old_intro, old_rows = _extract_rows_with_lines(baseline_docs[path]['content'])
+        if old_intro:
+            old_rows.insert(0, {'line': 2, 'section': '简介', 'kind': 'intro', 'key': '', 'body': old_intro})
+        for r in old_rows:
+            sec, body = r['section'], r['body']
+            eid = f'B:L{r["line"]}'
+            if evidence_pool.get(eid, {}).get('raw_path') != path:
+                eid = f'B{index}:L{r["line"]}'
+            evidence_pool[eid] = {'source_code': 'B', 'label': '总库当前正式版', 'raw_path': path,
+                                  'line': r['line'], 'section': sec, 'text': body}
+            if r['kind'] == 'intro':
+                previous = intro
+                if body not in intro:
+                    intro = ' '.join([body, intro] if index == 0 else [intro, body]).strip()
+                cite(sec, intro, [eid], previous)
+                continue
+            if use_aliases and sec == '档案' and r['key'] in ('别名', '本名') and (index or r['key'] == '别名'):
+                aliases.extend(_split_aliases(re.sub(r'^(?:\[[^\]]+\]|[^:：]+[:：])\s*', '', body)))
+                alias_ids.append(eid)
+                continue
+            key = row_key(r)
+            if key not in positions:
+                positions[key] = len(sections[sec])
+                sections[sec].append(body)
+            pos = positions[key]
+            existing = sections[sec][pos]
+            if existing != body:
+                merged = None
+                if r['kind'] == 'term':
+                    merged, _, conflict = _merge_term_rows({**r, 'body': existing, 'eid': ''}, [{**r, 'eid': eid}])
+                    if conflict:
+                        merged = None
+                if merged:
+                    body = merged
+                elif index == 0 and prefer_target:
+                    # A newly selected canonical entry takes priority over source-only defaults.
+                    # Never cite the displaced value as evidence for the published one.
+                    previous = citations.get((sec, existing))
+                    if previous:
+                        previous.update(evidence_ids=[], synthesis='direct', conflict_note='')
+                else:
+                    prior_ids = citations.get((sec, existing), {}).get('evidence_ids', [])
+                    choices.append({'kind': 'absorption', 'section': sec, 'key': r['key'],
+                                    'requires_human_choice': True,
+                                    'options': [{'body': existing, 'evidence_ids': prior_ids},
+                                                {'body': body, 'evidence_ids': [eid]}]})
+                    continue
+            sections[sec][pos] = body
+            cite(sec, body, [eid], existing)
+
+    if aliases and use_aliases:
+        profile = sections['档案']
+        idx = next((i for i, b in enumerate(profile) if re.match(r'^(?:\[别名\]|别名[:：])', b)), None)
+        current = profile[idx] if idx is not None else ''
+        names = _split_aliases(re.sub(r'^(?:\[别名\]|别名[:：])\s*', '', current))
+        prefix = '别名: ' if current.startswith('别名') else '[别名] '
+        body = prefix + '、'.join(dict.fromkeys([*names, *aliases]))
+        if idx is None:
+            profile.append(body)
+        else:
+            profile[idx] = body
+        if alias_ids or current:
+            cite('档案', body, alias_ids, current)
+    return _render_document(PurePosixPath(target_path).stem, intro, sections, list(sections)), choices
+
+
+def reviewed_provenance(content, provenance, choices):
+    """Keep the supporting quotes when a reviewer reconciles published values."""
+    intro, rows = _extract_rows_with_lines(content)
+    visible = {(r['section'], r['body']) for r in rows} | {('简介', intro)}
+    kept = {(p['section'], p['body']): p for p in provenance if (p['section'], p['body']) in visible}
+    evidence = defaultdict(list)
+    for choice in choices:
+        if choice.get('kind') == 'absorption':
+            evidence[choice['section'], choice['key']].extend(
+                eid for option in choice['options'] for eid in option['evidence_ids'])
+    for row in rows:
+        ids = evidence.get((row['section'], row['key']))
+        if ids:
+            kept[row['section'], row['body']] = {
+                'section': row['section'], 'body': row['body'], 'synthesis': 'manual',
+                'evidence_ids': list(dict.fromkeys(ids))}
+    return list(kept.values())
+
+
+def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content: str | None = None, *,
+                      baseline_docs: dict | None = None) -> dict:
     """Zero-trust validation and deterministic rendering of a Runner AI proposal.
 
     Enforces:
@@ -772,7 +889,7 @@ def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content
     """
     if not isinstance(proposal, dict):
         raise ValueError('提案必须是 JSON 对象')
-    evidence_pool: dict = unit.get('evidence_pool') or {}
+    evidence_pool = dict(unit.get('evidence_pool') or {})
     ops = proposal.get('operations')
     if not isinstance(ops, list):
         raise ValueError('提案缺少 operations 列表')
@@ -802,9 +919,12 @@ def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content
         canonical = _sanitize_title(str(entity_decision.get('canonical_title') or title))
         title = canonical
         target_path = f'{category}/{title}.md'
-        for absorbed in entity_decision.get('absorb_titles_as_aliases') or []:
-            if isinstance(absorbed, str) and absorbed.strip() and absorbed.strip() != title:
-                absorb_paths.append(f'{category}/{_sanitize_title(absorbed)}.md')
+        absorbed_titles = entity_decision.get('absorb_titles_as_aliases') or []
+        if not isinstance(absorbed_titles, list):
+            raise ValueError('需合并的旧标题必须是列表')
+        absorb_paths = list(dict.fromkeys(
+            f'{category}/{_sanitize_title(name)}.md' for name in absorbed_titles
+            if isinstance(name, str) and name.strip() and _sanitize_title(name) != title))
 
     # Start from deterministic draft (which preserves all baseline lines)
     base_draft = unit.get('deterministic_draft') or ''
@@ -816,7 +936,7 @@ def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content
             section_order.append(r['section'])
         section_rows[r['section']].append(r['body'])
 
-    provenance = list(unit.get('line_provenance') or [])
+    provenance = [dict(row) for row in unit.get('line_provenance') or []]
     unresolved_choices: list[dict] = []
 
     for idx, op in enumerate(ops):
@@ -884,23 +1004,17 @@ def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content
                 'conflict_note': str(op.get('conflict_note') or ''),
             })
 
-    # Ensure absorbed titles appear in [别名] when merging entities
-    if absorb_paths and category != 'style':
-        if '档案' not in section_order:
-            section_order.insert(0, '档案')
-        absorbed_names = [PurePosixPath(p).stem for p in absorb_paths]
-        alias_idx = next((i for i, b in enumerate(section_rows['档案']) if b.startswith('[别名]')), None)
-        if alias_idx is not None:
-            cur_aliases = _split_aliases(section_rows['档案'][alias_idx].removeprefix('[别名]').strip())
-            merged = list(dict.fromkeys([*cur_aliases, *absorbed_names]))
-            section_rows['档案'][alias_idx] = f'[别名] {"、".join(merged)}'
-        else:
-            section_rows['档案'].append(f'[别名] {"、".join(absorbed_names)}')
-
     rendered = _render_document(title, intro, section_rows, section_order)
+    if absorb_paths or target_path != unit['target_path']:
+        rendered, choices = reconcile_absorptions(target_path, rendered, absorb_paths, baseline_docs or {},
+                                                  evidence_pool, provenance, prefer_target=target_path != unit['target_path'])
+        unresolved_choices.extend(choices)
+        if baseline_docs is not None:
+            baseline_content = baseline_docs.get(target_path, {}).get('content')
     _, val_errors = compat.validate(target_path, rendered, profile, baseline=baseline_content)
     return {
         'target_path': target_path,
+        'evidence_pool': evidence_pool,
         'rendered': rendered,
         'line_provenance': provenance,
         'validation_errors': val_errors,

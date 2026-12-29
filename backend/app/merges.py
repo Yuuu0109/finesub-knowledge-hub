@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select
 
-from . import compat, merge_engine, node_markdown
+from . import compat, delta, merge_engine, node_markdown
 from .db import (DEFAULT_TEAM_ID, Entry, Material, MergeSession, MergeSource, MergeSourceDoc,
                  MergeUnit, Release, Revision, now, uid)
 from .security import admin, current_team_id, current_user, db_session
@@ -320,7 +320,8 @@ def submit_proposal(session_id: str, unit_id: str, body: ProposalPayload, reques
     base_content = baseline_map.get(unit.target_path, {}).get('content')
     view = _unit_view(unit)
     try:
-        applied = merge_engine.apply_ai_proposal(view, body.proposal, ms.profile, baseline_content=base_content)
+        applied = merge_engine.apply_ai_proposal(view, body.proposal, ms.profile, baseline_content=base_content,
+                                                  baseline_docs=baseline_map)
         if applied.get('entity_verdict') == 'distinct':
             paths = {s['raw_path'] for c in unit.candidates_json for s in c['sources']}
             parts = merge_engine.split_distinct(view, baseline_map, _source_docs(db, ms, paths), ms.profile)
@@ -349,6 +350,10 @@ def submit_proposal(session_id: str, unit_id: str, body: ProposalPayload, reques
         return {'accepted': False, 'repairable_errors': applied['validation_errors'], 'unit': _unit_view(unit)}
 
     unit.target_path = applied['target_path']
+    target = baseline_map.get(unit.target_path, {})
+    unit.target_entry_id = target.get('entry_id')
+    unit.kind_hint = target.get('kind') or unit.kind_hint
+    unit.evidence_pool_json = applied.get('evidence_pool', unit.evidence_pool_json)
     unit.final_content = applied['rendered']
     unit.line_provenance_json = applied['line_provenance']
     unit.absorb_paths_json = applied['absorb_paths']
@@ -357,8 +362,8 @@ def submit_proposal(session_id: str, unit_id: str, body: ProposalPayload, reques
     unit.ai_provider_meta_json = body.provider_meta
     unit.ai_status = 'completed'
     unit.status = 'open' if applied['unresolved_choices'] else 'ready'
-    if applied.get('entity_verdict'):
-        unit.conflicts_json = [*unit.conflicts_json, *applied['unresolved_choices']]
+    unit.conflicts_json = [*unit.conflicts_json, *(c for c in applied['unresolved_choices']
+                                                   if c.get('kind') in ('entity', 'absorption'))]
     ms.updated_at = now()
     audit(db, user, 'merge.proposal', unit.id, team_id=team_id, session_id=ms.id,
           provider=body.provider_meta.get('engine', ''), unresolved=len(applied['unresolved_choices']))
@@ -366,7 +371,7 @@ def submit_proposal(session_id: str, unit_id: str, body: ProposalPayload, reques
 
 
 def _needs_manual_review(unit):
-    if any(c.get('kind') == 'entity' for c in unit.conflicts_json):
+    if any(c.get('kind') in ('entity', 'absorption') for c in unit.conflicts_json):
         return True
     # Older sessions could mark a mixed draft ready without recording a choice.
     proposal = unit.ai_proposal_json
@@ -398,7 +403,9 @@ def resolve_unit(session_id: str, unit_id: str, body: ResolveUnitPayload, reques
         unit.final_content = body.content
         if unit.ai_status == 'completed':
             unit.ai_proposal_json = {**unit.ai_proposal_json, 'reviewed_by': user.id}
-        unit.conflicts_json = [c for c in unit.conflicts_json if c.get('kind') != 'entity']
+            unit.line_provenance_json = merge_engine.reviewed_provenance(
+                body.content, unit.line_provenance_json, unit.ai_proposal_json.get('unresolved_choices', []))
+        unit.conflicts_json = [c for c in unit.conflicts_json if c.get('kind') not in ('entity', 'absorption')]
         unit.status = 'ready'
     else:
         if _needs_manual_review(unit):
@@ -491,6 +498,14 @@ def commit_session(session_id: str, body: CommitSessionPayload, request: Request
 
         # Cross-entry absorption gets an atomic group_id so target update and absorbed deletions publish together
         absorbed_existing = [p for p in dict.fromkeys(unit.absorb_paths_json or []) if p in baseline_map and p != unit.target_path]
+        if absorbed_existing:
+            # Recheck edited drafts and proposals saved before absorption reconciliation existed.
+            checked, choices = merge_engine.reconcile_absorptions(
+                unit.target_path, content, unit.absorb_paths_json, baseline_map, {}, [])
+            reviewed = {(c['section'], c['key']) for c in unit.ai_proposal_json.get('unresolved_choices', [])
+                        if c.get('kind') == 'absorption'}
+            if delta.changes(content, checked) or any((c['section'], c['key']) not in reviewed for c in choices):
+                raise HTTPException(409, f'「{unit.target_path}」尚未保留旧词条的全部内容，请重新核对')
         group_id = uid() if absorbed_existing else None
 
         entry = entries.get(unit.target_path)

@@ -594,7 +594,8 @@ def run_local_merge(
                         proposal, _ = provider.invoke(task, repair_errors=repair_errors)
                         applied = merge_engine.apply_ai_proposal(
                             unit, proposal, profile,
-                            baseline_content=baseline_docs.get(target_path, {}).get('content'))
+                            baseline_content=baseline_docs.get(target_path, {}).get('content'),
+                            baseline_docs=baseline_docs)
                         if not applied['validation_errors']:
                             target_path = applied['target_path']
                             content = applied['rendered']

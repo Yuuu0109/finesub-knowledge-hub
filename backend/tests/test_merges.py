@@ -4,7 +4,7 @@ import pytest
 from app import compat
 from app.db import MergeUnit, Session
 from test_contributions import send, stamps
-from test_workflow import approve, client, isolated_database, latest, publish, upload
+from test_workflow import approve, client, isolated_database, latest, publish, upload, zip_files
 
 
 def _indexed_session(c, files):
@@ -266,6 +266,8 @@ def test_runner_lease_zero_trust_proposal_and_quick_review_guardrails():
     assert ok.status_code == 200, ok.text
     assert ok.json()['accepted'] is True
     assert ok.json()['unit']['status'] == 'ready'
+    assert '永不被删' in ok.json()['unit']['final_content']
+    assert '旧缩写条目。' in ok.json()['unit']['final_content']
 
     # Commit into review queue -> creates target upsert + absorbed deletion sharing same group_id
     committed = admin_c.post(f'/api/merge-sessions/{sid}/commit', json={'unit_ids': [uid]})
@@ -284,6 +286,72 @@ def test_runner_lease_zero_trust_proposal_and_quick_review_guardrails():
     assert ai_row['group_id'] is not None
     bulk_attempt = admin_c.post('/api/quick/bulk', json={'items': [{'id': ai_row['id'], 'stamp': ai_row['stamp']}]})
     assert bulk_attempt.status_code == 409
+
+
+def _absorption_session(a, extra=''):
+    assert a.put('/api/settings', json={'name': '保留旧资料', 'profile': 'finesub-0.6.0'}).is_success
+    upload(a, {
+        'common/彩舟.md': '# 彩舟\n正式介绍。\n## 档案\n- [本名] 彩舟\n- [地点] 海边\n',
+        'common/小舟.md': '# 小舟\n早期介绍。\n## 档案\n- [本名] 小舟\n- [别名] 木舟\n- [年份] 2020\n'
+                          + extra + '## 术语\n- boat | 船 | 小艇 | 说明\n',
+        'common/彩船.md': '# 彩船\n另一个介绍。\n## 档案\n- [年份] 2020\n- [颜色] 红色\n'
+                          '## 术语\n- boat | 船 | 渡船 | 说明\n',
+    })
+    entries = a.get('/api/entries').json()['items']
+    assert len(entries) == 3
+    for entry in entries:
+        approve(a, entry)
+    publish(a, entries)
+    url, units = _indexed_session(a, {'common/彩舟.md': '# 彩舟\n新简介。\n## 档案\n- [季节] 夏天\n'})
+    return url, _propose(a, url, units[0], 'same_entity', absorb_titles_as_aliases=['小舟', '彩船', '小舟'])
+
+
+def test_absorption_preserves_all_published_facts_and_evidence_through_release():
+    a = client()
+    url, unit = _absorption_session(a)
+    assert unit['status'] == 'ready'
+    for text in ('正式介绍。', '早期介绍。', '另一个介绍。', '[年份] 2020', '[颜色] 红色',
+                 '[地点] 海边', '[季节] 夏天', '木舟', '小艇', '渡船'):
+        assert text in unit['final_content']
+    assert unit['final_content'].count('[年份]') == 1
+    evidence = unit['evidence_pool']
+    year = next(r for r in unit['line_provenance'] if r['body'] == '[年份] 2020')
+    assert {evidence[k]['raw_path'] for k in year['evidence_ids']} == {'common/小舟.md', 'common/彩船.md'}
+    committed = a.post(url + '/commit', json={'auto_approve': True})
+    assert committed.is_success and committed.json()['approved'] == 3, committed.text
+    entries = a.get('/api/entries').json()['items']
+    assert len({e['group_id'] for e in entries}) == 1 and entries[0]['group_id']
+    assert sum(e['operation'] == 'delete' for e in entries) == 2
+    released = zip_files(a, publish(a, entries))
+    assert released['common/彩舟.md'] == unit['final_content']
+    assert 'common/小舟.md' not in released and 'common/彩船.md' not in released
+
+
+def test_conflicting_published_facts_block_grouped_deletion_until_review():
+    a = client()
+    url, unit = _absorption_session(a, '- [地点] 山区\n')
+    assert unit['status'] == 'open'
+    choices = unit['ai_proposal']['unresolved_choices']
+    assert any({o['body'] for o in c['options']} == {'[地点] 海边', '[地点] 山区'} for c in choices)
+    resolve = f'{url}/units/{unit["id"]}/resolve'
+    assert a.patch(resolve, json={'action': 'ready'}).status_code == 409
+    assert a.post(url + '/commit', json={'auto_approve': True}).status_code == 422
+    assert all(e['published'] for e in a.get('/api/entries').json()['items'])
+    content = unit['final_content'].replace('[地点] 海边', '[地点] 海边和山区')
+    reviewed = a.patch(resolve, json={'action': 'edit', 'content': content}).json()
+    location = next(r for r in reviewed['line_provenance'] if r['body'] == '[地点] 海边和山区')
+    assert {reviewed['evidence_pool'][k]['raw_path'] for k in location['evidence_ids']} == {'common/彩舟.md', 'common/小舟.md'}
+    assert a.post(url + '/commit', json={}).json()['created'] == 3
+
+
+def test_edited_absorption_cannot_silently_drop_a_unique_published_fact():
+    a = client()
+    url, unit = _absorption_session(a)
+    edited = unit['final_content'].replace('- [颜色] 红色', '')
+    resolve = f'{url}/units/{unit["id"]}/resolve'
+    assert a.patch(resolve, json={'action': 'edit', 'content': edited}).is_success
+    assert a.post(url + '/commit', json={'auto_approve': True}).status_code == 409
+    assert all(e['published'] for e in a.get('/api/entries').json()['items'])
 
 
 @pytest.mark.parametrize('name,approved', [('彩舟', False), ('旧称', True)])
