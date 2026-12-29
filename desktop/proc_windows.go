@@ -3,8 +3,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -28,14 +26,14 @@ const (
 )
 
 var (
-	modKernel32              = syscall.NewLazyDLL("kernel32.dll")
-	procOpenProcess          = modKernel32.NewProc("OpenProcess")
-	procGetExitCodeProcess   = modKernel32.NewProc("GetExitCodeProcess")
-	procCreateJobObjectW     = modKernel32.NewProc("CreateJobObjectW")
-	procSetInfoJobObject     = modKernel32.NewProc("SetInformationJobObject")
-	procAssignProcessToJob   = modKernel32.NewProc("AssignProcessToJobObject")
-	procLockFileEx           = modKernel32.NewProc("LockFileEx")
-	procUnlockFileEx         = modKernel32.NewProc("UnlockFileEx")
+	modKernel32            = syscall.NewLazyDLL("kernel32.dll")
+	procOpenProcess        = modKernel32.NewProc("OpenProcess")
+	procGetExitCodeProcess = modKernel32.NewProc("GetExitCodeProcess")
+	procCreateJobObjectW   = modKernel32.NewProc("CreateJobObjectW")
+	procSetInfoJobObject   = modKernel32.NewProc("SetInformationJobObject")
+	procAssignProcessToJob = modKernel32.NewProc("AssignProcessToJobObject")
+	procLockFileEx         = modKernel32.NewProc("LockFileEx")
+	procUnlockFileEx       = modKernel32.NewProc("UnlockFileEx")
 )
 
 type winIOCounters struct {
@@ -157,9 +155,7 @@ func acquireLockFile(lockPath string) (func(), error) {
 	}, nil
 }
 
-// runCommandTree launches a CLI command with CREATE_NO_WINDOW inside a Windows
-// Job Object so context cancellation or timeout tears down the full process tree.
-func runCommandTree(ctx context.Context, exe string, args []string, cwd string, env []string, stdinText string) (int, string, string, error) {
+func newCLICommand(exe string, args []string) *exec.Cmd {
 	cmdPath := exe
 	cmdArgs := args
 	// .cmd / .bat shims (such as npm-installed codex.cmd) must run via cmd.exe /c.
@@ -174,19 +170,15 @@ func runCommandTree(ctx context.Context, exe string, args []string, cwd string, 
 	}
 
 	cmd := exec.Command(cmdPath, cmdArgs...)
-	cmd.Dir = cwd
-	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: winCreateNoWindow,
 		HideWindow:    true,
 	}
-	if stdinText != "" {
-		cmd.Stdin = strings.NewReader(stdinText)
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	return cmd
+}
 
+// Keep the whole CLI tree (including npm shims) in a kill-on-close job.
+func startCommandTree(cmd *exec.Cmd) (kill, release func(), err error) {
 	job, _, _ := procCreateJobObjectW.Call(0, 0)
 	if job != 0 {
 		var info winJobExtendedLimit
@@ -197,11 +189,17 @@ func runCommandTree(ctx context.Context, exe string, args []string, cwd string, 
 			uintptr(unsafe.Pointer(&info)),
 			unsafe.Sizeof(info),
 		)
-		defer syscall.CloseHandle(syscall.Handle(job))
+	}
+	release = func() {
+		if job != 0 {
+			_ = syscall.CloseHandle(syscall.Handle(job))
+			job = 0
+		}
 	}
 
 	if err := cmd.Start(); err != nil {
-		return -1, "", "", err
+		release()
+		return nil, nil, err
 	}
 	if job != 0 && cmd.Process != nil {
 		if h, _, _ := procOpenProcess.Call(winProcessSetQuota|winProcessTerminate, 0, uintptr(cmd.Process.Pid)); h != 0 {
@@ -210,33 +208,9 @@ func runCommandTree(ctx context.Context, exe string, args []string, cwd string, 
 		}
 	}
 
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-
-	select {
-	case err := <-done:
-		code := 0
-		if err != nil {
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
-				code = exitErr.ExitCode()
-			} else {
-				return -1, stdout.String(), stderr.String(), err
-			}
-		}
-		return code, stdout.String(), stderr.String(), nil
-	case <-ctx.Done():
-		if job != 0 {
-			_ = syscall.CloseHandle(syscall.Handle(job))
-			job = 0
-		}
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		<-done
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return -1, stdout.String(), stderr.String(), errors.New("本机 CLI 执行超时，已回收进程树")
-		}
-		return -1, stdout.String(), stderr.String(), errors.New("已取消本机汇总任务")
+	kill = func() {
+		release()
+		_ = cmd.Process.Kill()
 	}
+	return kill, release, nil
 }
