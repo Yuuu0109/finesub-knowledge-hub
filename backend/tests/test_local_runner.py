@@ -1,11 +1,14 @@
 """Tests for local dual-track AI runner (credential isolation, nonce isolation, cloud-sync repair loop, and local Nonoka fusion)."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.error import HTTPError
 
 import pytest
 
@@ -89,6 +92,57 @@ def test_cli_timeout_bounds_cleanup_when_job_assignment_fails(tmp_path, monkeypa
     proc.kill.assert_called_once()
     kernel.CloseHandle.assert_called_once_with(11)
     assert all(call.kwargs.get('timeout') for call in proc.communicate.call_args_list)
+
+
+@pytest.mark.parametrize('kind,header,expected', [
+    ('openai_compat', 'Authorization', 'Bearer test-key'),
+    ('gemini', 'x-goog-api-key', 'test-key'),
+    ('anthropic', 'x-api-key', 'test-key'),
+])
+def test_model_api_rejects_redirects(monkeypatch, kind, header, expected):
+    monkeypatch.setenv('no_proxy', '127.0.0.1,localhost')
+    requests = []
+    text = '{"operations":[]}'
+    reply = json.dumps({
+        'choices': [{'message': {'content': text}}],
+        'candidates': [{'content': {'parts': [{'text': text}]}}],
+        'content': [{'type': 'text', 'text': text}],
+    }).encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get('Content-Length', 0)))
+            requests.append((self.server.server_port, self.command, self.headers.get(header)))
+            if self.server is source and status != 200:
+                self.send_response(status)
+                self.send_header('Location', f'http://localhost:{target.server_port}/redirected')
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(reply)
+
+        do_GET = do_POST
+
+    with HTTPServer(('127.0.0.1', 0), Handler) as source, HTTPServer(('127.0.0.1', 0), Handler) as target:
+        threads = [Thread(target=s.serve_forever, args=(0.02,), daemon=True) for s in (source, target)]
+        for thread in threads:
+            thread.start()
+        try:
+            provider = local_runner.HttpApiProvider(kind, 'test-key', 'test', f'http://127.0.0.1:{source.server_port}', 5)
+            status = 200
+            assert provider.invoke({})[0] == {'operations': []}
+            for status in (301, 302, 303, 307, 308):
+                with pytest.raises(HTTPError) as rejected:
+                    provider.invoke({'deterministic_draft': 'private test data'})
+                assert rejected.value.code == status
+                rejected.value.close()
+            assert requests == [(source.server_port, 'POST', expected)] * 6
+        finally:
+            source.shutdown()
+            target.shutdown()
+            for thread in threads:
+                thread.join()
 
 
 def test_cloud_sync_with_automatic_schema_repair_loop():

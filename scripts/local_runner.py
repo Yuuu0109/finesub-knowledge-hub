@@ -371,6 +371,12 @@ class CodexCliProvider(RunnerProvider):
                             'latency_ms': int((time.monotonic() - started) * 1000)}
 
 
+class _RejectModelRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # urllib otherwise forwards provider credentials even when a POST becomes a GET.
+        raise urllib.error.HTTPError(req.full_url, code, '已阻止模型接口跳转，请检查接口地址', headers, fp)
+
+
 class HttpApiProvider(RunnerProvider):
     """Direct local HTTP API key provider supporting openai_compat, gemini, and anthropic."""
 
@@ -383,6 +389,12 @@ class HttpApiProvider(RunnerProvider):
         self.model = model
         self.base_url = base_url.rstrip('/')
         self.timeout = timeout
+        self.opener = urllib.request.build_opener(_RejectModelRedirects())
+
+    def _post(self, url: str, body: dict, headers: dict) -> dict:
+        req = urllib.request.Request(url, data=json.dumps(body).encode('utf-8'), headers=headers, method='POST')
+        with self.opener.open(req, timeout=self.timeout) as resp:
+            return json.loads(resp.read().decode('utf-8'))
 
     def invoke(self, task: dict, repair_errors: list[str] | None = None) -> tuple[dict, dict]:
         prompt, _ = build_prompt_package(task, repair_errors)
@@ -399,9 +411,7 @@ class HttpApiProvider(RunnerProvider):
                 ],
             }
             headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {self.api_key}'}
-            req = urllib.request.Request(url, data=json.dumps(body).encode('utf-8'), headers=headers, method='POST')
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
+            data = self._post(url, body, headers)
             text = data['choices'][0]['message']['content']
         elif self.kind == 'gemini':
             base = self.base_url or 'https://generativelanguage.googleapis.com/v1beta'
@@ -411,9 +421,7 @@ class HttpApiProvider(RunnerProvider):
                 'generationConfig': {'temperature': 0.1, 'responseMimeType': 'application/json'},
             }
             headers = {'Content-Type': 'application/json', 'x-goog-api-key': self.api_key}
-            req = urllib.request.Request(url, data=json.dumps(body).encode('utf-8'), headers=headers, method='POST')
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
+            data = self._post(url, body, headers)
             text = data['candidates'][0]['content']['parts'][0]['text']
         elif self.kind == 'anthropic':
             url = (self.base_url or 'https://api.anthropic.com/v1') + '/messages'
@@ -423,9 +431,7 @@ class HttpApiProvider(RunnerProvider):
                 'messages': [{'role': 'user', 'content': prompt}],
             }
             headers = {'Content-Type': 'application/json', 'x-api-key': self.api_key, 'anthropic-version': '2023-06-01'}
-            req = urllib.request.Request(url, data=json.dumps(body).encode('utf-8'), headers=headers, method='POST')
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
+            data = self._post(url, body, headers)
             text = ''.join(block.get('text', '') for block in data.get('content', []) if block.get('type') == 'text')
         else:
             raise ValueError(f'不支持的 API 类型：{self.kind}')
