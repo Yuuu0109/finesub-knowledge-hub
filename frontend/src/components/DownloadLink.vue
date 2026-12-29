@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import { call } from "mygo-runtime";
-import { desktop } from "../transport";
+import { desktop, saveDesktopDownload } from "../transport";
 import { apiResponse } from "../api";
 import { downloadFilename } from "../server";
 import { useApp } from "../context";
@@ -38,11 +37,11 @@ async function download(event: MouseEvent) {
         link.download = name;
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-        toast("校验通过，已请求浏览器保存独立包");
+        toast("校验通过，已请求浏览器保存文件");
         return;
       }
     }
-    const saved = await call<string>("shell.SaveDownload", name, bytes);
+    const saved = await saveDesktopDownload(name, bytes);
     if (saved) toast("文件已保存");
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), true);

@@ -113,6 +113,9 @@ def test_same_path_entries_releases_and_passphrase_rotation_are_strictly_isolate
     # Rotating team-b passphrase invalidates team-b sessions only, leaving default team intact.
     member_b = enter_team('team-b', TEAM_B_PASS)
     member_a = enter_team(DEFAULT_TEAM_ID, PASSPHRASE)
+    assert member_a.get(f'/api/releases/{rel_a}/download').status_code == 200
+    assert member_b.get(f'/api/releases/{rel_a}/download').status_code == 404
+    assert member_b.get(f'/api/releases/{rel_a}/download?archive=true').status_code == 403
     assert admin_a.post(f'/api/teams/{team_b["id"]}/passphrase', json={'passphrase': TEAM_B_PASS + '-v2'}).status_code == 200
     assert member_b.get('/api/entries').status_code == 401
     assert member_a.get('/api/entries').status_code == 200

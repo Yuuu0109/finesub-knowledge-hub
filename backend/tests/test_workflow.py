@@ -120,7 +120,7 @@ def test_decision_audit_reason_is_truncated_to_500_characters():
         assert len(record.detail['reason']) == 500
 
 
-def test_member_cannot_import_edit_decide_publish_manage_or_download():
+def test_member_cannot_import_edit_decide_publish_manage_or_download_archive():
     a, m = client(), client('member')
     upload(a)
     entry = latest(a)
@@ -133,8 +133,42 @@ def test_member_cannot_import_edit_decide_publish_manage_or_download():
     assert m.post('/api/imports', data={'name': '越权'}, files={'files': ('a.md', b'# a')}).status_code == 403
     approve(a, entry)
     rid = publish(a, [entry])
-    assert m.get(f'/api/releases/{rid}/download').status_code == 403
+    assert m.get(f'/api/releases/{rid}/download?archive=true').status_code == 403
+    assert m.get(f'/api/releases/{rid}/rollback-preview').status_code == 403
     assert m.get('/api/audit').status_code == 403
+
+
+def test_member_can_download_only_the_verified_published_knowledge():
+    a, m = client(), client('member')
+    upload(a)
+    entry = latest(a)
+    approve(a, entry)
+    rid = publish(a, [entry], run=False)
+    path = f'/api/releases/{rid}/download'
+    assert m.get(path).status_code == 409
+    assert run_once()
+    assert TestClient(app).get(path).status_code == 401
+    release = m.get('/api/releases').json()[0]
+    assert release['report']['distribution'] == 'admin-export'
+    response = m.get(path)
+    assert response.status_code == 200
+    assert compat.digest(response.content) == release['report']['sha256']
+    assert response.content == a.get(path).content == m.get(path + '?archive=false').content
+    with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+        assert set(z.namelist()) == {'common/暖柑好.md', 'common/index.md', 'streamer/index.md'}
+        assert z.read('common/暖柑好.md').decode() == document()
+    for flag in ('true', '1', 'on', 'yes'):
+        assert m.get(path + '?archive=' + flag).status_code == 403
+    with zipfile.ZipFile(io.BytesIO(a.get(path + '?archive=true').content)) as archive:
+        assert 'sources.json' in archive.namelist()
+    member_id = m.get('/api/auth/me').json()['user']['id']
+    with Session.begin() as db:
+        events = db.scalars(select(Audit).where(Audit.target_id == rid, Audit.actor_id == member_id,
+                                                Audit.action == 'release.download')).all()
+        assert len(events) == 2 and all(event.detail['archive'] is False for event in events)
+        db.get(Release, rid).artifact = b'corrupted'
+    assert m.get(path).status_code == 409
+    assert a.get(path + '?archive=true').status_code == 200
 
 
 def test_csrf_and_unknown_roles_rejected():
@@ -194,6 +228,9 @@ def test_release_preserves_baseline_excludes_unapproved_and_rollback_is_new_vers
     approve(a, second)
     release2 = publish(a, [second])
     files = zip_files(a, release2)
+    member = client('member')
+    assert zip_files(member, release2) == files
+    assert zip_files(member, release1) == zip_files(a, release1)
     assert 'common/暖柑好.md' in files and 'common/新知识.md' in files
     assert 'common/未审知识.md' not in files
     assert '暖柑好' in files['common/index.md'] and '新知识' in files['common/index.md']
@@ -215,6 +252,7 @@ def test_queued_release_rechecks_approval_and_current_version():
     assert run_once()
     assert a.get('/api/releases').json()[0]['status'] == 'failed'
     assert a.get(f'/api/releases/{rid}/download').status_code == 409
+    assert client('member').get(f'/api/releases/{rid}/download').status_code == 409
 
 
 def test_delete_is_explicit_reviewed_and_not_repeated_after_publication():

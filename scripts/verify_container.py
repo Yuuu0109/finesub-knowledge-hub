@@ -75,5 +75,8 @@ result.raise_for_status()
 with zipfile.ZipFile(io.BytesIO(result.content)) as z:
     assert z.read('common/' + title + '.md').decode() == content
     assert title in z.read('common/index.md').decode()
-assert member.get('/api/releases/' + rid + '/download').status_code == 403
+member_package = member.get('/api/releases/' + rid + '/download')
+member_package.raise_for_status()
+assert member_package.content == result.content
+assert member.get('/api/releases/' + rid + '/download?archive=true').status_code == 403
 print(json.dumps({'docker_http_workflow': 'passed', 'database': 'PostgreSQL', 'worker': 'import+publish', 'member_decision': '403', 'member_opinion_changes_status': False}, ensure_ascii=False))

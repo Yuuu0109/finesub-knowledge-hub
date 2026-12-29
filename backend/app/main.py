@@ -768,6 +768,13 @@ def release(body: ReleasePayload, request: Request, user=Depends(admin, scope='f
     return {'id': result.id, 'status': result.status}
 
 
+def verified_release_artifact(release: Release) -> bytes:
+    artifact = release.artifact
+    if not artifact or compat.digest(artifact) != release.report.get('sha256'):
+        raise HTTPException(409, '发布包校验不一致，请联系管理员')
+    return artifact
+
+
 @app.get('/api/releases/{release_id}/package')
 def team_package(release_id: str, request: Request, user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
     team_id = current_team_id(request)
@@ -775,10 +782,9 @@ def team_package(release_id: str, request: Request, user=Depends(current_user, s
     report = release.report
     if release.status != 'ready' or report.get('distribution') != 'independent-package':
         raise HTTPException(409, '仅可下载经原生校验的独立团队包')
-    if not release.artifact or compat.digest(release.artifact) != report.get('sha256'):
-        raise HTTPException(409, '发布包校验不一致，请联系管理员')
+    artifact = verified_release_artifact(release)
     audit(db, user, 'team.download', release.id, team_id=team_id)
-    return Response(release.artifact, media_type='application/zip', headers={
+    return Response(artifact, media_type='application/zip', headers={
         'Content-Disposition': f'attachment; filename="team-{release.id}.zip"'})
 
 
@@ -798,13 +804,21 @@ def nonoka_bundle(release_id: str, request: Request, user=Depends(current_user, 
 
 
 @app.get('/api/releases/{release_id}/download')
-def download(release_id: str, request: Request, archive: bool = False, user=Depends(admin, scope='function'), db=Depends(db_session, scope='function')):
+def download(release_id: str, request: Request, archive: bool = False, user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
     team_id = current_team_id(request)
+    # Older reports call the compatibility ZIP "admin-export". Only the
+    # separate audit archive includes review decisions, votes and sources.
+    if archive and not can_manage_team(db, user, team_id):
+        raise HTTPException(403, '仅管理员可下载审核归档')
     release = require_in_team(db, Release, release_id, team_id)
     if release.status != 'ready':
         raise HTTPException(409, '发布包尚未生成')
+    content = release.archive if archive else verified_release_artifact(release)
+    if not content:
+        raise HTTPException(409, '审核归档不可用')
     audit(db, user, 'release.download', release.id, team_id=team_id, archive=archive)
-    return Response(release.archive if archive else release.artifact, media_type='application/zip', headers={'Content-Disposition': f'attachment; filename="finesub-{release.id[:8]}{"-audit" if archive else ""}.zip"'})
+    return Response(content, media_type='application/zip', headers={
+        'Content-Disposition': f'attachment; filename="finesub-{release.id[:8]}{"-audit" if archive else ""}.zip"'})
 
 
 @app.get('/api/notices')
