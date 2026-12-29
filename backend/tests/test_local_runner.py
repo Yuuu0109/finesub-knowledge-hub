@@ -174,14 +174,18 @@ def test_cloud_sync_exhausts_each_unit_once_and_reaches_later_batches():
     assert [u['target_path'] for u in retry['leased']] == ['streamer/Alpha.md']
 
 
-def test_local_fusion_keeps_distinct_subjects_separate_and_uncertain_baseline_intact(tmp_path, monkeypatch):
+@pytest.mark.parametrize('use_provider', [True, False])
+def test_local_fusion_keeps_distinct_subjects_separate_and_uncertain_baseline_intact(tmp_path, monkeypatch, use_provider):
     team = tmp_path / 'team.zip'
-    baseline = {'common/晴海.md': '# 晴海\n团队简介\n## 档案\n- [生日] 春天\n'}
-    team.write_bytes(compat.make_zip(baseline))
+    baseline = {
+        'common/晴海.md': '# 晴海\n团队简介\n## 档案\n- [生日] 春天\n',
+        'common/Alpha.md': '# Alpha\n作品\n## 档案\n- [地点] 上海\n',
+    }
+    team.write_bytes(compat.make_zip({p: text.replace('\n', '\r\n') for p, text in baseline.items()}))
     monkeypatch.setattr(nonoka_slots, 'verify_nonoka_bundle', lambda *_: ({'profile': 'finesub-0.9.0'}, {}))
-    monkeypatch.setattr(nonoka_slots, '_load_bundle_docs', lambda _: baseline)
     personal = {
-        'common/晴海!.md': '# 晴海!\n个人简介\n## 档案\n- [爱好] 足球\n',
+        'common/晴海!.md': '# 晴海!\n团队简介\n## 档案\n- [爱好] 足球\n',
+        'common/ALPHA.md': '# ALPHA\n作品\n## 档案\n- [爱好] 绘画\n',
         'common/松-林.md': '# 松-林\n作品\n## 档案\n- [地点] 北京\n',
         'common/松林.md': '# 松林\n角色\n## 档案\n- [爱好] 音乐\n',
     }
@@ -199,13 +203,20 @@ def test_local_fusion_keeps_distinct_subjects_separate_and_uncertain_baseline_in
             verdict = 'uncertain' if task['target_path'] in baseline else 'distinct'
             return {'entity_decision': {'verdict': verdict}, 'operations': []}, {}
 
-    result = local_runner.run_local_merge(team, tmp_path, provider=Provider(), finesub_src=tmp_path,
-                                          out_bundle=tmp_path / 'out.zip')
+    result = local_runner.run_local_merge(team, tmp_path, provider=Provider() if use_provider else None,
+                                          finesub_src=tmp_path, out_bundle=tmp_path / 'out.zip')
     assert fused['common/晴海.md']['content'] == baseline['common/晴海.md']
-    assert 'common/晴海!.md' not in fused
+    assert 'common/ALPHA.md' not in fused
+    assert '上海' in fused['common/Alpha.md']['content'] and '绘画' in fused['common/Alpha.md']['content']
     assert '北京' in fused['common/松-林.md']['content'] and '音乐' not in fused['common/松-林.md']['content']
     assert '音乐' in fused['common/松林.md']['content'] and '北京' not in fused['common/松林.md']['content']
-    assert [item['path'] for item in result['ai']['unresolved_conflicts']] == ['common/晴海.md']
+    if use_provider:
+        assert 'common/晴海!.md' not in fused
+        assert [item['path'] for item in result['ai']['unresolved_conflicts']] == ['common/晴海.md']
+    else:
+        assert '足球' in fused['common/晴海!.md']['content'] and '春天' not in fused['common/晴海!.md']['content']
+        assert result['ai']['ai_processed'] == 0
+        assert not result['ai']['unresolved_conflicts']
 
 
 @pytest.mark.skipif(not _has_nonoka_fixture(), reason='Requires local Nonoka 0.10.0 finesub-knowledge fixture')

@@ -556,7 +556,8 @@ def run_local_merge(
         index_files = [(n, z.read(n)) for n in z.namelist() if n.endswith('common/index.md')]
     team_kinds = compat.index_types(index_files)
     for path, content in team_docs_raw.items():
-        baseline_docs[path] = {'entry_id': None, 'content': content, 'kind': team_kinds.get(path, '')}
+        # Unchanged Windows entries also go through the native compiler, which splits on LF.
+        baseline_docs[path] = {'entry_id': None, 'content': content.replace('\r\n', '\n'), 'kind': team_kinds.get(path, '')}
 
     # 2. Read-only extract personal library (including personal local entries since this stays 100% local)
     with tempfile.TemporaryDirectory(prefix='finesub-local-merge-') as tmp:
@@ -620,6 +621,16 @@ def run_local_merge(
                         repair_errors = applied['validation_errors']
                 else:
                     ai_summary['ai_skipped_no_provider'] += 1
+                    if unit['bucket'] == 'entity_ambiguity':
+                        # Never compile a fuzzy match without confirmation, even if all fields agree.
+                        parts = merge_engine.split_distinct(unit, baseline_docs, source_docs, profile)
+                        if parts:
+                            pending.extend(parts)
+                        else:
+                            ai_summary['unresolved_conflicts'].append({
+                                'path': target_path, 'candidates': unit['candidates'], 'conflicts': unit['conflicts'],
+                            })
+                        continue
                     if unit['conflicts']:
                         ai_summary['unresolved_conflicts'].append({'path': target_path, 'conflicts': unit['conflicts']})
 
