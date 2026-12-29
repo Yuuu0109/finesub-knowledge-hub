@@ -7,11 +7,22 @@ import Modal from "../components/Modal.vue";
 import DownloadLink from "../components/DownloadLink.vue";
 import PackageCheck from "../components/PackageCheck.vue";
 import { toggleGroup } from "../workflow";
+import { desktop } from "../transport";
+import {
+  applyNonokaRelease,
+  getNonokaStatus,
+  notifyDesktopLocalChanged,
+  openDesktopTools,
+  switchNonokaSlot,
+  type NonokaStatusView,
+} from "../desktopLocal";
 const { user, go, toast, refresh } = useApp();
 const rows = ref<Release[]>([]),
   candidates = ref<ReleaseCandidate[]>([]),
   selected = ref<string[]>([]),
   busy = ref(false),
+  nonokaBusyId = ref(""),
+  nonokaStatus = ref<NonokaStatusView | null>(null),
   publishOpen = ref(false),
   rollback = ref<Release | null>(null),
   name = ref(""),
@@ -26,6 +37,46 @@ const admin = computed(() => user.value?.role === "admin");
 const eligible = computed(() => candidates.value.filter(c => !c.blockers.length));
 const processing = computed(() => rows.value.some(r => ['queued', 'processing'].includes(r.status)));
 const loading = ref(false), error = ref('');
+const hasPersonalSlot = computed(() => !!nonokaStatus.value?.slots.some(s => s.name === "personal"));
+async function loadNonoka() {
+  if (!desktop) return;
+  try {
+    nonokaStatus.value = await getNonokaStatus();
+  } catch {}
+}
+async function syncReleaseToNonoka(row: Release) {
+  if (!desktop || nonokaBusyId.value) return;
+  nonokaBusyId.value = row.id;
+  try {
+    const res = await applyNonokaRelease(row.id, row.report.nonoka_bundle_sha256 || "");
+    nonokaStatus.value = res.status;
+    notifyDesktopLocalChanged();
+    const extra = res.backedUpPersonal
+      ? "，原个人库已自动备份"
+      : res.savedPreviousEdits
+        ? "，原槽位改动已保存"
+        : "";
+    toast(`已替换到本机 Nonoka（${res.subjects || row.count} 词条${extra}）`);
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), true);
+  } finally {
+    nonokaBusyId.value = "";
+  }
+}
+async function restorePersonalSlot() {
+  if (!desktop || nonokaBusyId.value) return;
+  nonokaBusyId.value = "__personal__";
+  try {
+    const res = await switchNonokaSlot("personal");
+    nonokaStatus.value = res.status;
+    notifyDesktopLocalChanged();
+    toast(res.savedPreviousEdits ? "已切回个人知识库（原改动已保存）" : "已切回个人知识库");
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), true);
+  } finally {
+    nonokaBusyId.value = "";
+  }
+}
 function selectCandidate(item: ReleaseCandidate, checked: boolean) {
   selected.value = toggleGroup(eligible.value, selected.value, item, checked);
 }
@@ -100,12 +151,17 @@ async function retry(id: string | null) {
 }
 onMounted(() => {
   load();
+  loadNonoka();
+  window.addEventListener("desktop-local-changed", loadNonoka);
   timer = setInterval(() => {
     if (rows.value.some((r) => ["queued", "processing"].includes(r.status)))
       load();
   }, 2500);
 });
-onUnmounted(() => clearInterval(timer));
+onUnmounted(() => {
+  clearInterval(timer);
+  window.removeEventListener("desktop-local-changed", loadNonoka);
+});
 </script>
 <template>
   <div class="page-heading">
@@ -120,7 +176,19 @@ onUnmounted(() => clearInterval(timer));
     <h2>当前版本 · {{latest.name}}</h2>
     <p>{{latest.profile}} · {{latest.id.slice(0,8)}} · {{latest.report.delta?.length||0}} 项变化</p>
     <div v-if="latest.report.distribution==='independent-package'" class="team-downloads">
-      <DownloadLink class="button primary"
+      <button
+        v-if="desktop && latest.report.nonoka_ready"
+        type="button"
+        class="button primary"
+        :disabled="!!nonokaBusyId"
+        @click="syncReleaseToNonoka(latest)"
+      >
+        <Icon name="refresh" :size="16" />
+        {{ nonokaBusyId === latest.id ? "正在替换到 Nonoka…" : "一键替换到本机 Nonoka" }}
+      </button>
+      <DownloadLink
+        class="button"
+        :class="{ primary: !(desktop && latest.report.nonoka_ready) }"
         :path="'/releases/'+latest.id+'/package'" :sha256="latest.report.sha256">
         <Icon name="download" :size="16"/>校验并下载独立包
       </DownloadLink>
@@ -130,6 +198,29 @@ onUnmounted(() => clearInterval(timer));
       </DownloadLink>
     </div>
     <p v-else>此版本仅提供管理员兼容导出。</p>
+    <div v-if="desktop && nonokaStatus" class="nonoka-bar">
+      <div class="nonoka-bar-info">
+        <span class="badge" :class="nonokaStatus.hasLiveDb ? 'approved' : 'needs_changes'">
+          本机 Nonoka · {{ nonokaStatus.activeLabel || (nonokaStatus.hasLiveDb ? "个人知识库" : "未找到知识库") }}
+        </span>
+        <span v-if="nonokaStatus.hasUnsavedEdits" class="badge pending">有未同步改动</span>
+        <span class="muted small-text">glossary {{ nonokaStatus.glossaryFiles }} 份受保护</span>
+      </div>
+      <div class="tools">
+        <button
+          v-if="hasPersonalSlot && nonokaStatus.active !== 'personal'"
+          type="button"
+          class="button small"
+          :disabled="!!nonokaBusyId"
+          @click="restorePersonalSlot"
+        >
+          {{ nonokaBusyId === "__personal__" ? "切换中…" : "切回个人库" }}
+        </button>
+        <button type="button" class="text-button" @click="openDesktopTools('nonoka')">
+          管理槽位
+        </button>
+      </div>
+    </div>
     <PackageCheck v-if="latest.report.distribution === 'independent-package'" :versions="rows" :latest="latest" />
   </section>
   <p v-if="error" class="form-error" role="alert">{{ error }}</p>
@@ -220,6 +311,15 @@ onUnmounted(() => clearInterval(timer));
         <code v-if="row.report.nonoka_bundle_sha256">Nonoka 包 SHA-256 {{row.report.nonoka_bundle_sha256}}</code>
         <p v-for="d in row.report.delta" :key="d.revision_id">{{labels[d.operation]}} · {{d.path}}</p>
         <div v-if="row.report.distribution==='independent-package'&&!row.current" class="team-downloads">
+          <button
+            v-if="desktop && row.report.nonoka_ready"
+            type="button"
+            class="button small"
+            :disabled="!!nonokaBusyId"
+            @click="syncReleaseToNonoka(row)"
+          >
+            {{ nonokaBusyId === row.id ? "替换中…" : "替换到本机 Nonoka" }}
+          </button>
           <DownloadLink class="button small" :path="'/releases/'+row.id+'/package'" :sha256="row.report.sha256">校验并下载此版本</DownloadLink>
           <DownloadLink v-if="row.report.nonoka_ready" class="button small" :path="'/releases/'+row.id+'/nonoka-bundle'" :sha256="row.report.nonoka_bundle_sha256">下载 Nonoka 包</DownloadLink>
         </div>
@@ -246,7 +346,8 @@ onUnmounted(() => clearInterval(timer));
     <div v-if="admin" class="release-actions">
       <template v-if="row.status === 'ready'"
         ><DownloadLink
-          class="button primary small"
+          class="button small"
+          :class="{ primary: !(desktop && latest?.report.nonoka_ready) }"
           :path="'/releases/' + row.id + '/download'"
           ><Icon name="download" :size="15" />{{
             row.report.native_import_requires_compat_tool
@@ -331,6 +432,8 @@ onUnmounted(() => clearInterval(timer));
 .rollback-items pre {white-space:pre-wrap; font:inherit; margin:6px 0 12px; color:var(--ink-2);}
 .team-version {padding:20px; margin-bottom:20px; overflow-wrap:anywhere;}
 .team-downloads {display:flex; flex-wrap:wrap; gap:10px; margin:12px 0;}
+.nonoka-bar {display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-top:14px; padding-top:12px; border-top:1px solid var(--line-1);}
+.nonoka-bar-info {display:flex; align-items:center; gap:12px; flex-wrap:wrap;}
 .team-version p,.package-info p {margin:9px 0; line-height:1.65; color:var(--ink-2);}
 .package-info {max-width:100%; overflow-wrap:anywhere;}
 .package-info summary {padding:10px 0; cursor:pointer; color:var(--brand-700);}

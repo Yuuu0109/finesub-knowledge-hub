@@ -5,6 +5,7 @@ import Icon from "./components/Icon.vue";
 import { probeServer, savedServer, selectServer, scopedDraftKey } from "./transport";
 import { normalizeServer } from "./server";
 import DesktopUpdate from "./components/DesktopUpdate.vue";
+import DesktopLocalTools from "./components/DesktopLocalTools.vue";
 import WelcomePanel from "./components/WelcomePanel.vue";
 import WindowControls from "./components/WindowControls.vue";
 const address = ref(savedServer());
@@ -56,8 +57,9 @@ onMounted(async () => {
     <div class="desktop-bar-actions">
       <template v-if="connected">
         <span class="server-status"><span></span>已连接</span>
-        <button class="server-switch" type="button" :title="address" :disabled="updateBusy" @click="switchServer"><Icon name="settings" :size="14" />更换服务器</button>
+        <button class="server-switch" type="button" :title="address" :disabled="updateBusy" @click="switchServer"><Icon name="link" :size="14" />更换服务器</button>
       </template>
+      <DesktopLocalTools />
       <DesktopUpdate @busy="updateBusy = $event" />
     </div>
     <WindowControls :close-disabled="updateBusy" />

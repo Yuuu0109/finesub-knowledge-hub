@@ -158,6 +158,31 @@ try {
         if (method === 'shell.ApplyUpdate') { window.counts.apply++; throw new Error('重启失败：无法启动新版本（模拟）'); }
         if (method === 'shell.SaveDownload') return 'C:\\Downloads\\saved.zip';
         if (method === 'shell.OpenExternal') return;
+        if (method === 'shell.GetLocalConfig') return {
+          nonokaDir: '', defaultNonokaDir: 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
+          effectiveNonokaDir: 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
+          llm: { provider: 'codex', model: '', baseUrl: '', hasApiKey: false, apiKeyMask: '', cliPath: '', codexHome: '', timeout: 180 },
+        };
+        if (method === 'shell.SaveLocalConfig') {
+          const input = args[0] || {};
+          return {
+            nonokaDir: input.nonokaDir || '', defaultNonokaDir: 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
+            effectiveNonokaDir: input.nonokaDir || 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
+            llm: { provider: input.provider || 'codex', model: input.model || '', baseUrl: input.baseUrl || '', hasApiKey: !!input.apiKey, apiKeyMask: input.apiKey ? 'sk-••••1234' : '', cliPath: input.cliPath || '', codexHome: input.codexHome || '', timeout: input.timeout || 180 },
+          };
+        }
+        if (method === 'shell.TestLLMConfig') return { ok: true, detail: '已检测到 Codex CLI，可执行本地汇总', cliPath: 'C:\\nvm4w\\nodejs\\codex.cmd' };
+        if (method === 'shell.NonokaStatus') return {
+          nonokaDir: 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
+          slotsDir: 'C:\\Users\\Test\\AppData\\Roaming\\FineSub Review\\nonoka-slots',
+          dirExists: true, hasLiveDb: true, active: 'team-default', activeLabel: '美香字幕组', previous: 'personal',
+          hasUnsavedEdits: false, glossaryFiles: 2,
+          slots: [
+            { name: 'team-default', kind: 'team', label: '美香字幕组', releaseName: 'v1.0', profile: 'finesub-0.9.0', subjects: 12, bundleSha256: 'a'.repeat(64), updatedAt: '2026-12-29T00:00:00Z', active: true },
+            { name: 'personal', kind: 'personal', label: '个人知识库', releaseName: '', profile: '', subjects: 0, bundleSha256: '', updatedAt: '2026-12-28T00:00:00Z', active: false },
+          ],
+        };
+        if (method === 'shell.GetMergeRunnerState') return { running: false, sessionId: '', provider: '', model: '', currentPath: '', completed: 0, repaired: 0, failed: 0, message: '' };
         throw new Error('Unexpected call: ' + method);
       }
     };

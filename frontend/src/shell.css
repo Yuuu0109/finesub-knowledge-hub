@@ -116,7 +116,7 @@ thead th { background: var(--surface-2); color: var(--ink-3); font-size: 11px; f
 
 @media (max-width: 520px) {
   .desktop-caption, .desktop-bar .server-switch { display: none; }
-  .desktop-bar-actions { margin-right: auto; }
+  .desktop-bar-actions { margin-right: auto; gap: 4px; }
   .desktop-bar .desktop-update-button { gap: 6px; }
 }
 

@@ -1,0 +1,164 @@
+import { call, on } from "mygo-runtime";
+import { desktop, savedServer } from "./transport";
+
+export type LLMProviderId = "codex" | "agy" | "openai_compat" | "gemini" | "anthropic";
+
+export type LocalLLMConfigView = {
+  provider: LLMProviderId;
+  model: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  apiKeyMask: string;
+  cliPath: string;
+  codexHome: string;
+  timeout: number;
+};
+
+export type LocalConfigView = {
+  nonokaDir: string;
+  defaultNonokaDir: string;
+  effectiveNonokaDir: string;
+  llm: LocalLLMConfigView;
+};
+
+export type LocalConfigInput = {
+  nonokaDir: string;
+  provider: LLMProviderId;
+  model: string;
+  baseUrl: string;
+  apiKey: string;
+  clearApiKey: boolean;
+  cliPath: string;
+  codexHome: string;
+  timeout: number;
+};
+
+export type LLMTestResult = {
+  ok: boolean;
+  detail: string;
+  cliPath?: string;
+};
+
+export type NonokaSlotItem = {
+  name: string;
+  kind: string;
+  label: string;
+  releaseName: string;
+  profile: string;
+  subjects: number;
+  bundleSha256: string;
+  updatedAt: string;
+  active: boolean;
+};
+
+export type NonokaStatusView = {
+  nonokaDir: string;
+  slotsDir: string;
+  dirExists: boolean;
+  hasLiveDb: boolean;
+  active: string;
+  activeLabel: string;
+  previous: string;
+  hasUnsavedEdits: boolean;
+  glossaryFiles: number;
+  slots: NonokaSlotItem[];
+};
+
+export type NonokaApplyResult = {
+  active: string;
+  previous: string;
+  savedPreviousEdits: boolean;
+  backedUpPersonal: boolean;
+  bundleSha256?: string;
+  subjects?: number;
+  status: NonokaStatusView;
+};
+
+export type MergeRunnerState = {
+  running: boolean;
+  sessionId: string;
+  provider: string;
+  model: string;
+  currentPath: string;
+  completed: number;
+  repaired: number;
+  failed: number;
+  message: string;
+  error?: string;
+};
+
+export const providerNames: Record<LLMProviderId, string> = {
+  codex: "Codex CLI（订阅额度）",
+  agy: "Antigravity CLI（订阅额度）",
+  openai_compat: "OpenAI 兼容 API",
+  gemini: "Gemini API",
+  anthropic: "Anthropic API",
+};
+
+export function isCLIProvider(provider: string): boolean {
+  return provider === "codex" || provider === "agy";
+}
+
+export function formatLLMSummary(llm?: LocalLLMConfigView | null): string {
+  if (!llm) return "未配置本机模型";
+  const label = providerNames[llm.provider] || llm.provider;
+  const model = llm.model || (isCLIProvider(llm.provider) ? "默认模型" : llm.provider === "gemini" ? "gemini-2.5-flash" : "未填模型");
+  return `${label} · ${model}`;
+}
+
+export function openDesktopTools(tab: "llm" | "nonoka" = "llm"): void {
+  if (!desktop) return;
+  window.dispatchEvent(new CustomEvent("open-desktop-tools", { detail: { tab } }));
+}
+
+export function notifyDesktopLocalChanged(): void {
+  window.dispatchEvent(new Event("desktop-local-changed"));
+}
+
+export function getLocalConfig(): Promise<LocalConfigView> {
+  return call<LocalConfigView>("shell.GetLocalConfig");
+}
+
+export function saveLocalConfig(input: LocalConfigInput): Promise<LocalConfigView> {
+  return call<LocalConfigView>("shell.SaveLocalConfig", input);
+}
+
+export function testLLMConfig(input: LocalConfigInput): Promise<LLMTestResult> {
+  return call<LLMTestResult>("shell.TestLLMConfig", input);
+}
+
+export function getNonokaStatus(): Promise<NonokaStatusView> {
+  return call<NonokaStatusView>("shell.NonokaStatus");
+}
+
+export function pickNonokaDir(): Promise<LocalConfigView> {
+  return call<LocalConfigView>("shell.PickNonokaDir");
+}
+
+export function applyNonokaRelease(releaseId: string, expectedSha256 = "", slotName = ""): Promise<NonokaApplyResult> {
+  return call<NonokaApplyResult>("shell.ApplyNonokaRelease", savedServer(), releaseId, expectedSha256, slotName);
+}
+
+export function switchNonokaSlot(slotName: string): Promise<NonokaApplyResult> {
+  return call<NonokaApplyResult>("shell.SwitchNonokaSlot", slotName);
+}
+
+export function rollbackNonokaSlot(): Promise<NonokaApplyResult> {
+  return call<NonokaApplyResult>("shell.RollbackNonokaSlot");
+}
+
+export function getMergeRunnerState(): Promise<MergeRunnerState> {
+  return call<MergeRunnerState>("shell.GetMergeRunnerState");
+}
+
+export function startMergeRunner(sessionId: string): Promise<MergeRunnerState> {
+  return call<MergeRunnerState>("shell.StartMergeRunner", savedServer(), sessionId);
+}
+
+export function stopMergeRunner(): Promise<MergeRunnerState> {
+  return call<MergeRunnerState>("shell.StopMergeRunner");
+}
+
+export function subscribeMergeProgress(handler: (state: MergeRunnerState) => void): () => void {
+  return on<MergeRunnerState>("desktop-merge-progress", handler);
+}

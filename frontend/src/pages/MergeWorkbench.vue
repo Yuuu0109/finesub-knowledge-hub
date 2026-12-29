@@ -1,7 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { api, post, labels, date, type MergeSession, type MergeUnit } from "../api";
 import { useApp } from "../context";
+import { desktop } from "../transport";
+import {
+  formatLLMSummary,
+  getLocalConfig,
+  getMergeRunnerState,
+  openDesktopTools,
+  startMergeRunner,
+  stopMergeRunner,
+  subscribeMergeProgress,
+  type LocalConfigView,
+  type MergeRunnerState,
+} from "../desktopLocal";
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
 
@@ -24,6 +36,18 @@ const fileInput = ref<HTMLInputElement | null>(null);
 const editing = ref<MergeUnit | null>(null);
 const draftText = ref("");
 const runnerProvider = ref<"codex" | "agy" | "openai_compat" | "gemini">("codex");
+const localConfig = ref<LocalConfigView | null>(null);
+const runnerState = ref<MergeRunnerState | null>(null);
+const runnerBusy = ref(false);
+let unsubscribeProgress: (() => void) | undefined;
+
+const llmSummary = computed(() => formatLLMSummary(localConfig.value?.llm));
+const activeRunHere = computed(
+  () => !!runnerState.value?.running && runnerState.value.sessionId === active.value?.id,
+);
+const showRunStatus = computed(
+  () => !!runnerState.value && runnerState.value.sessionId === active.value?.id && (runnerState.value.running || !!runnerState.value.message || !!runnerState.value.error),
+);
 
 const filteredUnits = computed(() =>
   bucketFilter.value === "all"
@@ -216,7 +240,55 @@ async function copyRunnerCmd() {
   }
 }
 
-onMounted(loadSessions);
+async function loadDesktopLocal() {
+  if (!desktop) return;
+  try {
+    const [cfg, st] = await Promise.all([getLocalConfig(), getMergeRunnerState()]);
+    localConfig.value = cfg;
+    runnerState.value = st;
+  } catch {}
+}
+
+async function startLocalMerge() {
+  if (!desktop || !active.value || runnerBusy.value) return;
+  runnerBusy.value = true;
+  try {
+    runnerState.value = await startMergeRunner(active.value.id);
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), true);
+  } finally {
+    runnerBusy.value = false;
+  }
+}
+
+async function stopLocalMerge() {
+  if (!desktop) return;
+  try {
+    runnerState.value = await stopMergeRunner();
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), true);
+  }
+}
+
+onMounted(() => {
+  loadSessions();
+  if (desktop) {
+    loadDesktopLocal();
+    window.addEventListener("desktop-local-changed", loadDesktopLocal);
+    unsubscribeProgress = subscribeMergeProgress((st) => {
+      const wasRunning = !!runnerState.value?.running;
+      runnerState.value = st;
+      if (wasRunning && !st.running && active.value && st.sessionId === active.value.id) {
+        void openSession(active.value.id);
+      }
+    });
+  }
+});
+
+onUnmounted(() => {
+  unsubscribeProgress?.();
+  if (desktop) window.removeEventListener("desktop-local-changed", loadDesktopLocal);
+});
 </script>
 
 <template>
@@ -228,7 +300,7 @@ onMounted(loadSessions);
           <Icon name="refresh" :size="16" />刷新
         </button>
         <button class="button" @click="go('quick')">待审核</button>
-        <button class="button primary" @click="go('releases')">发布版本</button>
+        <button class="button" @click="go('releases')">发布版本</button>
       </div>
     </div>
 
@@ -239,7 +311,7 @@ onMounted(loadSessions);
         <div class="panel-heading"><h2>汇总会话</h2></div>
         <form class="inline-form" @submit.prevent="createSession">
           <input v-model="newName" required maxlength="160" placeholder="新会话名称" :disabled="busy" />
-          <button class="button primary small" :disabled="busy">新建</button>
+          <button class="button small" :disabled="busy">新建</button>
         </form>
         <div class="session-list">
           <button
@@ -284,7 +356,8 @@ onMounted(loadSessions);
                 提交待审（{{ readyUnits.length }}）
               </button>
               <button
-                class="button primary"
+                class="button"
+                :class="{ primary: !(desktop && pendingAiCount > 0) }"
                 :disabled="busy || !readyUnits.length"
                 @click="commitReady(true)"
               >
@@ -332,18 +405,75 @@ onMounted(loadSessions);
           </div>
         </section>
 
-        <section v-if="pendingAiCount" class="panel block runner-box">
-          <div class="runner-head">
-            <strong>本机模型汇总 · 待处理 {{ pendingAiCount }} 项</strong>
-            <select v-model="runnerProvider">
-              <option value="codex">Codex CLI（订阅额度）</option>
-              <option value="agy">Antigravity CLI（订阅额度）</option>
-              <option value="openai_compat">本地 API Key（OpenAI 兼容）</option>
-              <option value="gemini">本地 API Key（Gemini）</option>
-            </select>
-            <button class="button small" @click="copyRunnerCmd">复制命令</button>
-          </div>
-          <code class="runner-cmd">{{ runnerCommand }}</code>
+        <section v-if="pendingAiCount || showRunStatus" class="panel block runner-box">
+          <template v-if="desktop">
+            <div class="runner-head">
+              <div class="runner-title">
+                <strong>本机模型汇总 · 待处理 {{ pendingAiCount }} 项</strong>
+                <span class="muted small-text mono-inline">{{ llmSummary }}</span>
+              </div>
+              <div class="tools">
+                <button type="button" class="button small" :disabled="activeRunHere" @click="openDesktopTools('llm')">
+                  配置 LLM
+                </button>
+                <button
+                  v-if="activeRunHere"
+                  type="button"
+                  class="button small"
+                  @click="stopLocalMerge"
+                >
+                  停止汇总
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="button primary small"
+                  :disabled="busy || runnerBusy || !pendingAiCount || !!runnerState?.running"
+                  @click="startLocalMerge"
+                >
+                  {{ runnerBusy ? "启动中…" : "开始本机汇总" }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="showRunStatus && runnerState" class="runner-status" role="status">
+              <div class="runner-progress-row">
+                <span v-if="runnerState.running" class="spinner"></span>
+                <span>{{ runnerState.message }}</span>
+                <span class="runner-counts muted small-text mono-inline">
+                  完成 {{ runnerState.completed }} · 自修 {{ runnerState.repaired }} · 失败 {{ runnerState.failed }}
+                </span>
+              </div>
+              <p v-if="runnerState.error" class="form-error" role="alert">{{ runnerState.error }}</p>
+            </div>
+
+            <details class="cli-fallback">
+              <summary>命令行方式</summary>
+              <div class="runner-head cli-row">
+                <select v-model="runnerProvider">
+                  <option value="codex">Codex CLI（订阅额度）</option>
+                  <option value="agy">Antigravity CLI（订阅额度）</option>
+                  <option value="openai_compat">本地 API Key（OpenAI 兼容）</option>
+                  <option value="gemini">本地 API Key（Gemini）</option>
+                </select>
+                <button type="button" class="button small" @click="copyRunnerCmd">复制命令</button>
+              </div>
+              <code class="runner-cmd">{{ runnerCommand }}</code>
+            </details>
+          </template>
+          <template v-else>
+            <div class="runner-head">
+              <strong>本机模型汇总 · 待处理 {{ pendingAiCount }} 项</strong>
+              <select v-model="runnerProvider">
+                <option value="codex">Codex CLI（订阅额度）</option>
+                <option value="agy">Antigravity CLI（订阅额度）</option>
+                <option value="openai_compat">本地 API Key（OpenAI 兼容）</option>
+                <option value="gemini">本地 API Key（Gemini）</option>
+              </select>
+              <button class="button small" @click="copyRunnerCmd">复制命令</button>
+            </div>
+            <code class="runner-cmd">{{ runnerCommand }}</code>
+          </template>
         </section>
 
         <section class="panel block">
@@ -416,8 +546,16 @@ onMounted(loadSessions);
 .source-file { grid-column: span 2; }
 @media (max-width: 640px) { .source-file { grid-column: span 1; } }
 .source-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.runner-box { background: var(--surface-2); }
-.runner-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+.runner-box { background: var(--surface-2); display: grid; gap: 12px; }
+.runner-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.runner-title { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: baseline; }
+.mono-inline { font-family: var(--font-mono); }
+.runner-status { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line-1); font-size: var(--text-xs); color: var(--ink-2); }
+.runner-progress-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.runner-counts { margin-left: auto; }
+.cli-fallback { border-top: 1px solid var(--line-1); padding-top: 8px; }
+.cli-fallback summary { cursor: pointer; font-size: var(--text-xs); color: var(--ink-3); padding: 2px 0; }
+.cli-row { margin: 8px 0; justify-content: flex-start; }
 .runner-cmd { display: block; padding: 10px 12px; background: var(--surface-1); border: 1px solid var(--line-1); border-radius: var(--r-sm); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
 .unit-card { padding: 12px 0; border-top: 1px solid var(--line-1); }
 .unit-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
@@ -425,4 +563,12 @@ onMounted(loadSessions);
 .conflict-list { margin: 8px 0 0 18px; padding: 0; font-size: 13px; color: var(--ink-2); }
 .mono-editor { width: 100%; font-family: var(--font-mono); font-size: 13px; line-height: 1.55; }
 @media (max-width: 900px) { .merge-grid { grid-template-columns: 1fr; } }
+@media (max-width: 720px) {
+  .merge-workbench :deep(.page-heading),
+  .merge-workbench .panel-heading { flex-direction: column; align-items: flex-start; gap: 12px; }
+}
+@media (max-width: 640px) {
+  .source-form { grid-template-columns: 1fr; }
+  .source-file { grid-column: span 1; }
+}
 </style>
