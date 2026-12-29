@@ -221,6 +221,78 @@ def test_desktop_import_validates_export_before_converting(tmp_path, monkeypatch
     assert not (tmp_path / 'knowledge').exists()
 
 
+def test_desktop_extraction_rejects_unrelated_or_unsafe_databases(tmp_path):
+    snapshot = runpy.run_path(str(ROOT / 'desktop/nonoka_import.py'))['snapshot_database']
+    source = tmp_path / '其他 #1.sqlite'
+    db = sqlite3.connect(source)
+    try:
+        db.execute('CREATE TABLE data (k TEXT)')
+        db.commit()
+        with pytest.raises(ValueError, match='请选择'):
+            snapshot(source, tmp_path / 'unrelated')
+        db.execute('CREATE VIEW derived AS SELECT * FROM data')
+        db.commit()
+        with pytest.raises(ValueError, match='不支持'):
+            snapshot(source, tmp_path / 'view')
+        db.execute('DROP VIEW derived')
+        db.execute('CREATE TRIGGER change AFTER INSERT ON data BEGIN DELETE FROM data; END')
+        db.commit()
+        with pytest.raises(ValueError, match='不支持'):
+            snapshot(source, tmp_path / 'trigger')
+    finally:
+        db.close()
+
+
+@pytest.mark.skipif(not _has_nonoka_fixture(), reason='Requires the pinned Nonoka host')
+def test_desktop_extract_reads_committed_wal_and_respects_native_visibility(tmp_path):
+    live = tmp_path / 'source'
+    content = '# 晴海\n天气记录。\n## 档案\n- [本名] 晴海\n- [备注] 私人笔记\n'
+    native.verify('finesub-0.9.0', {'common/晴海.md': {'content': content}},
+                  src=NONOKA_SRC, target=live, compact_store=True)
+    source = tmp_path / '他人的知识库 #1.sqlite'
+    shutil.copyfile(live / 'knowledge.sqlite', source)
+    adapter = ROOT / 'desktop/nonoka_import.py'
+    with tempfile.TemporaryDirectory(dir=ROOT / 'test-results') as resources:
+        package = Path(resources) / 'installed/nonoka_x/engines/finesub-knowledge'
+        shutil.copytree(NONOKA_SRC.parent, package, ignore=shutil.ignore_patterns('__pycache__'))
+
+        def extract(name, include=False):
+            work = tmp_path / name
+            work.mkdir()
+            env = {k: v for k, v in os.environ.items() if k.upper() in ('PATH', 'SYSTEMROOT', 'WINDIR')}
+            env.update({k: str(work) for k in ('HOME', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'TMP', 'TEMP')})
+            opts = {'operation': 'extract', 'source': str(source), 'includeLocal': include}
+            result = subprocess.run([sys.executable, '-B', '-I', '-X', 'utf8', str(adapter), resources],
+                                    cwd=work, env=env, input=json.dumps(opts),
+                                    capture_output=True, encoding='utf-8', timeout=60)
+            assert result.returncode == 0, result.stdout + result.stderr
+            return json.loads((work / 'documents.json').read_text(encoding='utf-8'))
+
+        private = extract('private')
+        assert private['documents'] == [] and private['skippedSubjects'] == 1
+        db = sqlite3.connect(source)
+        try:
+            assert db.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',)
+            db.execute('PRAGMA wal_autocheckpoint=0')
+            db.execute("UPDATE node_versions SET visibility='shareable' "
+                       "WHERE local_id IN (SELECT local_id FROM nodes WHERE kind='subject')")
+            db.commit()
+            wal = Path(str(source) + '-wal')
+            before = [compat.digest(p.read_bytes()) for p in (source, wal)]
+            # The new public subject is committed. This pending child update must not be visible.
+            db.execute("UPDATE node_versions SET visibility='shareable' WHERE visibility='local'")
+            mixed = extract('mixed')
+            assert mixed['schema'] == 6 and mixed['skippedSubjects'] == 0 and mixed['skippedNodes'] > 0
+            assert len(mixed['documents']) == 1 and '晴海' in mixed['documents'][0]['body']
+            assert '私人笔记' not in json.dumps(mixed, ensure_ascii=False)
+            full = extract('opt-in', include=True)
+            assert full['skippedNodes'] == 0 and '私人笔记' in full['documents'][0]['body']
+            assert [compat.digest(p.read_bytes()) for p in (source, wal)] == before
+        finally:
+            db.rollback()
+            db.close()
+
+
 @pytest.mark.skipif(not _has_nonoka_fixture(), reason='Requires the pinned Nonoka host')
 @pytest.mark.parametrize('profile', ['legacy-preserve', 'finesub-0.9.0', 'finesub-0.10.0'])
 def test_desktop_converts_earlier_releases_in_an_isolated_store(tmp_path, profile):

@@ -383,6 +383,26 @@ func TestLocalNonokaImporter(t *testing.T) {
 	if err != nil || applied.Subjects != 20 || applied.Active != "team-mika" {
 		t.Fatalf("apply local release: %+v, %v", applied, err)
 	}
+	// A local extraction uses only this generated fixture, never the installed user's database.
+	dir := filepath.Join(root, "knowledge")
+	before, err := inventoryKnowledge(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs, err := readNonokaSource(appDir, filepath.Join(dir, "knowledge.sqlite"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := packageNonokaSource(docs, true)
+	if err != nil || pkg.summary.Exported != 20 || pkg.summary.Schema != 6 {
+		t.Fatalf("extract synthetic SQLite: %v", err)
+	}
+	if !strings.Contains(sourceZipFiles(t, pkg.raw)["rendered/common/测试条目0.md"], "合成简介") {
+		t.Fatal("expected native rendered Markdown")
+	}
+	if after, err := inventoryKnowledge(dir); err != nil || before != after {
+		t.Fatal("extract modified the source")
+	}
 	input.Subjects++
 	if _, err := buildLocalNonokaBundle(appDir, buf.Bytes(), input); err == nil || !strings.Contains(err.Error(), "条目数") {
 		t.Fatalf("unexpected count should prevent installation: %v", err)

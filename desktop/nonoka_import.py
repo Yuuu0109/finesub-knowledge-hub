@@ -1,4 +1,5 @@
-"""Convert releases inside isolated Nonoka stores."""
+"""Convert releases and read knowledge snapshots inside isolated Nonoka stores."""
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -179,6 +180,82 @@ def load_engine(resources):
     return root
 
 
+def snapshot_database(source, root):
+    # Never open the original with KnowledgeRepo: it can migrate a store on open.
+    # SQLite backup includes committed WAL records and excludes uncommitted work.
+    root.mkdir()
+    with closing(sqlite3.connect(root / 'knowledge.sqlite')) as copy:
+        copy.execute('PRAGMA trusted_schema=OFF')
+        with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True, timeout=5)) as original:
+            original.execute('PRAGMA trusted_schema=OFF')
+            original.execute('PRAGMA query_only=ON')
+            original.backup(copy)
+        # Inspect the exact snapshot the engine will open, even if the live store changes.
+        if copy.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') "
+                        "OR upper(sql) LIKE 'CREATE VIRTUAL TABLE%'").fetchone():
+            raise ValueError('此知识库包含不支持的内容，请改选导出的文件夹')
+        tables = {r[0] for r in copy.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        if not {'meta', 'nodes', 'node_versions', 'revisions', 'membership_versions'} <= tables:
+            raise ValueError('请选择 FineSub 或 Nonoka 的知识库文件')
+        version = copy.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        if not version or str(version[0]) not in ('5', '6'):
+            raise ValueError('暂不支持这个版本，请改选已导出的 rendered 文件夹')
+        copy.execute('PRAGMA journal_mode=DELETE')
+        if copy.execute('PRAGMA integrity_check').fetchone() != ('ok',):
+            raise ValueError('知识库文件不完整，请检查后重试')
+    return int(version[0])
+
+
+class ShareableStore:
+    """Apply native visibility to related entries and child lines before rendering."""
+    def __init__(self, store):
+        self.store = store
+        self.skipped = set()
+
+    def __getattr__(self, name):
+        return getattr(self.store, name)
+
+    def node(self, *args, **kwargs):
+        node = self.store.node(*args, **kwargs)
+        if node and (node.visibility != 'shareable' or node.payload.get('visibility') in ('local', 'local_only')):
+            if node.kind != 'subject':
+                self.skipped.add(node.local_id)
+            return None
+        return node
+
+
+def extract(resources, info):
+    root = load_engine(resources)
+    schema = snapshot_database(Path(info['source']), root)
+    from finesub.llm.knowledge.node.repo import KnowledgeRepo, rendered_file_name
+    from finesub.llm.knowledge.node.render import render_subject
+
+    repo = KnowledgeRepo.open(root, auto_import=False)
+    result = {'schema': schema, 'documents': [], 'skippedSubjects': 0, 'skippedNodes': 0}
+    try:
+        public = ShareableStore(repo.store)
+        store = repo.store if info['includeLocal'] else public
+        size = 0
+        for subject in repo.subjects():
+            if not info['includeLocal'] and public.node(subject.local_id) is None:
+                result['skippedSubjects'] += 1
+                continue
+            category = subject.payload['category']
+            if category not in ('common', 'streamer', 'style'):
+                raise ValueError('发现不支持的知识分类，请先核对原库')
+            # Omit historical human marks and full-preview guidance.
+            text = render_subject(store, subject.local_id, mode='human', preview='partial')
+            size += len(text.encode('utf-8'))
+            if size > 30 * 1024 * 1024 or len(result['documents']) >= 1999:
+                raise ValueError('知识库过大，请分批提取')
+            result['documents'].append({'path': category + '/' + rendered_file_name(subject),
+                                        'body': text, 'kind': subject.payload.get('entry_type') or ''})
+        result['skippedNodes'] = len(public.skipped)
+    finally:
+        KnowledgeRepo.forget(root)
+    Path('documents.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+
+
 def build(resources, info):
     root = load_engine(resources)
     rev = stage(root, info)
@@ -209,7 +286,13 @@ def build(resources, info):
 if __name__ == '__main__':
     try:
         request = json.load(sys.stdin)
-        build(Path(sys.argv[1]), request)
+        if request.get('operation') == 'extract':
+            try:
+                extract(Path(sys.argv[1]), request)
+            except sqlite3.DatabaseError as exc:
+                raise ValueError('无法读取知识库，请检查文件是否完整或被占用') from exc
+        else:
+            build(Path(sys.argv[1]), request)
     except Exception as exc:
         print(str(exc)[:350] or type(exc).__name__)
         sys.exit(1)

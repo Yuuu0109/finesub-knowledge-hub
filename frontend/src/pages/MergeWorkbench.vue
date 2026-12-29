@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { api, post, labels, date, type MergeSession, type MergeUnit } from "../api";
+import { api, post, labels, type MergeSession, type MergeUnit } from "../api";
 import { useApp } from "../context";
 import FormValidation from "../components/FormValidation.vue";
+import NonokaExtract from "../components/NonokaExtract.vue";
 import { desktop } from "../transport";
 import {
   formatLLMSummary,
@@ -57,6 +58,10 @@ const filteredUnits = computed(() =>
 );
 const readyUnits = computed(() => units.value.filter((u) => u.status === "ready"));
 const openUnits = computed(() => units.value.filter((u) => u.status === "open"));
+const categories = computed(() =>
+  ["pure_new", "additive_clean", "field_conflict", "entity_ambiguity", "unstructured_note"]
+    .filter((key) => active.value?.stats.buckets[key]),
+);
 const pendingAiCount = computed(() =>
   units.value.filter((u) => ["pending", "leased", "failed"].includes(u.ai_status)).length,
 );
@@ -90,8 +95,15 @@ async function openSession(id: string) {
   error.value = "";
   try {
     const res = await api<{ session: MergeSession; items: MergeUnit[] }>(`/merge-sessions/${id}/units`);
+    if (active.value?.id !== id || res.session.status === "committed") {
+      clearSource();
+      bucketFilter.value = "all";
+    }
     active.value = res.session;
     units.value = res.items;
+    if (!categories.value.includes(bucketFilter.value)) bucketFilter.value = "all";
+    const index = sessions.value.findIndex((s) => s.id === id);
+    if (index !== -1) sessions.value[index] = res.session;
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -107,7 +119,7 @@ async function createSession() {
     newName.value = "";
     sessions.value.unshift(created);
     await openSession(created.id);
-    toast("汇总会话已创建");
+    toast("已新建汇总任务");
   } catch (e) {
     toast((e as Error).message, true);
   } finally {
@@ -115,12 +127,33 @@ async function createSession() {
   }
 }
 
+function clearSource() {
+  sourceLabel.value = "";
+  sourceContributor.value = "";
+  sourceCategory.value = "common";
+  sourceTrust.value = "member_library";
+  sourceFile.value = null;
+  if (fileInput.value) fileInput.value.value = "";
+}
+
+function useExtractedSource(file: File) {
+  if (!active.value || active.value.status === "committed") return;
+  if (sourceFile.value) clearSource();
+  sourceFile.value = file;
+  sourceLabel.value ||= "本机知识库";
+  sourceTrust.value = "member_library";
+  toast("已选好文件，尚未上传");
+}
+
 function pickFile(e: Event) {
   const input = e.target as HTMLInputElement;
-  sourceFile.value = input.files?.[0] || null;
-  if (sourceFile.value && !sourceLabel.value) {
-    sourceLabel.value = sourceFile.value.name.replace(/\.[^.]+$/, "");
-  }
+  const file = input.files?.[0];
+  if (!file) return;
+  sourceFile.value = file;
+  sourceLabel.value = file.name.replace(/\.[^.]+$/, "").slice(0, 160);
+  sourceContributor.value = "";
+  sourceCategory.value = "common";
+  sourceTrust.value = "member_library";
 }
 
 async function uploadSource() {
@@ -134,12 +167,9 @@ async function uploadSource() {
     form.append("trust_tier", sourceTrust.value);
     form.append("file", sourceFile.value);
     const res = await api(`/merge-sessions/${active.value.id}/sources`, { method: "POST", body: form });
-    sourceLabel.value = "";
-    sourceContributor.value = "";
-    sourceFile.value = null;
-    if (fileInput.value) fileInput.value.value = "";
+    clearSource();
     await post(`/merge-sessions/${active.value.id}/index`);
-    toast(`已加入 ${res.code}（${res.docs} 篇）并完成分桶`);
+    toast(`已上传并整理 ${res.docs} 个词条`);
     await openSession(active.value.id);
   } catch (e) {
     toast((e as Error).message, true);
@@ -154,7 +184,7 @@ async function runIndex() {
   try {
     await post(`/merge-sessions/${active.value.id}/index`);
     await openSession(active.value.id);
-    toast("确定性聚类与分桶完成");
+    toast("已重新整理");
   } catch (e) {
     toast((e as Error).message, true);
   } finally {
@@ -206,7 +236,7 @@ async function markAllReady() {
       }
     }
     await openSession(active.value.id);
-    toast(failed ? `已就绪 ${ok} 项，${failed} 项需编辑修正` : `已全部标记就绪（${ok} 项）`, failed > 0 && ok === 0);
+    toast(failed ? `已确认 ${ok} 项，另有 ${failed} 项需要修改` : `已确认 ${ok} 项`, failed > 0 && ok === 0);
   } finally {
     busy.value = false;
   }
@@ -297,6 +327,12 @@ onUnmounted(() => {
     <div class="page-heading">
       <h1>多源汇总</h1>
       <div class="tools">
+        <NonokaExtract
+          v-if="desktop"
+          :disabled="busy"
+          :allow-merge="!!active && active.status !== 'committed'"
+          @use="useExtractedSource"
+        />
         <button class="button" :disabled="busy" @click="loadSessions">
           <Icon name="refresh" :size="16" />刷新
         </button>
@@ -320,27 +356,24 @@ onUnmounted(() => {
             v-for="s in sessions"
             :key="s.id"
             class="session-item"
+            :disabled="busy"
             :class="{ active: active?.id === s.id }"
             @click="openSession(s.id)"
           >
             <strong>{{ s.name }}</strong>
-            <small>{{ labels[s.status] || s.status }} · {{ s.sources.length }} 源 · {{ s.stats.total_units }} 项</small>
-            <small class="muted">{{ date(s.updated_at) }}</small>
+            <small class="muted">{{ s.status === "ready" ? "待提交" : labels[s.status] || "处理中" }} · {{ s.sources.length }} 份资料</small>
           </button>
-          <p v-if="!sessions.length" class="empty-small">暂无汇总会话</p>
+          <p v-if="!sessions.length" class="empty-small">暂无汇总任务</p>
         </div>
       </aside>
 
       <div v-if="active" class="merge-main">
         <section class="panel block">
           <div class="panel-heading">
-            <div>
-              <h2>{{ active.name }}</h2>
-              <small class="muted">{{ active.profile }} · {{ active.sources.length }} 份来源</small>
-            </div>
-            <div class="tools">
-              <button class="button small" :disabled="busy || !active.sources.length" @click="runIndex">
-                重新分桶
+            <h2>{{ active.name }}</h2>
+            <div v-if="active.sources.length && active.status !== 'committed'" class="tools">
+              <button class="button small" :disabled="busy" @click="runIndex">
+                重新整理
               </button>
               <button
                 v-if="openUnits.length"
@@ -348,62 +381,76 @@ onUnmounted(() => {
                 :disabled="busy"
                 @click="markAllReady"
               >
-                全部就绪（{{ openUnits.length }}）
+                全部确认（{{ openUnits.length }}）
               </button>
               <button
+                v-if="readyUnits.length"
                 class="button"
-                :disabled="busy || !readyUnits.length"
+                :disabled="busy"
                 @click="commitReady(false)"
               >
-                提交待审（{{ readyUnits.length }}）
+                提交审核（{{ readyUnits.length }}）
               </button>
               <button
+                v-if="readyUnits.length"
                 class="button"
                 :class="{ primary: !(desktop && pendingAiCount > 0) }"
-                :disabled="busy || !readyUnits.length"
+                :disabled="busy"
                 @click="commitReady(true)"
               >
-                直接通过入库（{{ readyUnits.length }}）
+                直接入库（{{ readyUnits.length }}）
               </button>
             </div>
           </div>
 
-          <form class="source-form" @submit.prevent="uploadSource">
-            <input v-model="sourceLabel" required maxlength="160" aria-label="来源名称" placeholder="来源名称（如 成员A库）" :disabled="busy" />
-            <input v-model="sourceContributor" maxlength="80" placeholder="提供者" :disabled="busy" />
-            <select v-model="sourceCategory" :disabled="busy">
-              <option value="common">通用知识</option>
-              <option value="streamer">主播档案</option>
-              <option value="style">翻译风格</option>
-            </select>
-            <select v-model="sourceTrust" :disabled="busy">
-              <option value="member_library">成员库</option>
-              <option value="team_package">团队包</option>
-              <option value="untrusted_external">外部资料</option>
-            </select>
-            <label class="file-picker source-file" :class="{ disabled: busy }">
-              <span class="file-picker-btn">选择文件</span>
-              <span class="file-picker-name" :class="{ filled: !!sourceFile }">
-                {{ sourceFile ? sourceFile.name : "未选择文件" }}
-              </span>
-              <input
-                ref="fileInput"
-                type="file"
-                accept=".zip,.md,.txt,.csv,.tsv"
-                aria-label="选择来源文件"
-                :disabled="busy"
-                @change="pickFile"
-              />
-            </label>
-            <button class="button" :disabled="busy || !sourceFile || !sourceLabel.trim()">
-              <Icon name="upload" :size="15" />加入来源
+          <form v-if="active.status !== 'committed'" class="source-form" @submit.prevent="uploadSource">
+            <div class="source-file">
+              <label class="file-picker" :class="{ disabled: busy }">
+                <span class="file-picker-btn">选择文件</span>
+                <span class="file-picker-name" :class="{ filled: !!sourceFile }">
+                  {{ sourceFile ? sourceFile.name : "未选择文件" }}
+                </span>
+                <input
+                  ref="fileInput"
+                  type="file"
+                  accept=".zip,.md,.txt,.csv,.tsv"
+                  aria-label="选择来源文件"
+                  :disabled="busy"
+                  @change="pickFile"
+                />
+              </label>
+              <button v-if="sourceFile" type="button" class="icon-button" aria-label="移除文件" title="移除文件" :disabled="busy" @click="clearSource">
+                <Icon name="close" :size="16" />
+              </button>
+            </div>
+            <template v-if="sourceFile">
+              <input v-model="sourceLabel" required maxlength="160" aria-label="来源名称" placeholder="来源名称" :disabled="busy" />
+              <select v-model="sourceTrust" aria-label="资料来源" :disabled="busy">
+                <option value="member_library">个人知识库</option>
+                <option value="team_package">团队知识库</option>
+                <option value="untrusted_external">外部资料</option>
+              </select>
+            </template>
+            <button class="button primary" :disabled="busy || !sourceFile || !sourceLabel.trim()">
+              <Icon name="upload" :size="15" />上传到团队
             </button>
+            <details v-if="sourceFile" class="source-options">
+              <summary>更多选项</summary>
+              <div class="tools">
+                <input v-model="sourceContributor" maxlength="80" aria-label="提供者" placeholder="提供者" :disabled="busy" />
+                <select v-model="sourceCategory" aria-label="默认分类" :disabled="busy">
+                  <option value="common">通用知识</option>
+                  <option value="streamer">主播档案</option>
+                  <option value="style">翻译风格</option>
+                </select>
+              </div>
+            </details>
             <FormValidation />
           </form>
 
           <div v-if="active.sources.length" class="source-tags">
             <span v-for="src in active.sources" :key="src.id" class="tag">
-              {{ src.code }} · {{ src.label }}（{{ src.source_kind }}）
+              {{ src.label }}
             </span>
           </div>
         </section>
@@ -417,7 +464,7 @@ onUnmounted(() => {
               </div>
               <div class="tools">
                 <button type="button" class="button small" :disabled="activeRunHere" @click="openDesktopTools('llm')">
-                  配置 LLM
+                  模型设置
                 </button>
                 <button
                   v-if="activeRunHere"
@@ -443,31 +490,20 @@ onUnmounted(() => {
               <div class="runner-progress-row">
                 <span v-if="runnerState.running" class="spinner"></span>
                 <span>{{ runnerState.message }}</span>
-                <span class="runner-counts muted small-text mono-inline">
-                  完成 {{ runnerState.completed }} · 自修 {{ runnerState.repaired }} · 失败 {{ runnerState.failed }}
+                <span v-if="runnerState.completed || runnerState.failed || runnerState.repaired" class="runner-counts muted small-text">
+                  完成 {{ runnerState.completed }} 项
+                  <template v-if="runnerState.repaired"> · 自动修正 {{ runnerState.repaired }} 项</template>
+                  <template v-if="runnerState.failed"> · 失败 {{ runnerState.failed }} 项</template>
                 </span>
               </div>
               <p v-if="runnerState.error" class="form-error" role="alert">{{ runnerState.error }}</p>
             </div>
 
-            <details class="cli-fallback">
-              <summary>命令行方式</summary>
-              <div class="runner-head cli-row">
-                <select v-model="runnerProvider">
-                  <option value="codex">Codex CLI（订阅额度）</option>
-                  <option value="agy">Antigravity CLI（订阅额度）</option>
-                  <option value="openai_compat">本地 API Key（OpenAI 兼容）</option>
-                  <option value="gemini">本地 API Key（Gemini）</option>
-                </select>
-                <button type="button" class="button small" @click="copyRunnerCmd">复制命令</button>
-              </div>
-              <code class="runner-cmd">{{ runnerCommand }}</code>
-            </details>
           </template>
-          <template v-else>
-            <div class="runner-head">
-              <strong>本机模型汇总 · 待处理 {{ pendingAiCount }} 项</strong>
-              <select v-model="runnerProvider">
+          <details class="cli-fallback">
+            <summary>{{ desktop ? "高级选项" : `使用本机模型汇总（${pendingAiCount} 项）` }}</summary>
+            <div class="runner-head cli-row">
+              <select v-model="runnerProvider" aria-label="模型提供方">
                 <option value="codex">Codex CLI（订阅额度）</option>
                 <option value="agy">Antigravity CLI（订阅额度）</option>
                 <option value="openai_compat">本地 API Key（OpenAI 兼容）</option>
@@ -476,16 +512,16 @@ onUnmounted(() => {
               <button class="button small" @click="copyRunnerCmd">复制命令</button>
             </div>
             <code class="runner-cmd">{{ runnerCommand }}</code>
-          </template>
+          </details>
         </section>
 
-        <section class="panel block">
-          <div class="queue-tabs">
+        <section v-if="units.length" class="panel block">
+          <div v-if="categories.length > 1" class="queue-tabs">
             <button :class="{ active: bucketFilter === 'all' }" @click="bucketFilter = 'all'">
               全部 {{ units.length }}
             </button>
             <button
-              v-for="b in ['pure_new', 'additive_clean', 'field_conflict', 'entity_ambiguity', 'unstructured_note']"
+              v-for="b in categories"
               :key="b"
               :class="{ active: bucketFilter === b }"
               @click="bucketFilter = b"
@@ -494,18 +530,18 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <div v-if="!filteredUnits.length" class="empty-small">当前分桶无待处理单元</div>
+          <div v-if="!filteredUnits.length" class="empty-small">此分类下暂无内容</div>
           <article v-for="u in filteredUnits" :key="u.id" class="unit-card">
             <div class="unit-head">
               <div>
-                <strong>{{ u.target_path }}</strong>
-                <span class="badge">{{ labels[u.bucket] || u.bucket }}</span>
-                <span class="tag">{{ labels[u.ai_status] || u.ai_status }}</span>
-                <span class="tag">{{ labels[u.status] || u.status }}</span>
+                <strong :title="u.target_path">{{ u.target_path.split("/").pop()?.replace(/\.md$/i, "") }}</strong>
+                <span class="badge">{{ labels[u.bucket] || "其他" }}</span>
+                <span v-if="u.ai_status !== 'not_needed' && u.status === 'open'" class="tag">{{ u.ai_status === "pending" ? "等待模型处理" : labels[u.ai_status] || "处理中" }}</span>
+                <span v-else class="tag">{{ u.status === "ready" ? "待提交" : labels[u.status] || "未处理" }}</span>
               </div>
               <div class="tools" v-if="u.status !== 'committed'">
                 <button class="button small" :disabled="busy" @click="openEditor(u)">查看 / 编辑</button>
-                <button v-if="u.status !== 'ready'" class="button small" :disabled="busy" @click="saveUnit('ready', u)">标记就绪</button>
+                <button v-if="u.status !== 'ready'" class="button small" :disabled="busy" @click="saveUnit('ready', u)">确认</button>
                 <button v-if="u.status !== 'skipped'" class="text-button" :disabled="busy" @click="saveUnit('skip', u)">跳过</button>
               </div>
             </div>
@@ -516,9 +552,10 @@ onUnmounted(() => {
                 <span v-else-if="c.options?.length">：{{ c.options.map((o) => o.body).join(" / ") }}</span>
               </li>
             </ul>
-            <p v-if="u.candidates?.[0]?.reasons?.length" class="muted small-text">
-              {{ u.candidates[0].reasons.join("；") }}
-            </p>
+            <details v-if="u.candidates?.[0]?.reasons?.length" class="unit-reasons muted small-text">
+              <summary>查看原因</summary>
+              <p v-for="reason in u.candidates[0].reasons" :key="reason">{{ reason }}</p>
+            </details>
           </article>
         </section>
       </div>
@@ -528,7 +565,7 @@ onUnmounted(() => {
       <textarea v-model="draftText" rows="16" class="mono-editor"></textarea>
       <div class="modal-actions">
         <button class="button" @click="editing = null">取消</button>
-        <button class="button primary" :disabled="busy" @click="saveUnit('edit')">保存并标记就绪</button>
+        <button class="button primary" :disabled="busy" @click="saveUnit('edit')">保存并确认</button>
       </div>
     </Modal>
   </section>
@@ -548,7 +585,12 @@ onUnmounted(() => {
 .merge-main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .block { padding: 16px; }
 .source-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; align-items: center; margin-top: 12px; }
-.source-file { grid-column: span 2; }
+.source-file { grid-column: span 2; min-width: 0; display: flex; gap: 4px; align-items: center; }
+.source-file .file-picker { flex: 1; }
+.source-options { grid-column: 1 / -1; }
+.source-options .tools { margin-top: 8px; }
+.source-options summary, .unit-reasons summary { cursor: pointer; font-size: var(--text-xs); color: var(--ink-3); }
+.unit-reasons { margin-top: 8px; }
 @media (max-width: 640px) { .source-file { grid-column: span 1; } }
 .source-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .runner-box { background: var(--surface-2); display: grid; gap: 12px; }
@@ -559,6 +601,7 @@ onUnmounted(() => {
 .runner-progress-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .runner-counts { margin-left: auto; }
 .cli-fallback { border-top: 1px solid var(--line-1); padding-top: 8px; }
+.cli-fallback:only-child { border-top: 0; padding-top: 0; }
 .cli-fallback summary { cursor: pointer; font-size: var(--text-xs); color: var(--ink-3); padding: 2px 0; }
 .cli-row { margin: 8px 0; justify-content: flex-start; }
 .runner-cmd { display: block; padding: 10px 12px; background: var(--surface-1); border: 1px solid var(--line-1); border-radius: var(--r-sm); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }

@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import Modal from "./Modal.vue";
 import Icon from "./Icon.vue";
 import LLMModelInput from "./LLMModelInput.vue";
+import NonokaExtract from "./NonokaExtract.vue";
 import FormValidation from "./FormValidation.vue";
 import {
   getLocalConfig,
@@ -206,7 +207,7 @@ async function chooseNonokaDir() {
     const updated = await pickNonokaDir();
     syncForm(updated);
     nonoka.value = await getNonokaStatus();
-    notice.value = "已更新 Nonoka 路径";
+    notice.value = "已更换知识库文件夹";
     notifyDesktopLocalChanged();
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
@@ -245,7 +246,7 @@ async function rollbackSlot() {
   try {
     const res = await rollbackNonokaSlot();
     nonoka.value = res.status;
-    notice.value = `已回退至 ${res.status.activeLabel || res.active}`;
+    notice.value = `已切回 ${res.status.activeLabel || res.active}`;
     notifyDesktopLocalChanged();
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
@@ -425,13 +426,20 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
 
         <div v-else class="nonoka-panel">
           <div class="path-row">
-            <div class="path-meta">
-              <span class="field-label">Nonoka 知识库目录</span>
-              <code class="mono-path">{{ nonoka?.nonokaDir || cfg?.effectiveNonokaDir || "—" }}</code>
+            <div v-if="nonoka" class="status-strip">
+              <span class="badge" :class="nonoka.hasLiveDb ? 'approved' : 'needs_changes'">
+                {{ nonoka.hasLiveDb ? (nonoka.activeLabel ? `正在使用 ${nonoka.activeLabel}` : "已找到本机知识库") : "未找到本机知识库" }}
+              </span>
+              <span v-if="nonoka.hasUnsavedEdits" class="badge pending">有未同步改动</span>
             </div>
+            <NonokaExtract small :current="nonoka?.hasLiveDb" :disabled="busy || !!switchingSlot" />
+          </div>
+          <details class="location">
+            <summary>存放位置</summary>
+            <code class="mono-path">{{ nonoka?.nonokaDir || cfg?.effectiveNonokaDir || "—" }}</code>
             <div class="tools">
               <button type="button" class="button small" :disabled="busy || !!switchingSlot" @click="chooseNonokaDir">
-                选择目录
+                更换文件夹
               </button>
               <button
                 v-if="cfg?.nonokaDir"
@@ -443,19 +451,11 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
                 恢复默认
               </button>
             </div>
-          </div>
-
-          <div v-if="nonoka" class="status-strip">
-            <span class="badge" :class="nonoka.hasLiveDb ? 'approved' : 'needs_changes'">
-              {{ nonoka.hasLiveDb ? (nonoka.activeLabel ? `当前：${nonoka.activeLabel}` : "检测到未纳管知识库") : "未发现 knowledge.sqlite" }}
-            </span>
-            <span v-if="nonoka.hasUnsavedEdits" class="badge pending">有未同步改动</span>
-            <span class="muted small-text mono-num">glossary {{ nonoka.glossaryFiles }} 份受保护</span>
-          </div>
+          </details>
 
           <div class="slot-section">
             <div class="slot-head">
-              <h3>已保存槽位</h3>
+              <h3>已保存的知识库</h3>
               <button
                 v-if="nonoka?.previous"
                 type="button"
@@ -463,7 +463,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
                 :disabled="busy || !!switchingSlot"
                 @click="rollbackSlot"
               >
-                {{ switchingSlot === "__rollback__" ? "回退中…" : "回退上一槽位" }}
+                {{ switchingSlot === "__rollback__" ? "切换中…" : "切回上一个" }}
               </button>
             </div>
 
@@ -472,7 +472,6 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
                 <div class="slot-info">
                   <div class="slot-title">
                     <strong>{{ slot.label }}</strong>
-                    <span class="tag">{{ slot.name }}</span>
                     <span v-if="slot.active" class="tag current">使用中</span>
                   </div>
                   <div class="slot-meta muted small-text">
@@ -493,7 +492,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
               </div>
             </div>
             <p v-else class="empty-small slot-empty">
-              暂无已纳管槽位。在「发布版本」点击「一键替换到本机 Nonoka」时会自动备份原个人库。
+              暂无已保存的知识库
             </p>
           </div>
         </div>
@@ -604,21 +603,22 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
 }
 .path-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
 }
-.path-meta {
-  flex: 1;
-  min-width: 200px;
-  display: grid;
-  gap: 4px;
+.location {
+  min-width: 0;
 }
-.field-label {
+.location summary {
+  cursor: pointer;
   font-size: var(--text-xs);
   font-weight: 500;
   color: var(--ink-3);
+}
+.location .mono-path {
+  margin: 8px 0;
 }
 .status-strip {
   display: flex;

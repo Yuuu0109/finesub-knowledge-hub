@@ -810,7 +810,7 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 		SessionID: sessionID,
 		Provider:  invoker.EngineName(),
 		Model:     invoker.ModelName(),
-		Message:   "正在获取会话令牌…",
+		Message:   "正在连接审核服务…",
 	}
 	emit := func() {
 		if onProgress != nil {
@@ -849,7 +849,7 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 			emit()
 			return state
 		}
-		state.Message = "正在拉取待汇总分片…"
+		state.Message = "正在获取待汇总内容…"
 		emit()
 
 		lease, err := reviewAPICall(ctx, client, origin, csrf, http.MethodPost, "/merge-sessions/"+sessionID+"/tasks/lease", map[string]any{
@@ -859,7 +859,7 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 		if err != nil {
 			state.Running = false
 			state.Error = err.Error()
-			state.Message = "拉取任务失败"
+			state.Message = "未能获取任务"
 			emit()
 			return state
 		}
@@ -867,7 +867,7 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 		if len(rawTasks) == 0 {
 			state.Running = false
 			state.CurrentPath = ""
-			state.Message = fmt.Sprintf("汇总完成：成功 %d 项（自修 %d），失败 %d 项", state.Completed, state.Repaired, state.Failed)
+			state.Message = "汇总完成"
 			emit()
 			return state
 		}
@@ -887,7 +887,8 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 			unitStamp, _ := task["unit_stamp"].(string)
 			targetPath, _ := task["target_path"].(string)
 			state.CurrentPath = targetPath
-			state.Message = "正在汇总：" + targetPath
+			title := strings.TrimSuffix(filepath.Base(targetPath), ".md")
+			state.Message = "正在汇总 " + title
 			emit()
 
 			var repairErrors []string
@@ -895,7 +896,7 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 			var lastErr string
 			for attempt := 0; attempt <= maxRepairs; attempt++ {
 				if attempt > 0 {
-					state.Message = fmt.Sprintf("正在按规则自修（第 %d 次）：%s", attempt, targetPath)
+					state.Message = fmt.Sprintf("正在自动修正 %s（第 %d 次）", title, attempt)
 					emit()
 				}
 				proposal, meta, err := invoker.Invoke(ctx, task, repairErrors)

@@ -152,6 +152,40 @@ export function pickNonokaDir(): Promise<LocalConfigView> {
   return call<LocalConfigView>("shell.PickNonokaDir");
 }
 
+export type NonokaSourceOrigin = "current" | "file" | "folder";
+export type NonokaSourceSummary = {
+  id: string;
+  method: "native-sqlite-backup" | "rendered-fallback";
+  schema: number;
+  exported: number;
+  skippedSubjects: number;
+  skippedNodes: number;
+  skippedPrivateLines: number;
+  bytes: number;
+};
+
+export function extractNonokaSource(origin: NonokaSourceOrigin, includeLocal: boolean) {
+  return call<NonokaSourceSummary | null>("shell.ExtractNonokaSource", origin, includeLocal);
+}
+
+export function saveNonokaSource(id: string) {
+  return call<string>("shell.SaveNonokaSource", id);
+}
+
+export function discardNonokaSource(id: string) {
+  return call<void>("shell.DiscardNonokaSource", id);
+}
+
+export async function readNonokaSource(summary: NonokaSourceSummary): Promise<File> {
+  // MyGo marshals Go []byte as Base64. Only request the sanitized ZIP on explicit selection.
+  const encoded = await call<string>("shell.ReadNonokaSource", summary.id);
+  const raw = atob(encoded);
+  if (raw.length !== summary.bytes) throw new Error("提取包长度不一致，请重新提取");
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return new File([bytes], "知识库提取.zip", { type: "application/zip" });
+}
+
 export function applyNonokaRelease(releaseId: string, expectedSha256: string, slotName = ""): Promise<NonokaApplyResult> {
   return call<NonokaApplyResult>("shell.ApplyNonokaRelease", savedServer(), releaseId, expectedSha256, slotName);
 }
