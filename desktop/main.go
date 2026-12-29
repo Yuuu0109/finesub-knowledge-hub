@@ -91,7 +91,7 @@ func main() {
 	// Links that leave the app open in the system browser, as the opener
 	// plugin did: a navigation inside the webview cannot reach the internet
 	// page, and the whitelist above refuses it.
-	mygo.BindAs("shell", &shellService{})
+	mygo.BindAs("shell", &shellService{client: client})
 
 	// A built app carries its pages; a checkout reads them from frontend/dist
 	// so a rebuild of the frontend shows up without recompiling Go.
@@ -206,7 +206,9 @@ func newReviewClient() (*http.Client, error) {
 }
 
 // shellService is bound to pages as "shell".
-type shellService struct{}
+type shellService struct {
+	client *http.Client
+}
 
 // OpenExternal opens an http or https URL with the system browser. A scheme
 // a page may not choose on its own, such as file:, is refused.

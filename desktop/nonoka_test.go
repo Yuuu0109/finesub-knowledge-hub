@@ -1,0 +1,267 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func buildTestNonokaBundle(t *testing.T, dbContent string, rendered map[string]string, teamSlug, teamName, relName string) ([]byte, string) {
+	t.Helper()
+	files := map[string][]byte{
+		"knowledge.sqlite": []byte(sqliteHeaderMagic + dbContent),
+	}
+	for rel, txt := range rendered {
+		files["rendered/"+rel] = []byte(txt)
+	}
+	digests := map[string]string{}
+	for rel, data := range files {
+		digests[rel] = sha256Hex(data)
+	}
+	manifest := NonokaBundleManifest{
+		Format:   nonokaBundleFormat,
+		Profile:  "finesub-0.9.0",
+		Engine:   "nonoka/finesub-knowledge",
+		Schema:   6,
+		Subjects: len(rendered),
+		Team:     map[string]any{"slug": teamSlug, "name": teamName},
+		Release:  map[string]any{"name": relName},
+		Files:    digests,
+	}
+	manifestRaw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	writeEntry := func(name string, data []byte) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeEntry("finesub-review-team-manifest.json", manifestRaw)
+	for rel, data := range files {
+		writeEntry(rel, data)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	return raw, sha256Hex(raw)
+}
+
+func TestNonokaApplySwitchRollbackAndGlossaryGuard(t *testing.T) {
+	tmp := t.TempDir()
+	nonokaDir := filepath.Join(tmp, "Nonoka X", "engines", "finesub-knowledge", "knowledge")
+	slotsDir := filepath.Join(tmp, "slots")
+	if err := os.MkdirAll(filepath.Join(nonokaDir, "rendered", "common"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(nonokaDir, "glossary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	personalDB := []byte(sqliteHeaderMagic + "personal-db-v1")
+	if err := os.WriteFile(filepath.Join(nonokaDir, "knowledge.sqlite"), personalDB, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonokaDir, "rendered", "common", "私藏.md"), []byte("# 私藏\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	glossaryFile := filepath.Join(nonokaDir, "glossary", "genshin.json")
+	if err := os.WriteFile(glossaryFile, []byte(`{"game":"genshin"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bundle, sha := buildTestNonokaBundle(t, "team-db-v1", map[string]string{
+		"common/晴海.md": "# 晴海\n团队条目\n",
+	}, "mikan", "美香字幕组", "v1.0")
+
+	// Reject mismatched SHA-256 without mutating Nonoka directory.
+	if _, err := applyNonokaBundleBytes(nonokaDir, slotsDir, bundle, strings.Repeat("0", 64), ""); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("expected SHA-256 mismatch error, got %v", err)
+	}
+
+	// Reject while a live Nonoka PID file is present.
+	runDir := nonokaDir + ".run"
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(runDir, strconv.Itoa(os.Getpid())+".json")
+	if err := os.WriteFile(pidFile, []byte(`{"pid":`+strconv.Itoa(os.Getpid())+`}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyNonokaBundleBytes(nonokaDir, slotsDir, bundle, sha, ""); err == nil || !strings.Contains(err.Error(), "正在运行") {
+		t.Fatalf("expected running-process guard error, got %v", err)
+	}
+	_ = os.Remove(pidFile)
+
+	// Apply team bundle -> backs up personal, installs team DB + rendered, preserves glossary/.
+	res, err := applyNonokaBundleBytes(nonokaDir, slotsDir, bundle, sha, "")
+	if err != nil {
+		t.Fatalf("applyNonokaBundleBytes: %v", err)
+	}
+	if res.Active != "team-mikan" || res.Previous != "personal" || !res.BackedUpPersonal {
+		t.Fatalf("unexpected apply result: %+v", res)
+	}
+	gotGlossary, err := os.ReadFile(glossaryFile)
+	if err != nil || string(gotGlossary) != `{"game":"genshin"}` {
+		t.Fatalf("glossary was altered: %q err=%v", string(gotGlossary), err)
+	}
+	gotDB, _ := os.ReadFile(filepath.Join(nonokaDir, "knowledge.sqlite"))
+	if !strings.Contains(string(gotDB), "team-db-v1") {
+		t.Fatalf("expected team db, got %q", string(gotDB))
+	}
+
+	// Simulate user learning a new edit in Nonoka while team slot is active.
+	if err := os.WriteFile(filepath.Join(nonokaDir, "rendered", "common", "晴海.md"), []byte("# 晴海\n新学到的事实\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := buildNonokaStatus(nonokaDir, slotsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.HasUnsavedEdits || st.GlossaryFiles != 1 {
+		t.Fatalf("expected unsaved edits and 1 glossary file, got %+v", st)
+	}
+
+	// Switch back to personal -> auto-saves team edits and restores personal DB + rendered.
+	sw, err := switchNonokaSlotInternal(nonokaDir, slotsDir, "personal")
+	if err != nil {
+		t.Fatalf("switch personal: %v", err)
+	}
+	if sw.Active != "personal" || !sw.SavedPreviousEdits {
+		t.Fatalf("unexpected switch result: %+v", sw)
+	}
+	gotDB, _ = os.ReadFile(filepath.Join(nonokaDir, "knowledge.sqlite"))
+	if !strings.Contains(string(gotDB), "personal-db-v1") {
+		t.Fatalf("expected personal db restored, got %q", string(gotDB))
+	}
+
+	// Switch back to team-mikan -> keeps previously learned edit.
+	sw2, err := switchNonokaSlotInternal(nonokaDir, slotsDir, "team-mikan")
+	if err != nil {
+		t.Fatalf("switch back to team: %v", err)
+	}
+	if sw2.Active != "team-mikan" {
+		t.Fatalf("expected team-mikan active, got %+v", sw2)
+	}
+	gotDoc, _ := os.ReadFile(filepath.Join(nonokaDir, "rendered", "common", "晴海.md"))
+	if !strings.Contains(string(gotDoc), "新学到的事实") {
+		t.Fatalf("learned edit was lost: %q", string(gotDoc))
+	}
+}
+
+func TestVerifyNonokaBundleRejectsTamperedOrInvalidFiles(t *testing.T) {
+	// Tampered file inside ZIP
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	manifestRaw, _ := json.Marshal(NonokaBundleManifest{
+		Format: nonokaBundleFormat,
+		Files: map[string]string{
+			"knowledge.sqlite": sha256Hex([]byte(sqliteHeaderMagic + "expected")),
+		},
+	})
+	w, _ := zw.Create("finesub-review-team-manifest.json")
+	_, _ = w.Write(manifestRaw)
+	w2, _ := zw.Create("knowledge.sqlite")
+	_, _ = w2.Write([]byte(sqliteHeaderMagic + "tampered"))
+	_ = zw.Close()
+
+	if _, _, err := verifyNonokaBundle(buf.Bytes(), ""); err == nil || !strings.Contains(err.Error(), "校验失败") {
+		t.Fatalf("expected inner file checksum failure, got %v", err)
+	}
+
+	// Non-SQLite payload rejected even when checksum matches
+	var buf2 bytes.Buffer
+	zw2 := zip.NewWriter(&buf2)
+	badDB := []byte("not a sqlite file")
+	manifestRaw2, _ := json.Marshal(NonokaBundleManifest{
+		Format: nonokaBundleFormat,
+		Files:  map[string]string{"knowledge.sqlite": sha256Hex(badDB)},
+	})
+	w3, _ := zw2.Create("finesub-review-team-manifest.json")
+	_, _ = w3.Write(manifestRaw2)
+	w4, _ := zw2.Create("knowledge.sqlite")
+	_, _ = w4.Write(badDB)
+	_ = zw2.Close()
+
+	if _, _, err := verifyNonokaBundle(buf2.Bytes(), ""); err == nil || !strings.Contains(err.Error(), "文件头无效") {
+		t.Fatalf("expected invalid sqlite header error, got %v", err)
+	}
+}
+
+func TestApplyNonokaReleaseOverHTTPWithSharedCookieClient(t *testing.T) {
+	tmp := t.TempDir()
+	origCfgDir := localConfigDir
+	origSlotsDir := nonokaSlotsDirOv
+	localConfigDir = filepath.Join(tmp, "cfg")
+	nonokaSlotsDirOv = filepath.Join(tmp, "slots")
+	defer func() {
+		localConfigDir = origCfgDir
+		nonokaSlotsDirOv = origSlotsDir
+	}()
+
+	nonokaDir := filepath.Join(tmp, "nonoka")
+	if err := os.MkdirAll(nonokaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bundle, sha := buildTestNonokaBundle(t, "release-42", map[string]string{
+		"common/云岸.md": "# 云岸\n",
+	}, "default", "默认组", "发布 42")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/login-test":
+			http.SetCookie(w, &http.Cookie{Name: "review_access", Value: "ok-cookie", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+		case "/api/releases/rel-42/nonoka-bundle":
+			c, err := r.Cookie("review_access")
+			if err != nil || c.Value != "ok-cookie" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(bundle)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := newReviewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Get(srv.URL + "/api/login-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	svc := &shellService{client: client}
+	if _, err := svc.SaveLocalConfig(LocalConfigInput{NonokaDir: nonokaDir, Provider: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := svc.ApplyNonokaRelease(srv.URL, "rel-42", sha, "")
+	if err != nil {
+		t.Fatalf("ApplyNonokaRelease: %v", err)
+	}
+	if applied.Active != "team-default" || applied.Subjects != 1 || applied.BundleSHA256 != sha {
+		t.Fatalf("unexpected applied result: %+v", applied)
+	}
+	dbBytes, err := os.ReadFile(filepath.Join(nonokaDir, "knowledge.sqlite"))
+	if err != nil || !strings.Contains(string(dbBytes), "release-42") {
+		t.Fatalf("release DB not written: err=%v content=%q", err, string(dbBytes))
+	}
+}
