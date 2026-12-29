@@ -1,12 +1,13 @@
 """Local-first dual-track AI runner (CLI subscription & API key) for:
 1. `cloud-sync`: lease MergeSession AI tasks from finesub-review, run locally, and submit grounded proposals.
-2. `local-merge`: fuse a verified team Nonoka bundle with the user's private local Nonoka library locally
-   (personal knowledge never leaves the machine) and compile/activate an isolated `merged-<slug>` slot.
+2. `local-merge`: fuse a verified team Nonoka bundle with the user's private local Nonoka library
+   and compile/activate an isolated `merged-<slug>` slot. An enabled model receives merge evidence.
 
 Security guarantees:
 - CLI subprocesses (`agy` / `codex`) run in an empty temp working directory with stripped API key env vars
   so subscriptions never silently burn paid API keys, and under a Windows Job Object / POSIX process group
   for leak-free cancellation.
+- Codex receives evidence on stdin with host tools disabled and filesystem reads restricted to the workspace.
 - Untrusted external knowledge text is wrapped with a per-call random nonce tag; output schema forbids
   `delete_entry` and requires every fact to cite real `evidence_ids`.
 """
@@ -340,33 +341,131 @@ class AgyCliProvider(RunnerProvider):
                             'latency_ms': int((time.monotonic() - started) * 1000)}
 
 
+# Codex resolves explicit skill and file mentions before tool permissions
+# apply. All untrusted text is already inside JSON strings.
+_CODEX_MENTION_ESCAPES = str.maketrans({'$': r'\u0024', '@': r'\u0040'})
+
+
+def _codex_merge_args(model: str) -> list[str]:
+    # A legacy --sandbox flag would override the named, restricted-read policy.
+    args = ['exec', '--ephemeral', '--color', 'never',
+            '--skip-git-repo-check', '--json', '--ignore-user-config', '--ignore-rules',
+            '--strict-config', '-c', 'default_permissions=finesub']
+    policy = (ROOT / 'desktop' / 'codex_merge.toml').read_text(encoding='utf-8')
+    for line in policy.splitlines():
+        setting = line.strip()
+        if setting and not setting.startswith('#'):
+            args.extend(['-c', setting])
+    if os.name == 'nt':
+        args.extend(['-c', 'windows.sandbox=mxc'])
+    if model:
+        args.extend(['--model', model])
+    return [*args, '-']
+
+
+def _codex_login_home(codex_home: str) -> str:
+    # The trusted CLI retains its login outside the workspace. Global instructions
+    # are loaded even with --ignore-user-config, before tool permissions apply.
+    login = Path(codex_home or os.getenv('CODEX_HOME') or Path.home() / '.codex').absolute()
+    for name in ('AGENTS.md', 'AGENTS.override.md'):
+        try:
+            (login / name).lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError('请为汇总指定不含 AGENTS.md 或 AGENTS.override.md 的独立 Codex 登录目录')
+    return str(login)
+
+
+def _codex_merge_environment(root: Path, codex_home: str) -> tuple[Path, dict[str, str]]:
+    work, home = root / 'work', root / 'home'
+    work.mkdir(mode=0o700)
+    home.mkdir(mode=0o700)
+    allowed = {'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'LANG', 'LC_ALL',
+               'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'SSL_CERT_FILE'}
+    env = {k: v for k, v in sanitized_cli_env().items() if k.upper() in allowed}
+    env['CODEX_HOME'] = _codex_login_home(codex_home)
+    for key in ('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME',
+                'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'TEMP', 'TMP', 'TMPDIR'):
+        env[key] = str(home)
+    return work, env
+
+
+def _codex_merge_result(stdout: str) -> dict:
+    # Never submit CLI diagnostics or tool output as a model proposal.
+    message = ''
+    completed = False
+    for line in stdout.split('\n'):
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if completed or not isinstance(event, dict):
+            raise ValueError('Codex 汇总事件格式异常，未提交结果')
+        kind = event.get('type')
+        if kind in ('thread.started', 'turn.started'):
+            continue
+        if kind in ('turn.failed', 'error'):
+            raise ValueError('Codex 汇总失败，未提交结果')
+        if kind == 'turn.completed':
+            completed = True
+            continue
+        if kind not in ('item.started', 'item.updated', 'item.completed'):
+            raise ValueError('Codex 汇总出现未知事件，未提交结果')
+        item = event.get('item')
+        if not isinstance(item, dict) or item.get('type') not in ('agent_message', 'reasoning', 'error'):
+            raise ValueError('Codex 汇总出现意外的工具活动，未提交结果')
+        if kind == 'item.completed' and item['type'] == 'agent_message':
+            message = item.get('text')
+    if not completed or not isinstance(message, str):
+        raise ValueError('Codex 未返回有效的汇总结果')
+    proposal = extract_json_object(message)
+    if 'operations' not in proposal or not _codex_fields_valid(proposal, {'entity_decision', 'operations'}):
+        raise ValueError('Codex 汇总结果含有未声明的字段或字段类型错误')
+    return proposal
+
+
+def _codex_fields_valid(obj: object, allowed: set[str]) -> bool:
+    """Do not forward arbitrary nested fields that the server would persist."""
+    if not isinstance(obj, dict) or obj.keys() - allowed:
+        return False
+    for key, value in obj.items():
+        if key == 'entity_decision':
+            if not _codex_fields_valid(value, {'verdict', 'canonical_title', 'absorb_titles_as_aliases', 'rationale'}):
+                return False
+        elif key in ('operations', 'options'):
+            fields = {'body', 'evidence_ids'}
+            if key == 'operations':
+                fields.update({'op', 'section', 'match_key', 'synthesis', 'conflict_note', 'key', 'summary', 'options'})
+            if not isinstance(value, list) or not all(_codex_fields_valid(item, fields) for item in value):
+                return False
+        elif key in ('evidence_ids', 'absorb_titles_as_aliases'):
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                return False
+        elif not isinstance(value, str):
+            return False
+    return True
+
+
 class CodexCliProvider(RunnerProvider):
-    """Codex CLI subscription provider using `codex exec --sandbox read-only --json` + stdin."""
+    """Codex subscription provider with a read-restricted, stdin-only merge session."""
     name = 'codex-cli'
 
     def __init__(self, model: str = '', cli_path: str = '', codex_home: str = '', timeout: int = 180):
         self.exe = find_cli_executable('codex', cli_path)
         self.model = model
-        self.codex_home = codex_home
+        self.codex_home = _codex_login_home(codex_home)
         self.timeout = timeout
 
     def invoke(self, task: dict, repair_errors: list[str] | None = None) -> tuple[dict, dict]:
         prompt, _ = build_prompt_package(task, repair_errors)
         started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix='finesub-codex-sandbox-') as tmp:
-            cmd = [
-                self.exe, 'exec', '--ask-for-approval', 'never', '--sandbox', 'read-only',
-                '--color', 'never', '--skip-git-repo-check', '--json', '--ignore-user-config',
-            ]
-            if self.model:
-                cmd.extend(['--model', self.model])
-            cmd.append('-')
-            extra = {'CODEX_HOME': self.codex_home} if self.codex_home else None
-            code, stdout, stderr = _run_subprocess_tree(
-                cmd, cwd=Path(tmp), env=sanitized_cli_env(extra), stdin_text=prompt, timeout=self.timeout)
+            work, env = _codex_merge_environment(Path(tmp), self.codex_home)
+            code, stdout, _ = _run_subprocess_tree(
+                [self.exe, *_codex_merge_args(self.model)], cwd=work, env=env,
+                stdin_text=prompt.translate(_CODEX_MENTION_ESCAPES), timeout=self.timeout)
             if code != 0:
-                raise RuntimeError(f'codex CLI 返回错误（exit {code}）：{(stderr or stdout)[:400]}')
-            parsed = extract_json_object(_parse_stream_json_text(stdout))
+                raise RuntimeError(f'Codex 隔离汇总失败（退出码 {code}），请检查 CLI 版本、沙箱支持和登录状态')
+            parsed = _codex_merge_result(stdout)
             return parsed, {'mode': 'local_runner', 'engine': self.name, 'model': self.model or 'default',
                             'latency_ms': int((time.monotonic() - started) * 1000)}
 
@@ -547,7 +646,7 @@ def run_local_merge(
 ) -> dict:
     """Fuse a verified team Nonoka bundle (high-priority baseline) with a private local Nonoka library.
 
-    Personal knowledge never leaves the local machine. Output is compiled via the pinned native engine
+    An enabled model receives merge evidence. Output is compiled via the pinned native engine
     into an isolated `merged-<slug>` Nonoka bundle and optionally activated via `nonoka_slots`.
     """
     manifest, raw_team = nonoka_slots.verify_nonoka_bundle(team_bundle, expected_team_sha256)
@@ -687,7 +786,7 @@ def main(argv=None) -> int:
         p.add_argument('--provider', choices=['agy', 'codex', 'openai_compat', 'gemini', 'anthropic', 'none'], default='codex')
         p.add_argument('--model', default='')
         p.add_argument('--cli-path', default='')
-        p.add_argument('--codex-home', default='')
+        p.add_argument('--codex-home', default='', help='Codex 登录目录，汇总时不能含有 AGENTS.md 或 AGENTS.override.md')
         p.add_argument('--api-key', default='')
         p.add_argument('--base-url', default='')
         p.add_argument('--timeout', type=int, default=180)

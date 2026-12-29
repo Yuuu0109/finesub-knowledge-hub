@@ -399,42 +399,20 @@ func (c *codexCLIInvoker) Invoke(ctx context.Context, task map[string]any, repai
 	}
 	defer os.RemoveAll(tmpDir)
 
-	args := []string{
-		"--ask-for-approval", "never",
-		"--sandbox", "read-only",
-		"exec",
-		"--ephemeral",
-		"--color", "never",
-		"--skip-git-repo-check",
-		"--json",
-		"--ignore-user-config",
-	}
-	if c.model != "" {
-		args = append(args, "--model", c.model)
-	}
-	args = append(args, "-")
-
-	var extra map[string]string
-	if c.codexHome != "" {
-		extra = map[string]string{"CODEX_HOME": c.codexHome}
+	work, env, err := codexMergeEnvironment(tmpDir, c.codexHome)
+	if err != nil {
+		return nil, nil, err
 	}
 	runCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	code, stdout, stderr, err := runCommandTree(runCtx, c.exe, args, tmpDir, sanitizedCLIEnv(extra), prompt)
+	code, stdout, _, err := runCommandTree(runCtx, c.exe, codexMergeArgs(c.model), work, env, codexMentionEscapes.Replace(prompt))
 	if err != nil {
 		return nil, nil, err
 	}
 	if code != 0 {
-		msg := strings.TrimSpace(stderr)
-		if msg == "" {
-			msg = strings.TrimSpace(stdout)
-		}
-		if len(msg) > 400 {
-			msg = msg[:400]
-		}
-		return nil, nil, fmt.Errorf("codex CLI 返回错误（exit %d）：%s", code, msg)
+		return nil, nil, fmt.Errorf("Codex 隔离汇总失败（退出码 %d），请检查 CLI 版本、沙箱支持和登录状态", code)
 	}
-	parsed, err := extractJSONObject(parseStreamJSONText(stdout))
+	parsed, err := codexMergeResult(stdout)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -787,7 +765,11 @@ func buildLLMInvoker(cfg LocalLLMConfig, clearAPIKey bool) (llmInvoker, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &codexCLIInvoker{exe: exe, model: cfg.Model, codexHome: cfg.CodexHome, timeout: timeout}, nil
+		login, err := codexLoginHome(cfg.CodexHome)
+		if err != nil {
+			return nil, err
+		}
+		return &codexCLIInvoker{exe: exe, model: cfg.Model, codexHome: login, timeout: timeout}, nil
 	case "agy":
 		exe, err := findCLIExecutable("agy", cfg.CLIPath)
 		if err != nil {
@@ -1035,7 +1017,7 @@ func (s *shellService) TestLLMConfig(input LocalConfigInput) (LLMTestResult, err
 	}
 	switch v := invoker.(type) {
 	case *codexCLIInvoker:
-		return LLMTestResult{OK: true, Detail: "已检测到 Codex CLI，可执行本地汇总", CLIPath: v.exe}, nil
+		return LLMTestResult{OK: true, Detail: "已检测到 Codex CLI，汇总时将校验隔离配置", CLIPath: v.exe}, nil
 	case *agyCLIInvoker:
 		return LLMTestResult{OK: true, Detail: "已检测到 Antigravity CLI，可执行本地汇总", CLIPath: v.exe}, nil
 	case *httpAPIInvoker:

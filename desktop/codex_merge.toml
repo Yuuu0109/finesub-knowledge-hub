@@ -1,0 +1,34 @@
+# Shared by the desktop and Python runners. Each setting is one Codex -c
+# override. Do not combine a named profile with the legacy --sandbox flag.
+permissions.finesub.filesystem={':root'='deny',':workspace_roots'='read'}
+permissions.finesub.network.enabled=false
+approval_policy='never'
+shell_environment_policy.inherit='none'
+allow_login_shell=false
+
+# Everything needed for one merge arrives on stdin. No host tools or context.
+project_doc_max_bytes=0
+include_environment_context=false
+skills.include_instructions=false
+features.skip_host_skill_discovery=true
+features.skill_search=false
+features.shell_tool=false
+features.unified_exec=false
+features.shell_snapshot=false
+features.view_image=false
+features.image_generation=false
+features.js_repl=false
+features.code_mode=false
+features.multi_agent=false
+features.multi_agent_v2=false
+features.request_permissions_tool=false
+features.hooks=false
+features.apps=false
+features.plugins=false
+features.browser_use=false
+features.computer_use=false
+features.memories=false
+features.goals=false
+tools.experimental_request_user_input.enabled=false
+tools.update_plan.enabled=false
+web_search='disabled'

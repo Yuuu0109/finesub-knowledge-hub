@@ -13,8 +13,15 @@ import (
 	"time"
 )
 
-// Run the test binary as a local agy stand-in, without contacting a model.
+// Run the test binary as a local CLI stand-in, without contacting a model.
 func TestMain(m *testing.M) {
+	if len(os.Args) >= 4 && slices.Equal(os.Args[len(os.Args)-3:], []string{"--model", "finesub-test-codex", "-"}) {
+		if err := checkCodexSession(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) >= 3 && slices.Equal(os.Args[len(os.Args)-2:], []string{"--model", "finesub-test-agy"}) {
 		if err := checkAgySession(os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
