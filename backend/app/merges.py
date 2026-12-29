@@ -12,8 +12,7 @@ from . import compat, merge_engine, node_markdown
 from .db import (DEFAULT_TEAM_ID, Entry, Material, MergeSession, MergeSource, MergeSourceDoc,
                  MergeUnit, Release, Revision, now, uid)
 from .security import admin, current_team_id, current_user, db_session
-from .services import (audit, current_revisions, decide, get_team, new_revision, require, require_in_team,
-                       snapshot, workspace_lock)
+from .services import audit, decide, new_revision, require_in_team, workspace_lock
 
 router = APIRouter(prefix='/api/merge-sessions')
 member = Depends(current_user, scope='function')
@@ -101,7 +100,7 @@ def _baseline_docs(db, team_id: str, release_id: str | None) -> dict[str, dict]:
     if not rel or rel.team_id != team_id or rel.status != 'ready':
         return {}
     revs = db.scalars(select(Revision).where(Revision.id.in_(list(rel.snapshot.values())))).all() if rel.snapshot else []
-    return {r.path: {'entry_id': r.entry_id, 'content': r.content, 'kind': r.kind} for r in revs}
+    return {r.path: {'entry_id': r.entry_id, 'revision_id': r.id, 'content': r.content, 'kind': r.kind} for r in revs}
 
 
 @router.post('')
@@ -372,6 +371,25 @@ def resolve_unit(session_id: str, unit_id: str, body: ResolveUnitPayload, reques
     return _unit_view(unit)
 
 
+def _check_merge_heads(db, team_id, units, baseline):
+    """Under the workspace lock, check the entire batch before replacing any head."""
+    entries = {e.path: e for e in db.scalars(select(Entry).where(Entry.team_id == team_id))}
+    reserved = {p.casefold(): p for p in (*baseline, *entries)}
+    touched = set()
+    for unit in units:
+        for path in dict.fromkeys([unit.target_path, *(unit.absorb_paths_json or [])]):
+            key = path.casefold()
+            if key in touched or reserved.get(key, path) != path:
+                raise HTTPException(409, f'「{path}」与其他词条的路径冲突，请先核对')
+            touched.add(key)
+            entry, base = entries.get(path), baseline.get(path)
+            if entry and entry.current_revision != entry.published_revision:
+                raise HTTPException(409, f'「{path}」有未发布的修订，请先处理')
+            if base and (not entry or entry.id != base['entry_id'] or entry.current_revision != base['revision_id']):
+                raise HTTPException(409, f'「{path}」已改名或版本已变化，请先核对')
+    return entries
+
+
 @router.post('/{session_id}/commit')
 def commit_session(session_id: str, body: CommitSessionPayload, request: Request, user=manager, db=session_dep):
     """Push ready merge units into the standard review queue as pending Revisions with full multi-source provenance."""
@@ -388,13 +406,13 @@ def commit_session(session_id: str, body: CommitSessionPayload, request: Request
         raise HTTPException(422, '没有可提交的已就绪合并单元')
 
     sources = {s.id: s for s in db.scalars(select(MergeSource).where(MergeSource.session_id == ms.id)).all()}
-    current_by_path = {r.path: r for r in current_revisions(db, team_id)}
+    baseline_map = _baseline_docs(db, team_id, ms.base_release_id)
+    entries = _check_merge_heads(db, team_id, units, baseline_map)
     created_ids: list[str] = []
     approved_count = 0
 
     for unit in units:
         content = unit.final_content or unit.deterministic_draft
-        baseline_map = _baseline_docs(db, team_id, ms.base_release_id)
         _, errors = compat.validate(unit.target_path, content, ws.profile,
                                     baseline=baseline_map.get(unit.target_path, {}).get('content'))
         if errors:
@@ -428,10 +446,10 @@ def commit_session(session_id: str, body: CommitSessionPayload, request: Request
             })
 
         # Cross-entry absorption gets an atomic group_id so target update and absorbed deletions publish together
-        absorbed_existing = [p for p in (unit.absorb_paths_json or []) if p in current_by_path and p != unit.target_path]
+        absorbed_existing = [p for p in dict.fromkeys(unit.absorb_paths_json or []) if p in baseline_map and p != unit.target_path]
         group_id = uid() if absorbed_existing else None
 
-        entry = db.scalar(select(Entry).where(Entry.team_id == team_id, Entry.path == unit.target_path))
+        entry = entries.get(unit.target_path)
         if not entry:
             entry = Entry(team_id=team_id, path=unit.target_path)
             db.add(entry)
@@ -460,7 +478,7 @@ def commit_session(session_id: str, body: CommitSessionPayload, request: Request
             approved_count += 1
 
         for absorbed_path in absorbed_existing:
-            old_entry = db.scalar(select(Entry).where(Entry.team_id == team_id, Entry.path == absorbed_path))
+            old_entry = entries.get(absorbed_path)
             if old_entry:
                 del_rev = new_revision(db, old_entry, '', user,
                                        f'已由多源汇总并入「{unit.target_path}」', operation='delete', group_id=group_id)

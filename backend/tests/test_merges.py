@@ -1,6 +1,28 @@
 """Multi-source merge engine, zero-trust Runner lease/proposal guardrails, and QuickReview/Triage integration."""
+import pytest
+
 from app import compat
+from test_contributions import send, stamps
 from test_workflow import approve, client, isolated_database, latest, publish, upload
+
+
+def _indexed_session(c, files):
+    sid = c.post('/api/merge-sessions', json={'name': '汇总测试'}).json()['id']
+    url = f'/api/merge-sessions/{sid}'
+    source = c.post(url + '/sources', data={'label': '成员库'},
+                    files={'file': ('source.zip', compat.make_zip(files), 'application/zip')})
+    assert source.is_success, source.text
+    assert c.post(url + '/index').is_success
+    return url, c.get(url + '/units').json()['items']
+
+
+def _propose(c, url, unit, verdict, **decision):
+    result = c.post(f'{url}/units/{unit["id"]}/proposal', json={
+        'unit_stamp': unit['unit_stamp'],
+        'proposal': {'entity_decision': {'verdict': verdict, **decision}, 'operations': []},
+    })
+    assert result.is_success and result.json()['accepted'], result.text
+    return result.json()['unit']
 
 
 def _seed_baseline(admin_c):
@@ -195,6 +217,52 @@ def test_runner_lease_zero_trust_proposal_and_quick_review_guardrails():
     assert ai_row['group_id'] is not None
     bulk_attempt = admin_c.post('/api/quick/bulk', json={'items': [{'id': ai_row['id'], 'stamp': ai_row['stamp']}]})
     assert bulk_attempt.status_code == 409
+
+
+@pytest.mark.parametrize('name,approved', [('彩舟', False), ('旧称', True)])
+def test_merge_commit_preserves_unpublished_target_and_absorbed_revisions(name, approved):
+    a, member = client(), client('member')
+    files = {f'common/{n}.md': f'# {n}\n合成作品\n## 档案\n- [地点] 车站\n' for n in ('彩舟', '旧称')}
+    upload(a, files)
+    entries = a.get('/api/entries').json()['items']
+    for entry in entries:
+        approve(a, entry)
+    release = publish(a, entries)
+    url, units = _indexed_session(a, {'common/彩舟.md': '# 彩舟\n新简介\n## 档案\n- [季节] 夏天\n'})
+    unit = _propose(a, url, units[0], 'same_entity', absorb_titles_as_aliases=['旧称'])
+    assert unit['status'] == 'ready'
+
+    text = files[f'common/{name}.md'].replace('车站', '学校')
+    selection = stamps(send(member, text, release, name=name + '.md'))
+    assert send(member, text, release, selection, name=name + '.md').is_success
+    if approved:
+        approve(a, latest(a))
+    before = a.get('/api/entries').json()['items']
+    result = a.post(url + '/commit', json={'auto_approve': approved})
+    assert result.status_code == 409 and name in result.text
+    assert a.get('/api/entries').json()['items'] == before
+    assert a.get(url + '/units').json()['items'][0]['status'] == 'ready'
+
+
+def test_merge_commit_rejects_new_path_taken_after_indexing():
+    a = client()
+    url, _ = _indexed_session(a, {'common/彩舟.md': '# 彩舟\n作品\n## 档案\n- [地点] 车站\n'})
+    upload(a, {'common/彩舟.md': '# 彩舟\n其他作品\n## 档案\n- [地点] 学校\n'})
+    head = latest(a)
+    assert a.post(url + '/commit', json={'auto_approve': True}).status_code == 409
+    assert latest(a) == head
+
+
+def test_merge_commit_cannot_overwrite_another_unit_in_the_same_batch():
+    a = client()
+    url, units = _indexed_session(a, {'common/小舟.md': '小舟的笔记', 'common/彩船.md': '彩船的笔记'})
+    assert len(units) == 2
+    for unit in units:
+        _propose(a, url, unit, 'same_entity', canonical_title='彩舟')
+    result = a.post(url + '/commit', json={'auto_approve': True})
+    assert result.status_code == 409
+    assert not a.get('/api/entries').json()['items']
+    assert all(u['status'] == 'ready' for u in a.get(url + '/units').json()['items'])
 
 
 def test_merge_commit_auto_approve_skips_pending_queue():
