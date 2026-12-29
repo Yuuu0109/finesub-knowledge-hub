@@ -54,6 +54,32 @@ try {
     window.scenario = { check: 'new', install: 'ok' };
     window.counts = { startup: 0, check: 0, install: 0, apply: 0 };
     window.requests = [];
+    window.savedDownloads = [];
+    window.replacements = [];
+    window.modelQueries = [];
+    window.extractCalls = [];
+    const sessions = ['1', '2'].map(id => ({
+      id, name: '汇总测试' + id, sources: [], status: 'collecting', updated_at: '2026-12-29T00:00:00Z',
+      profile: 'finesub-0.9.0', stats: { total_units: 0, buckets: {} },
+    }));
+    window.invalidEvents = [];
+    document.addEventListener('invalid', event => window.invalidEvents.push(event), true);
+    const release = {
+      id: 'legacy-1', name: '知识库 · 2026-12-29 02:30', count: 20, current: true, status: 'ready',
+      profile: 'legacy-preserve', created_at: '2026-12-29T02:30:00Z',
+      report: { distribution: 'admin-export', files: 22,
+        delta: Array.from({ length: 20 }, (_, index) => ({
+          revision_id: 'r' + index, operation: index < 3 ? 'changed' : 'new',
+          path: 'common/场景用语' + (index + 1) + '.md',
+        })),
+        sha256: '5dd042bc1317e19e9473d32caad73bc2bb5702017493924b0007892442590089' },
+    };
+    window.releases = [release, {
+      ...release, id: 'native-2', name: '原生版本', current: false, profile: 'finesub-0.9.0',
+      report: { ...release.report, delta: release.report.delta.slice(0, 3), distribution: 'independent-package',
+        native: { engine: 'nonoka/finesub-knowledge', schema: 6, subjects: 20, style_migrations: [] },
+        nonoka_ready: true, nonoka_bundle_sha256: 'b'.repeat(64) },
+    }];
     const listeners = new Map();
     window.emitGo = (name, payload) => listeners.get(name)?.(payload);
 
@@ -129,13 +155,40 @@ try {
             answer(200, 'OK', { initialized: true, access_configured: true });
             return;
           }
-          const user = { id: 'test-admin', name: '美香', username: 'mika', role: 'admin' };
+          const user = { id: 'test-admin', name: '美香', username: 'mika', role: 'admin', is_super_admin: true };
           if (path === '/api/auth/enter') { window.signedIn = true; answer(200, 'OK', { user, csrf: 'fixture' }); return; }
           if (window.signedIn) {
+            if (path === '/api/releases/legacy-1/download') {
+              const name = request.url.endsWith('?archive=true') ? 'audit.zip' : 'knowledge.zip';
+              parts.push({ status: 200, statusText: 'OK', url: request.url,
+                headers: [['Content-Disposition', 'attachment; filename="' + name + '"']] });
+              parts.push({ chunk: window.corruptDownload ? 'UEsA/g==' : 'UEsA/w==' }); // 50 4b 00 ff
+              parts.end();
+              return;
+            }
             const entry = { id: 'revision-1', entry_id: 'entry-1', title: '木漏れ日', summary: '树叶间洒落的阳光', category: 'common', kind: '用语', number: 1, status: 'pending', review_count: 2, created_at: '2026-11-06T10:00:00Z', updated_at: '2026-11-06T10:00:00Z' };
+            if (path === '/api/merge-sessions/1/sources') {
+              window.sourceBody = atob(request.body);
+              sessions[0].sources = [{ id: 'one', code: 'S1', label: '测试成员', source_kind: 'nonoka_sqlite_extract' }];
+              sessions[0].status = 'ready';
+              sessions[0].stats = { total_units: 1, buckets: { pure_new: 1 } };
+              answer(200, 'OK', { code: 'S1', docs: 3 });
+              return;
+            }
             const data = {
-              '/api/users': [user], '/api/notices': [], '/api/settings': { name: 'FineSub 知识库' },
+              '/api/users': [user], '/api/notices': [], '/api/settings': { name: 'FineSub 知识库' }, '/api/teams': [],
               '/api/auth/me': { user, csrf: 'fixture' },
+              '/api/auth/logout': { user: { ...user, role: 'member', is_super_admin: false }, csrf: 'member' },
+              '/api/quick/cards': { items: [], done: 0, total: 0 },
+              '/api/releases': window.releases, '/api/releases/candidates': [],
+              '/api/releases/native-2/rollback-preview': { parent_id: 'legacy-1', compensating: true, items: [] },
+              '/api/merge-sessions': sessions, '/api/imports': [],
+              '/api/merge-sessions/1/units': { session: sessions[0], items: sessions[0].sources.length ? [
+                { id: 'one', target_path: 'common/山海.md', bucket: 'pure_new', status: 'ready',
+                  ai_status: 'not_needed', conflicts: [], candidates: [{ reasons: ['测试归类原因'] }] },
+              ] : [] },
+              '/api/merge-sessions/2/units': { session: sessions[1], items: [] },
+              '/api/merge-sessions/1/index': {},
               '/api/quick/queue': { total: 0, risk: 0, count: 0, items: [] },
               '/api/dashboard': { total: 128, counts: { pending: 24, needs_changes: 6 }, pending_publish: 12, reviews: 86, recent_batches: [] },
               '/api/entries': { items: [entry], total: 1 },
@@ -156,22 +209,65 @@ try {
           return;
         }
         if (method === 'shell.ApplyUpdate') { window.counts.apply++; throw new Error('重启失败：无法启动新版本（模拟）'); }
-        if (method === 'shell.SaveDownload') return 'C:\\Downloads\\saved.zip';
+        if (method === 'shell.SaveDownload') {
+          window.savedDownloads.push(JSON.parse(JSON.stringify(args)));
+          if (typeof args[1] !== 'string') throw Error('invalid argument 2: json: cannot unmarshal JSON object into Go []uint8');
+          return 'C:\\Downloads\\saved.zip';
+        }
+        if (method === 'shell.ApplyNonokaRelease' || method === 'shell.ApplyNonokaPackage') {
+          window.replacements.push([method, ...args]);
+          return { status: await window.mygo.call('shell.NonokaStatus'), subjects: 20 };
+        }
         if (method === 'shell.OpenExternal') return;
+        if (method === 'shell.ListLLMModels') {
+          const { provider, apiKey, baseUrl } = args[0];
+          window.modelQueries.push({ provider, hasKey: !!apiKey, baseUrl });
+          if (window.scenario.holdModels === provider) await gate('finishModels');
+          if (window.scenario.failModels) throw new Error('获取模型失败（HTTP 403）');
+          if (window.scenario.emptyModels) return [];
+          if (!['codex', 'agy'].includes(provider) && !apiKey && !window.localLLM?.hasApiKey)
+            throw new Error('填写 API Key 后可获取模型');
+          return [
+            { id: provider + '-a', name: 'Alpha' }, { id: provider + '-b', name: 'Beta' },
+            { id: provider + '-c' }, { id: provider + '-d' }, { id: provider + '-e' },
+          ];
+        }
         if (method === 'shell.GetLocalConfig') return {
           nonokaDir: '', defaultNonokaDir: 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
           effectiveNonokaDir: 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
-          llm: { provider: 'codex', model: '', baseUrl: '', hasApiKey: false, apiKeyMask: '', cliPath: '', codexHome: '', timeout: 180 },
+          llm: window.localLLM || { provider: 'codex', model: '', baseUrl: '', hasApiKey: false, apiKeyMask: '', cliPath: '', codexHome: '', timeout: 180 },
         };
         if (method === 'shell.SaveLocalConfig') {
           const input = args[0] || {};
+          window.localLLM = {
+            provider: input.provider, model: input.model, baseUrl: input.baseUrl,
+            hasApiKey: !!input.apiKey, apiKeyMask: input.apiKey ? 'sk-••••1234' : '',
+            cliPath: input.cliPath, codexHome: input.codexHome, timeout: input.timeout,
+          };
           return {
             nonokaDir: input.nonokaDir || '', defaultNonokaDir: 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
             effectiveNonokaDir: input.nonokaDir || 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
-            llm: { provider: input.provider || 'codex', model: input.model || '', baseUrl: input.baseUrl || '', hasApiKey: !!input.apiKey, apiKeyMask: input.apiKey ? 'sk-••••1234' : '', cliPath: input.cliPath || '', codexHome: input.codexHome || '', timeout: input.timeout || 180 },
+            llm: window.localLLM,
           };
         }
         if (method === 'shell.TestLLMConfig') return { ok: true, detail: '已检测到 Codex CLI，可执行本地汇总', cliPath: 'C:\\nvm4w\\nodejs\\codex.cmd' };
+        if (method.endsWith('NonokaSource')) window.extractCalls.push([method, ...args]);
+        if (method === 'shell.ExtractNonokaSource') {
+          if (window.scenario.holdExtract) await gate('finishExtract');
+          if (window.scenario.cancelPick) return null;
+          if (window.scenario.sourceError) throw new Error('没有可分享的词条。如需提取私人内容，请勾选上方选项。');
+          const rendered = args[0] === 'folder';
+          return {
+            id: 'preview', method: rendered ? 'rendered-fallback' : 'native-sqlite-backup',
+            exported: 3, schema: rendered ? 0 : 6, skippedNodes: rendered || args[1] ? 0 : 1,
+            skippedSubjects: rendered || args[1] ? 0 : 2,
+            skippedPrivateLines: 4, bytes: 4,
+          };
+        }
+        if (method === 'shell.SaveNonokaSource') return window.scenario.cancelSave ? '' : 'C:\\Downloads\\source.zip';
+        if (method === 'shell.ReadNonokaSource') return 'UEsA/w==';
+        if (method === 'shell.DiscardNonokaSource') return;
+        if (method === 'shell.NonokaStatus' && window.scenario.failNonoka) throw new Error('知识库状态读取失败');
         if (method === 'shell.NonokaStatus') return {
           nonokaDir: 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
           slotsDir: 'C:\\Users\\Test\\AppData\\Roaming\\FineSub Review\\nonoka-slots',
@@ -199,8 +295,206 @@ try {
   }
   const gated = name => page.waitForFunction(n => typeof window[n] === 'function', name).then(() => page.evaluate(n => window[n](), name));
   const click = name => (name === '关闭' ? page.locator('dialog[open]') : page).getByRole('button', { name, exact: true }).click();
+  async function validation(field, expected) {
+    const hint = field.locator('xpath=ancestor::form').locator('.form-validation:visible');
+    await hint.waitFor({ timeout: 3000 });
+    assert.equal(await hint.innerText(), expected);
+    assert.equal(await field.getAttribute('aria-invalid'), 'true');
+    assert.equal(await field.getAttribute('aria-errormessage'), await hint.getAttribute('id'));
+    assert.ok(await field.evaluate(el => document.activeElement === el));
+    const inView = await field.evaluate(el => {
+      const viewport = el.closest('.modal-body')?.getBoundingClientRect();
+      if (!viewport) return true;
+      const message = document.getElementById(el.getAttribute('aria-errormessage')).getBoundingClientRect();
+      const control = el.getBoundingClientRect();
+      return Math.min(control.top, message.top) >= viewport.top - 1 &&
+        Math.max(control.bottom, message.bottom) <= viewport.bottom + 1;
+    });
+    assert.ok(inView, '弹窗内应能同时看到输入框与提示 ' + expected);
+    assert.ok(await page.evaluate(() => window.invalidEvents.length > 0 &&
+      window.invalidEvents.every(event => event.defaultPrevented)), 'each native validation bubble must be suppressed');
+    await page.evaluate(() => { window.invalidEvents.length = 0; });
+  }
 
   await page.goto(`http://127.0.0.1:${server.address().port}`);
+  await click('本机配置');
+  const local = page.getByRole('dialog', { name: '本机配置' });
+  const model = local.getByRole('combobox', { name: '模型名称' });
+  const modelList = local.getByRole('listbox', { name: '可选模型' });
+  const provider = local.getByRole('combobox', { name: '模型提供方' });
+  const key = local.getByLabel('API Key', { exact: true });
+  await see('5 个模型');
+  await model.click();
+  await local.getByRole('option', { name: /codex-a/ }).waitFor();
+  await local.screenshot({ path: join(evidence, 'llm-codex.png') });
+  await model.fill('BeTa');
+  assert.equal(await modelList.getByRole('option').count(), 1);
+  await model.press('ArrowDown');
+  await model.press('Enter');
+  assert.equal(await model.inputValue(), 'codex-b');
+  await click('展开模型列表');
+  await local.getByRole('option', { name: '默认模型' }).click();
+  assert.equal(await model.inputValue(), '');
+  assert.equal(await page.evaluate(() => window.modelQueries.length), 1);
+  await page.evaluate(() => { window.scenario.holdModels = 'agy'; });
+  await provider.selectOption('agy');
+  await page.waitForFunction(() => !!window.finishModels);
+  await model.fill('manual-agy');
+  await provider.selectOption('openai_compat');
+  await page.setViewportSize({ width: 900, height: 640 });
+  const base = local.getByLabel('接口地址');
+  await base.fill('incomplete');
+  await click('保存配置');
+  await validation(base, '请输入完整的网址，例如 https://example.com');
+  await click('检测连接');
+  await validation(base, '请输入完整的网址，例如 https://example.com');
+  await provider.selectOption('codex');
+  assert.equal(await local.locator('.form-validation:visible').count(), 0);
+  await provider.selectOption('openai_compat');
+  await base.fill('');
+  await local.locator('summary').click();
+  const timeout = local.getByLabel('单次超时（秒）');
+  await timeout.fill('10');
+  await local.locator('summary').click();
+  await click('保存配置');
+  await validation(timeout, '单次超时（秒）应在 15 到 900 之间');
+  await local.screenshot({ path: join(evidence, 'timeout-validation.png') });
+  await timeout.fill('30.5');
+  await click('保存配置');
+  await validation(timeout, '请输入整数');
+  assert.equal(await page.evaluate(() => window.localLLM), undefined);
+  await timeout.fill('180');
+  assert.equal(await local.locator('.form-validation:visible').count(), 0);
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await local.locator('summary').click();
+  await local.getByLabel('接口地址').fill('https://provider.example.test/v1/');
+  await key.fill('test-only');
+  await see('5 个模型');
+  await gated('finishModels');
+  await model.click();
+  await local.getByRole('option', { name: /openai_compat-b/ }).click();
+  assert.equal(await model.inputValue(), 'openai_compat-b');
+  await page.evaluate(() => { window.scenario.holdModels = ''; });
+  await provider.selectOption('agy');
+  await see('5 个模型');
+  assert.equal(await model.inputValue(), 'manual-agy');
+  await model.click();
+  await model.press('Escape');
+  assert.equal(await model.getAttribute('aria-expanded'), 'false');
+  for (const id of ['gemini', 'anthropic']) {
+    await provider.selectOption(id);
+    assert.equal(await key.inputValue(), '');
+    assert.equal(await local.getByLabel('接口地址').inputValue(), '');
+    await key.fill('test-only');
+    await see('5 个模型');
+    await model.fill(id + '-c');
+    await local.getByRole('option', { name: id + '-c' }).click();
+    assert.equal(await model.inputValue(), id + '-c');
+  }
+  await local.getByLabel('接口地址').fill('https://another.example.test/v1');
+  assert.equal(await key.inputValue(), '');
+  await page.evaluate(() => { window.scenario.failModels = true; });
+  await key.fill('replacement-test-key');
+  await see('获取模型失败（HTTP 403），可手动输入');
+  await model.fill('manual-custom');
+  await page.evaluate(() => { window.scenario.failModels = false; window.scenario.emptyModels = true; });
+  await click('刷新模型列表');
+  await see('未获取到模型，可手动输入');
+  await page.evaluate(() => { window.scenario.emptyModels = false; });
+  await click('刷新模型列表');
+  await see('5 个模型');
+  assert.equal(await model.inputValue(), 'manual-custom');
+  await click('保存配置');
+  await see('已保存到本机');
+  await click('关闭弹窗');
+  await click('本机配置');
+  await see('5 个模型');
+  assert.equal(await model.inputValue(), 'manual-custom');
+  assert.equal(await key.inputValue(), '');
+  assert.equal(await page.evaluate(() => window.modelQueries.at(-1).hasKey), false);
+  await model.click();
+  await local.screenshot({ path: join(evidence, 'llm-api.png') });
+  await page.setViewportSize({ width: 900, height: 640 });
+  await page.waitForFunction(() => {
+    const menu = document.querySelector('.model-field [role=listbox]').getBoundingClientRect();
+    const viewport = document.querySelector('.modal-body').getBoundingClientRect();
+    return menu.height > 0 && menu.top >= viewport.top && menu.bottom <= viewport.bottom;
+  }, null, { timeout: 3000 });
+  await model.press('ArrowUp');
+  await model.press('Enter');
+  assert.equal(await model.inputValue(), 'anthropic-e');
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await local.getByLabel('清除已保存的 API Key').check();
+  assert.equal(await local.getByRole('button', { name: '刷新模型列表' }).isDisabled(), true);
+  await provider.selectOption('gemini');
+  assert.equal(await local.getByLabel('清除已保存的 API Key').count(), 0);
+  assert.equal(await key.getAttribute('placeholder'), '输入本机密钥');
+  await click('关闭弹窗');
+  await page.evaluate(() => { window.scenario.failNonoka = true; });
+  await click('本机配置');
+  await see('知识库状态读取失败');
+  await see('5 个模型');
+  assert.equal(await model.inputValue(), 'manual-custom');
+  await click('关闭弹窗');
+  await page.evaluate(() => { window.scenario.failNonoka = false; });
+  checks.push('五种模型列表、搜索和键盘选择、CLI 默认模型、切换时忽略旧结果、换地址清空密钥、失败和空列表手填、刷新与保存回显');
+  await click('本机配置');
+  await local.getByRole('tab', { name: 'Nonoka 知识库' }).click();
+  await local.getByRole('button', { name: '提取知识库' }).waitFor();
+  assert.doesNotMatch(await local.innerText(), /glossary|team-default|personal|槽位|纳管|AppData/);
+  await local.screenshot({ path: join(evidence, 'nonoka-tools.png') });
+  await local.getByText('存放位置').click();
+  assert.match(await local.innerText(), /AppData/);
+  await local.getByText('存放位置').click();
+  const extract = page.getByRole('dialog', { name: '提取知识库' });
+  const origin = extract.getByLabel('从哪里提取');
+  const localOnly = extract.getByLabel('包含仅自己可见的内容');
+  const beforeExtract = await page.evaluate(() => window.requests.length);
+  await click('提取知识库');
+  assert.equal(await origin.inputValue(), 'current');
+  assert.equal(await localOnly.isChecked(), false);
+  assert.doesNotMatch(await extract.innerText(), /SQLite|knowledge\.sqlite|rendered|字段/);
+  await extract.screenshot({ path: join(evidence, 'source-start.png') });
+  await page.evaluate(() => { window.scenario.sourceError = true; });
+  await click('开始提取');
+  await alert('没有可分享的词条。如需提取私人内容，请勾选上方选项。');
+  await localOnly.check();
+  assert.equal(await extract.getByRole('alert').count(), 0);
+  await page.evaluate(() => { window.scenario.sourceError = false; window.scenario.holdExtract = true; });
+  await click('开始提取');
+  await page.waitForFunction(() => !!window.finishExtract);
+  await page.keyboard.press('Escape');
+  assert.ok(await extract.isVisible() && await origin.isDisabled());
+  await gated('finishExtract');
+  await see('已提取 3 个词条');
+  assert.equal(await extract.getByRole('button', { name: '用于汇总' }).count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.extractCalls.at(-1)), ['shell.ExtractNonokaSource', 'current', true]);
+  await page.evaluate(() => { window.scenario.holdExtract = false; window.scenario.cancelSave = true; });
+  await click('保存到电脑');
+  assert.equal(await extract.getByText(/已保存到/).count(), 0);
+  await page.evaluate(() => { window.scenario.cancelSave = false; });
+  await click('保存到电脑');
+  await see('已保存到电脑');
+  assert.doesNotMatch(await extract.innerText(), /SQLite|Downloads|跳过了/);
+  await extract.screenshot({ path: join(evidence, 'source-saved.png') });
+  await extract.getByText('查看详情').click();
+  assert.ok((await extract.innerText()).includes('C:\\Downloads\\source.zip'));
+  assert.doesNotMatch(await extract.innerText(), /跳过了/);
+  await click('重新提取');
+  assert.equal(await localOnly.isChecked(), false);
+  await origin.selectOption('folder');
+  await page.evaluate(() => { window.scenario.cancelPick = true; });
+  await click('选择文件夹');
+  assert.equal(await extract.getByRole('button', { name: '保存到电脑' }).count(), 0);
+  await page.evaluate(() => { window.scenario.cancelPick = false; });
+  await click('选择文件夹');
+  await see('无法区分私人内容，分享前请检查。');
+  await extract.getByRole('button', { name: '关闭弹窗' }).click();
+  await local.getByRole('button', { name: '关闭弹窗' }).click();
+  assert.deepEqual(await page.evaluate(() => window.extractCalls.at(-1)), ['shell.DiscardNonokaSource', 'preview']);
+  assert.equal(await page.evaluate(() => window.requests.length), beforeExtract);
+  assert.ok(await page.evaluate(() => !window.extractCalls.some(([method]) => method === 'shell.ReadNonokaSource')));
+  checks.push('连接前可提取当前库和目录，取消、隐私选择、保存及关闭均不发出上传请求');
   // The shell checks in the background at launch, before it has connected: the
   // button says so while the answer is outstanding.
   await click(`v${version} · 检查中`);
@@ -215,6 +509,18 @@ try {
 
   await gated('finishConnect');
   await page.getByLabel('访问口令', { exact: true }).waitFor();
+  const passphrase = page.getByLabel('访问口令', { exact: true });
+  await click('进入知识库');
+  await validation(passphrase, '请输入访问口令');
+  await passphrase.press('Enter');
+  await validation(passphrase, '请输入访问口令');
+  assert.ok(!await page.evaluate(() => window.requests.includes('/api/auth/enter')));
+  await page.locator('.login-form').screenshot({ path: join(evidence, 'login-validation.png') });
+  await passphrase.fill('test-passphrase');
+  assert.equal(await passphrase.getAttribute('aria-invalid'), null);
+  assert.equal(await page.locator('.form-validation:visible').count(), 0);
+  await passphrase.fill('');
+  checks.push('登录必填提示使用中文且不重复，修正后清空，错误输入不提交，LLM 地址和折叠超时项共用提示');
   // Connecting mounts the app; it must not re-run the check or forget its result.
   assert.equal(await page.evaluate(() => window.counts.startup), 1, 'the launch check must run once');
   await click(`v${version} · 有新版本`);
@@ -338,6 +644,254 @@ try {
     await page.screenshot({ path: join(evidence, `entries-${width}.png`), fullPage: true });
   }
   checks.push('Ctrl+K聚焦、提交搜索、1280/900/390布局无页面横向溢出');
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await click('管理设置');
+  await click('创建管理员账号');
+  const modal = page.getByRole('dialog');
+  const account = modal.getByLabel('账号', { exact: true });
+  await click('创建账号');
+  await validation(account, '请输入账号');
+  await account.fill('a!');
+  await click('创建账号');
+  await validation(account, '账号需为 3–80 位，仅可使用字母、数字、点、下划线或连字符');
+  await account.fill('test-admin');
+  await modal.getByLabel('显示名称').fill('测试管理员');
+  const password = modal.getByLabel('初始密码');
+  await password.fill('short');
+  await click('创建账号');
+  await validation(password, '初始密码至少需要 10 个字符');
+  await modal.screenshot({ path: join(evidence, 'account-validation.png') });
+  await click('取消');
+  await click('团队隔离');
+  await click('新建团队');
+  const slug = modal.getByLabel('团队标识');
+  await slug.fill('Bad!');
+  await click('创建团队');
+  await validation(slug, '团队标识需为 2–49 位，以小写字母或数字开头，可包含下划线和连字符');
+  await slug.fill('team-b');
+  await click('创建团队');
+  await validation(modal.getByLabel('团队名称'), '请输入团队名称');
+  await click('取消');
+  checks.push('账号与团队格式、密码最短长度和多字段聚焦均通过，带连字符的有效标识可继续');
+  await click('知识库设置');
+  const libraryName = page.getByLabel('知识库名称', { exact: true });
+  await libraryName.fill('');
+  await click('保存设置');
+  await validation(libraryName, '请输入知识库名称');
+  await click('导入与汇总');
+  await click('多源汇总');
+  const sessionName = page.getByLabel('任务名称');
+  await sessionName.press('Enter');
+  await validation(sessionName, '请输入任务名称');
+  const inlineForm = page.locator('.inline-form');
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 820 });
+    assert.ok(await inlineForm.evaluate(form => {
+      const field = form.querySelector('input').getBoundingClientRect();
+      const create = form.querySelector('button').getBoundingClientRect();
+      const message = form.querySelector('.form-validation').getBoundingClientRect();
+      return form.scrollWidth <= form.clientWidth && field.bottom > create.top && message.top >= Math.max(field.bottom, create.bottom);
+    }), '汇总任务提示应另起一行且不挤压操作按钮');
+  }
+  await page.setViewportSize({ width: 900, height: 640 });
+  await click('提取知识库');
+  assert.equal(await origin.inputValue(), 'file');
+  assert.equal(await localOnly.isChecked(), false);
+  await click('选择文件');
+  assert.deepEqual(await page.evaluate(() => window.extractCalls.at(-1)), ['shell.ExtractNonokaSource', 'file', false]);
+  await see('已提取 3 个词条');
+  await extract.screenshot({ path: join(evidence, 'source-merge.png') });
+  assert.doesNotMatch(await extract.innerText(), /SQLite|跳过了|隐私信息/);
+  await page.setViewportSize({ width: 390, height: 640 });
+  assert.ok(await extract.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await extract.screenshot({ path: join(evidence, 'source-narrow.png') });
+  await extract.getByText('查看详情').click();
+  await see('跳过了 2 个私人词条');
+  await see('跳过了 1 条私人内容');
+  await see('已移除 4 行隐私信息');
+  await page.setViewportSize({ width: 900, height: 640 });
+  await click('用于汇总');
+  await see('知识库提取.zip');
+  assert.equal(await page.getByLabel('来源名称').inputValue(), '本机知识库');
+  await click('移除文件');
+  assert.equal(await page.getByLabel('来源名称').count(), 0);
+  assert.ok(await page.getByRole('button', { name: '上传到团队' }).isDisabled());
+  await page.getByLabel('选择来源文件').setInputFiles({
+    name: '第二份资料.md', mimeType: 'text/markdown', buffer: Buffer.from('# 临时测试'),
+  });
+  assert.equal(await page.getByLabel('来源名称').inputValue(), '第二份资料');
+  await click('提取知识库');
+  await click('选择文件');
+  await click('用于汇总');
+  assert.equal(await page.getByLabel('来源名称').inputValue(), '本机知识库');
+  assert.equal(await page.evaluate(() => window.sourceBody), undefined);
+  await page.locator('.session-item').filter({ hasText: '汇总测试2' }).click();
+  await page.getByRole('heading', { name: '汇总测试2' }).waitFor();
+  assert.ok(await page.getByRole('button', { name: '上传到团队' }).isDisabled());
+  await page.locator('.session-item').filter({ hasText: '汇总测试1' }).click();
+  await page.getByRole('heading', { name: '汇总测试1' }).waitFor();
+  await click('提取知识库');
+  await click('选择文件');
+  await click('用于汇总');
+  await page.getByLabel('来源名称').fill('测试成员');
+  await click('上传到团队');
+  await see('测试成员');
+  await see('山海');
+  const mergeView = page.locator('.merge-workbench');
+  assert.doesNotMatch(await mergeView.innerText(), /nonoka_sqlite_extract|finesub-0\.9\.0|分桶|已发布|测试归类原因|无需模型|common\//);
+  assert.match(await mergeView.innerText(), /待提交/);
+  await mergeView.screenshot({ path: join(evidence, 'source-uploaded.png') });
+  const posted = await page.evaluate(() => window.sourceBody);
+  assert.ok(posted.includes('PK\x00\xff') && posted.includes('member_library'));
+  assert.equal(await page.evaluate(() => window.requests.filter(p => p.endsWith('/sources')).length), 1);
+  checks.push('提取后可移除和更换文件，切换任务自动清空，点击上传到团队才上传且文件完整');
+  await click('导入批次');
+  await click('新建导入');
+  await modal.locator('input[type=file]:not([webkitdirectory])').setInputFiles({
+    name: 'sample.md', mimeType: 'text/markdown', buffer: Buffer.from('sample'),
+  });
+  const batchName = modal.getByLabel('批次名称');
+  await batchName.fill('');
+  await click('上传并预检');
+  await validation(batchName, '请输入批次名称');
+  await modal.screenshot({ path: join(evidence, 'import-validation.png') });
+  await click('取消');
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '发布版本' }).click();
+  const legacy = page.locator('.release-card').filter({ hasText: '知识库 · 2026-12-29 02:30' });
+  const native = page.locator('.release-card').filter({ hasText: '原生版本' });
+  await native.getByRole('button', { name: '回退到此版本' }).click();
+  await click('确认回退并生成版本');
+  await validation(modal.getByLabel('回退原因'), '请输入回退原因');
+  await click('取消');
+  checks.push('知识库名称、汇总任务、导入批次和回退原因均显示中文校验，汇总行在窄屏下布局完整');
+  await legacy.getByRole('link', { name: '知识库包', exact: true }).click();
+  await page.waitForFunction(() => window.savedDownloads.length === 1);
+  await legacy.getByRole('link', { name: '审核归档' }).click();
+  await page.waitForFunction(() => window.savedDownloads.length === 2);
+  assert.deepEqual(await page.evaluate(() => window.savedDownloads), [
+    ['knowledge.zip', 'UEsA/w=='], ['audit.zip', 'UEsA/w=='],
+  ]);
+  await see('文件已保存');
+  checks.push('知识库包与审核归档均以 Go []byte 所需的 Base64 字符串保存');
+  await page.locator('.toast').waitFor({ state: 'hidden' });
+  await page.screenshot({ path: join(evidence, 'releases.png'), fullPage: true });
+  for (const [i, card] of [legacy, native].entries()) {
+    const button = card.getByRole('button', { name: '替换到本机 Nonoka', exact: true });
+    assert.ok(await button.isVisible(), '替换入口应直接展示在发布卡片上');
+    await button.click();
+    await page.waitForFunction(count => window.replacements.length === count, i + 1);
+    await page.locator('.toast').filter({ hasText: '已替换到本机 Nonoka' }).waitFor();
+  }
+  const replacements = await page.evaluate(() => window.replacements);
+  assert.equal(replacements[0][0], 'shell.ApplyNonokaPackage');
+  assert.equal(replacements[0][2].releaseId, 'legacy-1');
+  assert.equal(replacements[0][2].profile, 'legacy-preserve');
+  assert.equal(replacements[0][2].sha256, await page.evaluate(() => window.releases[0].report.sha256));
+  assert.deepEqual(replacements[1], ['shell.ApplyNonokaRelease', serverAddress, 'native-2', 'b'.repeat(64), '']);
+  checks.push('兼容导出与预编译包分别走本机导入和原生替换入口');
+  await page.evaluate(() => { window.corruptDownload = true; });
+  await legacy.getByRole('link', { name: '知识库包', exact: true }).click();
+  await see('下载包校验不一致，已停止保存');
+  assert.equal(await page.evaluate(() => window.savedDownloads.length), 2);
+  await page.evaluate(() => {
+    window.releases[0].report.native_import_requires_compat_tool = true;
+    delete window.releases[1].report.nonoka_bundle_sha256;
+  });
+  await page.locator('.page-heading').getByRole('button', { name: '刷新' }).click();
+  await see('此版本需要专用兼容工具');
+  await see('缺少有效的发布包校验值');
+  for (const card of [legacy, native])
+    assert.ok(await card.getByRole('button', { name: '替换到本机 Nonoka', exact: true }).isDisabled());
+  checks.push('校验不符时不保存，缺少预编译包校验值及需要专用工具时禁止替换');
+  await page.evaluate(() => {
+    window.corruptDownload = false;
+    window.releases[0].report.native_import_requires_compat_tool = false;
+    window.releases[1].report.nonoka_bundle_sha256 = 'b'.repeat(64);
+  });
+  await click('退出管理员登录');
+  await see('管理员登录');
+  await click('管理员登录');
+  await click('登录');
+  await validation(modal.getByLabel('管理员账号', { exact: true }), '请输入管理员账号');
+  await modal.getByLabel('管理员账号', { exact: true }).fill('demo');
+  await click('登录');
+  await validation(modal.getByLabel('密码', { exact: true }), '请输入密码');
+  await click('取消');
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '发布版本' }).click();
+  const current = page.locator('.team-version');
+  await current.getByRole('link', { name: '下载知识库包', exact: true }).waitFor();
+  assert.equal(await page.getByText('审核归档', { exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: '回退到此版本' }).count(), 0);
+  assert.equal(await page.locator('.release-candidates').count(), 0);
+  assert.equal(await legacy.locator('.release-actions a').count(), 1);
+  assert.equal(await native.locator('.release-actions a').getAttribute('href'), '/api/releases/native-2/package');
+  assert.ok(await native.getByRole('button', { name: '替换到本机 Nonoka' }).isEnabled());
+  await page.locator('.toast').waitFor({ state: 'hidden' });
+  await page.screenshot({ path: join(evidence, 'member-releases.png'), fullPage: true });
+  await legacy.screenshot({ path: join(evidence, 'history-card.png') });
+  assert.equal(await legacy.locator('.release-title .current').count(), 1);
+  assert.equal(await legacy.getByText('已发布', { exact: true }).count(), 0);
+  assert.equal(await native.getByText('已发布', { exact: true }).count(), 1);
+  const summary = legacy.locator('.package-info summary');
+  for (const text of ['20 条知识', '22 个文件', '20 项变更', '版本详情'])
+    assert.ok(await summary.getByText(text, { exact: true }).isVisible(), text);
+  const details = legacy.locator('.release-detail');
+  assert.ok(await details.isHidden());
+  await summary.press('Enter');
+  await details.waitFor();
+  assert.equal(await details.locator('time').getAttribute('datetime'), '2026-12-29T02:30:00Z');
+  assert.ok((await details.innerText()).includes('legacy-1'));
+  assert.equal(await details.locator('code').first().innerText(), await page.evaluate(() => window.releases[0].report.sha256));
+  assert.equal(await details.locator('.release-changes li').count(), 20);
+  await legacy.screenshot({ path: join(evidence, 'history-detail.png') });
+  await summary.press('Space');
+  await details.waitFor({ state: 'hidden' });
+  const row = await legacy.locator('.release-actions > .button').evaluateAll(buttons =>
+    buttons.map(button => button.getBoundingClientRect().top));
+  assert.equal(row.length, 2);
+  assert.equal(row[0], row[1], '桌面端主操作应并排显示');
+  checks.push('历史卡片合并重复状态，版本详情可通过键盘展开和收起，保留时间、版本号、校验值及所有变更');
+  for (const [i, scope] of [current, legacy].entries()) {
+    const link = scope.getByRole('link', { name: i ? '知识库包' : '下载知识库包', exact: true });
+    assert.equal(await link.getAttribute('href'), '/api/releases/legacy-1/download');
+    await link.click();
+    await page.waitForFunction(n => window.savedDownloads.length === n, i + 3);
+    const replace = scope.getByRole('button', { name: i ? '替换到本机 Nonoka' : '一键替换到本机 Nonoka', exact: true });
+    assert.ok(await replace.isEnabled());
+    await replace.click();
+    await page.waitForFunction(n => window.replacements.length === n, i + 3);
+  }
+  assert.deepEqual(await page.evaluate(() => window.savedDownloads.slice(2)), [
+    ['knowledge.zip', 'UEsA/w=='], ['knowledge.zip', 'UEsA/w=='],
+  ]);
+  assert.deepEqual(await page.evaluate(() => window.replacements.slice(2)), [replacements[0], replacements[0]]);
+  await page.locator('.toast').waitFor({ state: 'hidden' });
+  await native.locator('.package-info summary').click();
+  for (const width of [1024, 900, 761, 760, 390, 320]) {
+    await page.setViewportSize({ width, height: 840 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '发布页溢出 ' + width);
+    const overflow = await page.locator('.release-card, .release-body, .release-detail, .release-actions').evaluateAll(
+      boxes => boxes.filter(box => box.scrollWidth > box.clientWidth + 1).map(box => box.className));
+    assert.deepEqual(overflow, [], '历史卡片内容被裁切 ' + width);
+    if (width === 390 || width === 900) {
+      await legacy.screenshot({ path: join(evidence, 'history-card-' + width + '.png') });
+      await native.screenshot({ path: join(evidence, 'history-detail-' + width + '.png') });
+    }
+  }
+  checks.push('普通成员可在当前版本和历史发布下载及替换，审核归档、发布和回退仍隐藏，窄屏无横向溢出');
+  await page.setViewportSize({ width: 900, height: 640 });
+  await page.evaluate(() => sessionStorage.setItem('finesub-review.server-setup', '1'));
+  await page.reload();
+  const serverInput = page.getByLabel('服务器地址', { exact: true });
+  await serverInput.fill('');
+  await click('连接');
+  await validation(serverInput, '请输入服务器地址');
+  await serverInput.fill('incomplete');
+  await serverInput.press('Enter');
+  await validation(serverInput, '请输入完整的网址，例如 https://example.com');
+  assert.equal(await page.evaluate(() => window.requests.length), 0);
+  checks.push('管理员登录按顺序提示账号和密码，服务器连接页同样拦截空地址与错误网址');
   assert.deepEqual(errors, []);
   await writeFile(join(evidence, 'result.json'), JSON.stringify({
     mode: 'mocked window.mygo, no native execution', version, offered: newer, checks, notes, pageErrors: errors

@@ -39,7 +39,7 @@ async function checkDesktop({origin, gate, doc}) {
   await waitFor(() => $(".pace span")?.textContent.includes("已答 1"), "answer");
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
   await waitFor(() => $(".pace span")?.textContent.includes("已答 0"), "undo");
-  navigate("提交改动");
+  navigate("导入与汇总");
   await waitFor(() => $(".contribute select")?.value, "base");
   upload(doc);
   await Promise.resolve();
@@ -54,7 +54,7 @@ async function checkDesktop({origin, gate, doc}) {
   click("提交审核 · 1");
   await waitFor(() => $(".contribute h2")?.textContent.includes("已提交 1"), "submit");
   navigate("发布版本");
-  await waitFor(() => $(".team-version a")?.textContent.includes("校验并下载当前版本"), "release");
+  await waitFor(() => $(".team-version a")?.textContent.includes("校验并下载独立包"), "release");
   // Last request is issued only after verifying that the release link rendered.
-  navigate("快速审核");
+  navigate("待审核");
 }

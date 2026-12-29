@@ -169,7 +169,7 @@ def web(browser, origin, captures, metrics):
         author.get_by_text('全选可提交项').wait_for()
         capture(author, captures, 'phone-preview')
         submit(author)
-        navigate(author, '快速审核')
+        navigate(author, '待审核')
         expect(author.locator('.finish h2')).to_contain_text('暂无')
         member = new(360, 740)
         expect(member.locator('.sheet h2')).to_have_text('云岸')
@@ -200,7 +200,7 @@ def web(browser, origin, captures, metrics):
         expect(member.locator('.pace span')).to_contain_text('已答 2')
         if member.locator('.answers .ok').count():
             member.keyboard.press('1')
-        expect(member.locator('.finish h2')).to_contain_text('答完')
+        expect(member.locator('.finish h2')).to_have_text('本轮已审完')
         admin = new(1366, 900)
         button(admin, '管理员登录').click()
         admin.locator('input[autocomplete=username]').fill('fixture')
@@ -209,35 +209,40 @@ def web(browser, origin, captures, metrics):
         expect(admin.locator('.task')).to_contain_text('需要出处')
         expect(admin.locator('.task')).to_contain_text('不确定')
         capture(admin, captures, 'web-triage')
-        button(admin, '确认此项').click()
-        button(admin, '最终确认').click()
-        admin.get_by_text('待审队列已清空').wait_for()
+        button(admin, '通过').click()
+        admin.get_by_text('暂无待审核内容').wait_for()
         # No votes are required to bulk-confirm an ordinary new entry.
-        navigate(admin, '提交改动')
+        navigate(admin, '导入与汇总')
         docs = {'common/校车.md': '# 校车\n合成简介。\n## 场景\n- [地点] 校园\n'}
         bundle = compat.make_zip(compat.build_files(docs, PROFILE)[0])
         choose_file(admin, 'team.zip', bundle)
         submit(admin)
-        navigate(admin, '待确认')
-        admin.get_by_text('本页可批量项').click()
-        button(admin, '核对摘要 · 1').click()
-        button(admin, '校验并确认所选').click()
-        admin.get_by_text('待审队列已清空').wait_for()
-        button(admin, '去发布').click()
-        admin.get_by_text('选择全部可发布变更（2）').click()
+        navigate(admin, '待审核')
+        admin.get_by_text('全选本页（0/1）').click()
+        button(admin, '批量通过 · 1').click()
+        admin.get_by_text('暂无待审核内容').wait_for()
+        navigate(admin, '发布版本')
+        expect(admin.get_by_label('选择全部可发布变更（2）')).to_be_checked()
         button(admin, '创建发布 · 2').click()
         start = monotonic()
         button(admin, '确认并生成发布包').click()
-        admin.get_by_text('校验并下载当前版本').wait_for(timeout=30000)
+        admin.get_by_text('校验并下载独立包').wait_for(timeout=30000)
         metrics['publish_to_visible_ms'] = round((monotonic() - start) * 1000)
         navigate(member, '发布版本')
+        expect(member.locator('.release-actions a')).to_have_count(1)
+        expect(member.locator('a[href*="archive=true"]')).to_have_count(0)
+        expect(member.locator('.release-candidates')).to_have_count(0)
+        expect(member.get_by_role('button', name='替换到本机 Nonoka')).to_have_count(0)
         member.locator('.package-info summary').first.click()
         capture(member, captures, 'phone-release')
         checksum = member.locator('.package-info code').first.inner_text().split()[-1]
         with member.expect_download() as info:
-            member.get_by_text('校验并下载当前版本').click()
+            member.get_by_text('校验并下载独立包').click()
         package = info.value.path()
         assert sha256(package.read_bytes()).hexdigest() == checksum
+        with member.expect_download() as history:
+            member.locator('.release-actions').get_by_role('link', name='知识库包', exact=True).click()
+        assert history.value.path().read_bytes() == package.read_bytes()
         with ZipFile(package) as z:
             assert {'common/云岸.md', 'common/校车.md'} <= set(z.namelist())
             assert 'quick_votes.json' not in z.namelist()
@@ -248,15 +253,14 @@ def web(browser, origin, captures, metrics):
         picker.set_input_files({'name': 'bad.zip', 'mimeType': 'application/zip', 'buffer': b'invalid'})
         expect(member.locator('.check-result')).to_contain_text('未匹配')
         # An explicit self-review by one administrator and compensating publication.
-        navigate(admin, '提交改动')
+        navigate(admin, '导入与汇总')
         choose_file(admin, '云岸.md', DOC.replace('晴', '雪').encode())
         submit(admin)
-        navigate(admin, '待确认')
-        button(admin, '确认此项').click()
-        button(admin, '最终确认').click()
-        admin.get_by_text('待审队列已清空').wait_for()
-        button(admin, '去发布').click()
-        admin.get_by_text('选择全部可发布变更（1）').click()
+        navigate(admin, '待审核')
+        button(admin, '通过').click()
+        admin.get_by_text('暂无待审核内容').wait_for()
+        navigate(admin, '发布版本')
+        expect(admin.get_by_label('选择全部可发布变更（1）')).to_be_checked()
         button(admin, '创建发布 · 1').click()
         button(admin, '确认并生成发布包').click()
         expect(admin.locator('.package-info')).to_have_count(2, timeout=30000)
@@ -270,7 +274,7 @@ def web(browser, origin, captures, metrics):
         expect(admin.locator('.package-info')).to_have_count(3, timeout=30000)
         expect(admin.locator('.team-version h2')).to_contain_text('回退至')
         metrics['compensation'] = 'ok'
-        navigate(author, '提交改动')
+        navigate(author, '导入与汇总')
         choose_file(author)
         author.get_by_text('没有新变化，无需提交。').wait_for()
         button(author, '调整提交').click()
@@ -296,7 +300,7 @@ def web(browser, origin, captures, metrics):
         expect(author.locator('.evidence')).to_contain_text('自制合成资料')
         capture(author, captures, 'phone-reference')
         submit(author)
-        navigate(member, '快速审核')
+        navigate(member, '待审核')
         expect(member.locator('.source')).to_contain_text('第 2 行')
         expect(member.locator('.pace span')).to_contain_text('已答 0 / 1')
         capture(member, captures, 'phone-evidence')
@@ -308,6 +312,13 @@ def web(browser, origin, captures, metrics):
             if captures:
                 page.screenshot(path=captures / f'error-{i}.png', full_page=True)
         raise
+
+
+def create_desktop_profile(profile):
+    # Windows file dialogs resolve known folders under the temporary USERPROFILE.
+    profile.mkdir()
+    for folder in ('Desktop', 'Documents', 'Downloads'):
+        (profile / folder).mkdir()
 
 
 def desktop(exe, tmp, origin, metrics):
@@ -333,7 +344,7 @@ def desktop(exe, tmp, origin, metrics):
     index.write_text(index.read_text(encoding='utf-8').replace(
         '</body>', '<script type="module" src="/fixture.js"></script></body>'), encoding='utf-8')
     profile = tmp / 'webview'
-    profile.mkdir()
+    create_desktop_profile(profile)
     env = {k: v for k, v in os.environ.items()
            if k.upper() in ('WINDIR', 'SYSTEMROOT', 'PATH', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'TEMP', 'TMP',
                             'PROGRAMDATA', 'SYSTEMDRIVE', 'ALLUSERSPROFILE', 'COMMONPROGRAMFILES', 'NUMBER_OF_PROCESSORS',
