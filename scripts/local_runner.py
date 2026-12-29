@@ -195,15 +195,19 @@ def _run_subprocess_tree(cmd: list[str], *, cwd: Path, env: dict[str, str],
                 stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
-            if job:
-                kernel32.AssignProcessToJobObject(job, int(proc._handle))
+            assigned = job and kernel32.AssignProcessToJobObject(job, int(proc._handle))
             try:
                 stdout, stderr = proc.communicate(input=stdin_text, timeout=timeout)
                 return proc.returncode, stdout, stderr
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate()
-                raise TimeoutError(f'本机 CLI 执行超时（>{timeout}s），已回收进程树')
+            except subprocess.TimeoutExpired as exc:
+                # Descendants can keep the output pipes open after the CLI exits.
+                if not assigned or not kernel32.TerminateJobObject(job, 1):
+                    proc.kill()
+                try:
+                    proc.communicate(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass  # An unassigned descendant may still own a pipe.
+                raise TimeoutError(f'本机 CLI 执行超时（>{timeout}s）') from exc
         finally:
             if job:
                 kernel32.CloseHandle(job)

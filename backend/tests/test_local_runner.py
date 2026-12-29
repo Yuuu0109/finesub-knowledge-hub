@@ -2,7 +2,10 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -49,6 +52,43 @@ def test_cli_env_sanitization_and_nonce_prompt_isolation(monkeypatch):
     ])
     parsed = local_runner.extract_json_object(local_runner._parse_stream_json_text(agy_ndjson))
     assert parsed['operations'][0]['op'] == 'set_intro'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows Job Object and inherited pipe handles')
+def test_cli_timeout_terminates_child_before_draining_its_pipes(tmp_path):
+    child = """import time
+with open('child.txt', 'w') as f:
+    f.write('started')
+    f.flush()
+    time.sleep(6)
+    f.write('finished')
+"""
+    parent = f"""import subprocess, sys, time
+subprocess.Popen([sys.executable, '-I', '-c', {child!r}], stdout=sys.stdout, stderr=sys.stderr)
+time.sleep(10)
+"""
+    with pytest.raises(TimeoutError, match='执行超时'):
+        local_runner._run_subprocess_tree([sys.executable, '-I', '-c', parent], cwd=tmp_path,
+                                          env=local_runner.sanitized_cli_env(), timeout=2)
+    marker = tmp_path / 'child.txt'
+    assert marker.read_text() == 'started'
+    marker.unlink()  # Windows refuses this while the child still has the file open.
+
+
+def test_cli_timeout_bounds_cleanup_when_job_assignment_fails(tmp_path, monkeypatch):
+    kernel = Mock()
+    kernel.CreateJobObjectW.return_value = 11
+    kernel.AssignProcessToJobObject.return_value = 0
+    monkeypatch.setattr(local_runner, 'os', SimpleNamespace(name='nt'))
+    monkeypatch.setattr(local_runner.ctypes, 'windll', Mock(kernel32=kernel), raising=False)
+    proc = Mock(_handle=23)
+    proc.communicate.side_effect = subprocess.TimeoutExpired('test', 1)
+    monkeypatch.setattr(subprocess, 'Popen', Mock(return_value=proc))
+    with pytest.raises(TimeoutError, match='执行超时'):
+        local_runner._run_subprocess_tree(['test'], cwd=tmp_path, env={}, timeout=1)
+    proc.kill.assert_called_once()
+    kernel.CloseHandle.assert_called_once_with(11)
+    assert all(call.kwargs.get('timeout') for call in proc.communicate.call_args_list)
 
 
 def test_cloud_sync_with_automatic_schema_repair_loop():
