@@ -174,8 +174,11 @@ func validateReviewServerOrigin(raw string) (string, error) {
 
 func validateExternalAPIBase(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Hostname() == "" {
 		return errors.New("无效的接口地址（Base URL）")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return errors.New("接口地址不能包含账号、参数或片段")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "https" && scheme != "http" {
@@ -516,6 +519,51 @@ type httpAPIInvoker struct {
 func (h *httpAPIInvoker) EngineName() string { return "api-" + h.kind }
 func (h *httpAPIInvoker) ModelName() string  { return h.model }
 
+func apiBaseURL(provider, base string) string {
+	if base != "" {
+		return base
+	}
+	switch provider {
+	case "openai_compat":
+		return "https://api.openai.com/v1"
+	case "gemini":
+		return "https://generativelanguage.googleapis.com/v1beta"
+	case "anthropic":
+		return "https://api.anthropic.com/v1"
+	}
+	return ""
+}
+
+func (cfg LocalLLMConfig) apiKey(allowEnv bool) string {
+	if cfg.APIKey != "" && (cfg.APIKeyProvider == "" ||
+		(cfg.APIKeyProvider == cfg.Provider && apiBaseURL(cfg.Provider, cfg.APIKeyBaseURL) == apiBaseURL(cfg.Provider, cfg.BaseURL))) {
+		return cfg.APIKey
+	}
+	if allowEnv {
+		switch cfg.Provider {
+		case "openai_compat":
+			return os.Getenv("OPENAI_API_KEY")
+		case "gemini":
+			return os.Getenv("GEMINI_API_KEY")
+		case "anthropic":
+			return os.Getenv("ANTHROPIC_API_KEY")
+		}
+	}
+	return ""
+}
+
+func (h *httpAPIInvoker) authenticate(req *http.Request) {
+	switch h.kind {
+	case "openai_compat":
+		req.Header.Set("Authorization", "Bearer "+h.apiKey)
+	case "gemini":
+		req.Header.Set("x-goog-api-key", h.apiKey)
+	case "anthropic":
+		req.Header.Set("x-api-key", h.apiKey)
+		req.Header.Set("anthropic-version", "2023-06-01")
+	}
+}
+
 func (h *httpAPIInvoker) callText(ctx context.Context, systemPrompt, userPrompt string, maxTokens int) (string, error) {
 	httpClient := h.client
 	if httpClient == nil {
@@ -523,14 +571,10 @@ func (h *httpAPIInvoker) callText(ctx context.Context, systemPrompt, userPrompt 
 	}
 	var reqURL string
 	var body any
-	headers := map[string]string{"Content-Type": "application/json"}
+	base := apiBaseURL(h.kind, h.baseURL)
 
 	switch h.kind {
 	case "openai_compat":
-		base := h.baseURL
-		if base == "" {
-			base = "https://api.openai.com/v1"
-		}
 		reqURL = base + "/chat/completions"
 		payload := map[string]any{
 			"model":       h.model,
@@ -546,12 +590,7 @@ func (h *httpAPIInvoker) callText(ctx context.Context, systemPrompt, userPrompt 
 			payload["response_format"] = map[string]string{"type": "json_object"}
 		}
 		body = payload
-		headers["Authorization"] = "Bearer " + h.apiKey
 	case "gemini":
-		base := h.baseURL
-		if base == "" {
-			base = "https://generativelanguage.googleapis.com/v1beta"
-		}
 		reqURL = fmt.Sprintf("%s/models/%s:generateContent", base, url.PathEscape(h.model))
 		genCfg := map[string]any{"temperature": 0.1}
 		if maxTokens > 0 {
@@ -565,12 +604,7 @@ func (h *httpAPIInvoker) callText(ctx context.Context, systemPrompt, userPrompt 
 			},
 			"generationConfig": genCfg,
 		}
-		headers["x-goog-api-key"] = h.apiKey
 	case "anthropic":
-		base := h.baseURL
-		if base == "" {
-			base = "https://api.anthropic.com/v1"
-		}
 		reqURL = base + "/messages"
 		tokens := maxTokens
 		if tokens <= 0 {
@@ -583,8 +617,6 @@ func (h *httpAPIInvoker) callText(ctx context.Context, systemPrompt, userPrompt 
 			"system":      systemPrompt,
 			"messages":    []map[string]string{{"role": "user", "content": userPrompt}},
 		}
-		headers["x-api-key"] = h.apiKey
-		headers["anthropic-version"] = "2023-06-01"
 	default:
 		return "", fmt.Errorf("不支持的 API 类型：%s", h.kind)
 	}
@@ -599,9 +631,8 @@ func (h *httpAPIInvoker) callText(ctx context.Context, systemPrompt, userPrompt 
 	if err != nil {
 		return "", err
 	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
+	req.Header.Set("Content-Type", "application/json")
+	h.authenticate(req)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("请求模型接口失败：%w", err)
@@ -706,17 +737,7 @@ func buildLLMInvoker(cfg LocalLLMConfig) (llmInvoker, error) {
 		}
 		return &agyCLIInvoker{exe: exe, model: cfg.Model, timeout: timeout}, nil
 	case "openai_compat", "gemini", "anthropic":
-		key := cfg.APIKey
-		if key == "" {
-			switch cfg.Provider {
-			case "openai_compat":
-				key = os.Getenv("OPENAI_API_KEY")
-			case "gemini":
-				key = os.Getenv("GEMINI_API_KEY")
-			case "anthropic":
-				key = os.Getenv("ANTHROPIC_API_KEY")
-			}
-		}
+		key := cfg.apiKey(true)
 		if key == "" {
 			return nil, errors.New("请先填写对应模型的 API Key")
 		}

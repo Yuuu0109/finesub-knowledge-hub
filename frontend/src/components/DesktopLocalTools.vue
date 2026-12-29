@@ -2,6 +2,8 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import Modal from "./Modal.vue";
 import Icon from "./Icon.vue";
+import LLMModelInput from "./LLMModelInput.vue";
+import FormValidation from "./FormValidation.vue";
 import {
   getLocalConfig,
   saveLocalConfig,
@@ -14,6 +16,7 @@ import {
   isCLIProvider,
   providerNames,
   type LLMProviderId,
+  type LLMModelQuery,
   type LLMTestResult,
   type LocalConfigView,
   type NonokaStatusView,
@@ -28,6 +31,7 @@ const switchingSlot = ref("");
 const error = ref("");
 const notice = ref("");
 const testResult = ref<LLMTestResult | null>(null);
+const llmForm = ref<HTMLFormElement>();
 
 const cfg = ref<LocalConfigView | null>(null);
 const nonoka = ref<NonokaStatusView | null>(null);
@@ -41,6 +45,7 @@ const clearApiKey = ref(false);
 const cliPath = ref("");
 const codexHome = ref("");
 const timeout = ref(180);
+const drafts = new Map<LLMProviderId, { model: string; baseUrl: string; cliPath: string }>();
 
 const cliMode = computed(() => isCLIProvider(provider.value));
 const basePlaceholder = computed(() => {
@@ -49,11 +54,60 @@ const basePlaceholder = computed(() => {
   return "https://api.openai.com/v1";
 });
 const modelPlaceholder = computed(() => {
-  if (cliMode.value) return "留空使用 CLI 默认模型";
+  if (cliMode.value) return "留空使用默认模型";
   if (provider.value === "gemini") return "gemini-2.5-flash";
   if (provider.value === "anthropic") return "claude-sonnet-4-5";
   return "deepseek-chat / gpt-4.1-mini";
 });
+
+function cleanBase(value: string) {
+  return value.trim().replace(/\/+$/, "");
+}
+
+const savedKeyMatches = computed(() => {
+  const llm = cfg.value?.llm;
+  if (!llm?.hasApiKey) return false;
+  const savedBase = llm.apiKeyProvider ? llm.apiKeyBaseUrl : llm.baseUrl;
+  return (llm.apiKeyProvider || llm.provider) === provider.value &&
+    (savedBase || basePlaceholder.value) === (cleanBase(baseUrl.value) || basePlaceholder.value);
+});
+
+// Editing a model, timeout or knowledge directory must not restart discovery.
+const modelQuery = computed<LLMModelQuery>(() => ({
+  provider: provider.value,
+  baseUrl: cliMode.value ? "" : cleanBase(baseUrl.value),
+  apiKey: cliMode.value || clearApiKey.value ? "" : apiKey.value.trim(),
+  clearApiKey: clearApiKey.value,
+  cliPath: cliMode.value ? cliPath.value.trim() : "",
+  codexHome: provider.value === "codex" ? codexHome.value.trim() : "",
+}));
+
+function selectProvider(event: Event) {
+  drafts.set(provider.value, { model: model.value, baseUrl: baseUrl.value, cliPath: cliPath.value });
+  provider.value = (event.target as HTMLSelectElement).value as LLMProviderId;
+  const draft = drafts.get(provider.value);
+  const saved = cfg.value?.llm;
+  model.value = draft?.model || "";
+  baseUrl.value = draft?.baseUrl ?? (saved?.apiKeyProvider === provider.value ? saved.apiKeyBaseUrl || "" : "");
+  cliPath.value = draft?.cliPath || "";
+  apiKey.value = "";
+  clearApiKey.value = false;
+  markEdited();
+}
+
+function markEdited() {
+  testResult.value = null;
+  notice.value = "";
+}
+
+function editBaseUrl(event: Event) {
+  const next = (event.target as HTMLInputElement).value;
+  if ((cleanBase(next) || basePlaceholder.value) !== (cleanBase(baseUrl.value) || basePlaceholder.value)) {
+    apiKey.value = "";
+    clearApiKey.value = false;
+  }
+  baseUrl.value = next;
+}
 
 function syncForm(view: LocalConfigView) {
   cfg.value = view;
@@ -86,9 +140,8 @@ async function loadAll() {
   busy.value = true;
   error.value = "";
   try {
-    const [c, n] = await Promise.all([getLocalConfig(), getNonokaStatus()]);
-    syncForm(c);
-    nonoka.value = n;
+    syncForm(await getLocalConfig());
+    nonoka.value = await getNonokaStatus();
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -97,12 +150,20 @@ async function loadAll() {
 }
 
 async function openDialog(initialTab: "llm" | "nonoka" = "llm") {
+  drafts.clear();
+  cfg.value = null;
   tab.value = initialTab;
   error.value = "";
   notice.value = "";
   testResult.value = null;
   open.value = true;
   await loadAll();
+}
+
+function closeDialog() {
+  open.value = false;
+  apiKey.value = "";
+  drafts.clear();
 }
 
 async function save() {
@@ -123,6 +184,7 @@ async function save() {
 }
 
 async function runTest() {
+  if (!llmForm.value?.reportValidity()) return;
   testing.value = true;
   error.value = "";
   notice.value = "";
@@ -205,7 +267,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
   <button
     type="button"
     class="desktop-tool-button"
-    title="本机 LLM 与 Nonoka 知识库配置"
+    title="模型和知识库设置"
     @click="openDialog('llm')"
   >
     <Icon name="settings" :size="14" />
@@ -213,7 +275,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
   </button>
 
   <Teleport to="body">
-    <Modal v-if="open" title="本机配置" :busy="busy || testing || !!switchingSlot" @close="open = false">
+    <Modal v-if="open" title="本机配置" :busy="busy || testing || !!switchingSlot" @close="closeDialog">
       <div class="local-tools">
         <div class="tabs local-tabs" role="tablist" aria-label="本机配置分类">
           <button
@@ -223,7 +285,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
             :class="{ active: tab === 'llm' }"
             @click="tab = 'llm'; error = ''; notice = ''"
           >
-            本机 LLM
+            本机模型
           </button>
           <button
             type="button"
@@ -236,37 +298,27 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
           </button>
         </div>
 
-        <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+        <p v-if="error && tab === 'nonoka'" class="form-error" role="alert">{{ error }}</p>
         <p v-if="notice" class="local-notice" role="status">
           <span class="badge approved">{{ notice }}</span>
         </p>
 
-        <form v-if="tab === 'llm'" class="local-form" @submit.prevent="save">
+        <form v-if="tab === 'llm'" ref="llmForm" class="local-form" @input="markEdited" @submit.prevent="save">
           <label>
             模型提供方
-            <select v-model="provider" :disabled="busy || testing" @change="testResult = null">
+            <select :value="provider" :disabled="busy || testing" @change="selectProvider">
               <option v-for="(label, id) in providerNames" :key="id" :value="id">
                 {{ label }}
               </option>
             </select>
           </label>
 
-          <label>
-            模型名称
-            <input
-              v-model="model"
-              :disabled="busy || testing"
-              :placeholder="modelPlaceholder"
-              autocomplete="off"
-              spellcheck="false"
-            />
-          </label>
-
           <template v-if="!cliMode">
             <label>
-              接口地址（Base URL）
+              接口地址
               <input
-                v-model="baseUrl"
+                :value="baseUrl"
+                @input="editBaseUrl"
                 class="mono-input"
                 type="url"
                 :disabled="busy || testing"
@@ -283,15 +335,25 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
                 class="mono-input"
                 type="password"
                 :disabled="busy || testing || clearApiKey"
-                :placeholder="cfg?.llm.hasApiKey && !clearApiKey ? `已保存（${cfg.llm.apiKeyMask}），留空不变` : '输入本机密钥'"
+                :placeholder="savedKeyMatches && !clearApiKey ? `已保存（${cfg?.llm.apiKeyMask}），留空不变` : '输入本机密钥'"
                 autocomplete="new-password"
               />
             </label>
-            <label v-if="cfg?.llm.hasApiKey" class="checkbox-label">
+            <label v-if="savedKeyMatches" class="checkbox-label">
               <input v-model="clearApiKey" type="checkbox" :disabled="busy || testing" />
               清除已保存的 API Key
             </label>
           </template>
+
+          <LLMModelInput
+            v-if="cfg || !busy"
+            v-model="model"
+            :query="modelQuery"
+            :saved-cli-path="cfg?.llm.provider === provider ? cfg.llm.cliPath : ''"
+            :disabled="busy || testing"
+            :placeholder="modelPlaceholder"
+            @update:model-value="markEdited"
+          />
 
           <details class="advanced-opts">
             <summary>高级选项</summary>
@@ -334,6 +396,8 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
             </div>
           </details>
 
+          <FormValidation :error="error" />
+
           <div
             v-if="testResult"
             class="test-result"
@@ -343,7 +407,10 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
             <span class="badge" :class="testResult.ok ? 'approved' : 'rejected'">
               {{ testResult.detail }}
             </span>
-            <code v-if="testResult.cliPath" class="mono-path">{{ testResult.cliPath }}</code>
+            <details v-if="testResult.cliPath" class="location">
+              <summary>程序位置</summary>
+              <code class="mono-path">{{ testResult.cliPath }}</code>
+            </details>
           </div>
 
           <div class="modal-actions">

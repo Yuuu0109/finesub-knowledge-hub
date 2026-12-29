@@ -16,13 +16,16 @@ import (
 // merge-session tasks directly from the desktop client. Secrets stay on disk in
 // the user data directory and are never transmitted to the review server.
 type LocalLLMConfig struct {
-	Provider  string `json:"provider"`
-	Model     string `json:"model"`
-	BaseURL   string `json:"baseUrl"`
-	APIKey    string `json:"apiKey,omitempty"`
-	CLIPath   string `json:"cliPath"`
-	CodexHome string `json:"codexHome"`
-	Timeout   int    `json:"timeout"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	BaseURL  string `json:"baseUrl"`
+	APIKey   string `json:"apiKey,omitempty"`
+	// Keep the saved secret bound to its original endpoint across provider changes.
+	APIKeyProvider string `json:"apiKeyProvider,omitempty"`
+	APIKeyBaseURL  string `json:"apiKeyBaseUrl,omitempty"`
+	CLIPath        string `json:"cliPath"`
+	CodexHome      string `json:"codexHome"`
+	Timeout        int    `json:"timeout"`
 }
 
 // LocalConfig holds desktop-only preferences for Nonoka slot sync and local LLM.
@@ -33,14 +36,16 @@ type LocalConfig struct {
 
 // LocalLLMConfigView is returned to the WebView without exposing the raw API key.
 type LocalLLMConfigView struct {
-	Provider   string `json:"provider"`
-	Model      string `json:"model"`
-	BaseURL    string `json:"baseUrl"`
-	HasAPIKey  bool   `json:"hasApiKey"`
-	APIKeyMask string `json:"apiKeyMask"`
-	CLIPath    string `json:"cliPath"`
-	CodexHome  string `json:"codexHome"`
-	Timeout    int    `json:"timeout"`
+	Provider       string `json:"provider"`
+	Model          string `json:"model"`
+	BaseURL        string `json:"baseUrl"`
+	HasAPIKey      bool   `json:"hasApiKey"`
+	APIKeyMask     string `json:"apiKeyMask"`
+	APIKeyProvider string `json:"apiKeyProvider,omitempty"`
+	APIKeyBaseURL  string `json:"apiKeyBaseUrl,omitempty"`
+	CLIPath        string `json:"cliPath"`
+	CodexHome      string `json:"codexHome"`
+	Timeout        int    `json:"timeout"`
 }
 
 // LocalConfigView is the redacted view of LocalConfig sent to the page.
@@ -101,6 +106,12 @@ func normalizeLocalConfig(cfg LocalConfig) LocalConfig {
 	cfg.LLM.Model = strings.TrimSpace(cfg.LLM.Model)
 	cfg.LLM.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.LLM.BaseURL), "/")
 	cfg.LLM.APIKey = strings.TrimSpace(cfg.LLM.APIKey)
+	if cfg.LLM.APIKey == "" {
+		cfg.LLM.APIKeyProvider, cfg.LLM.APIKeyBaseURL = "", ""
+	} else if cfg.LLM.APIKeyProvider == "" {
+		// Older local-config.json files stored a single, unscoped key.
+		cfg.LLM.APIKeyProvider, cfg.LLM.APIKeyBaseURL = cfg.LLM.Provider, cfg.LLM.BaseURL
+	}
 	cfg.LLM.CLIPath = strings.TrimSpace(cfg.LLM.CLIPath)
 	cfg.LLM.CodexHome = strings.TrimSpace(cfg.LLM.CodexHome)
 	if cfg.LLM.Timeout < 15 {
@@ -197,20 +208,22 @@ func toLocalConfigView(cfg LocalConfig) LocalConfigView {
 		DefaultNonokaDir: defDir,
 		EffectiveDir:     eff,
 		LLM: LocalLLMConfigView{
-			Provider:   cfg.LLM.Provider,
-			Model:      cfg.LLM.Model,
-			BaseURL:    cfg.LLM.BaseURL,
-			HasAPIKey:  cfg.LLM.APIKey != "",
-			APIKeyMask: maskSecret(cfg.LLM.APIKey),
-			CLIPath:    cfg.LLM.CLIPath,
-			CodexHome:  cfg.LLM.CodexHome,
-			Timeout:    cfg.LLM.Timeout,
+			Provider:       cfg.LLM.Provider,
+			Model:          cfg.LLM.Model,
+			BaseURL:        cfg.LLM.BaseURL,
+			HasAPIKey:      cfg.LLM.APIKey != "",
+			APIKeyMask:     maskSecret(cfg.LLM.APIKey),
+			APIKeyProvider: cfg.LLM.APIKeyProvider,
+			APIKeyBaseURL:  cfg.LLM.APIKeyBaseURL,
+			CLIPath:        cfg.LLM.CLIPath,
+			CodexHome:      cfg.LLM.CodexHome,
+			Timeout:        cfg.LLM.Timeout,
 		},
 	}
 }
 
 func mergeConfigInput(existing LocalConfig, input LocalConfigInput) (LocalConfig, error) {
-	next := existing
+	next := normalizeLocalConfig(existing)
 	next.NonokaDir = strings.TrimSpace(input.NonokaDir)
 	provider := strings.ToLower(strings.TrimSpace(input.Provider))
 	switch provider {
@@ -232,6 +245,7 @@ func mergeConfigInput(existing LocalConfig, input LocalConfigInput) (LocalConfig
 		next.LLM.APIKey = ""
 	} else if trimmed := strings.TrimSpace(input.APIKey); trimmed != "" {
 		next.LLM.APIKey = trimmed
+		next.LLM.APIKeyProvider, next.LLM.APIKeyBaseURL = next.LLM.Provider, next.LLM.BaseURL
 	}
 	next.LLM.CLIPath = strings.TrimSpace(input.CLIPath)
 	next.LLM.CodexHome = strings.TrimSpace(input.CodexHome)

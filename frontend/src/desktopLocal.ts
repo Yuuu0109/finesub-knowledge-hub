@@ -9,6 +9,8 @@ export type LocalLLMConfigView = {
   baseUrl: string;
   hasApiKey: boolean;
   apiKeyMask: string;
+  apiKeyProvider?: LLMProviderId;
+  apiKeyBaseUrl?: string;
   cliPath: string;
   codexHome: string;
   timeout: number;
@@ -37,6 +39,11 @@ export type LLMTestResult = {
   ok: boolean;
   detail: string;
   cliPath?: string;
+};
+
+export type LLMModelOption = {
+  id: string;
+  name?: string;
 };
 
 export type NonokaSlotItem = {
@@ -88,8 +95,8 @@ export type MergeRunnerState = {
 };
 
 export const providerNames: Record<LLMProviderId, string> = {
-  codex: "Codex CLI（订阅额度）",
-  agy: "Antigravity CLI（订阅额度）",
+  codex: "Codex（订阅）",
+  agy: "Antigravity（订阅）",
   openai_compat: "OpenAI 兼容 API",
   gemini: "Gemini API",
   anthropic: "Anthropic API",
@@ -125,6 +132,15 @@ export function saveLocalConfig(input: LocalConfigInput): Promise<LocalConfigVie
 
 export function testLLMConfig(input: LocalConfigInput): Promise<LLMTestResult> {
   return call<LLMTestResult>("shell.TestLLMConfig", input);
+}
+
+export type LLMModelQuery = Pick<
+  LocalConfigInput,
+  "provider" | "baseUrl" | "apiKey" | "clearApiKey" | "cliPath" | "codexHome"
+>;
+
+export function listLLMModels(input: LLMModelQuery): Promise<LLMModelOption[]> {
+  return call<LLMModelOption[]>("shell.ListLLMModels", input);
 }
 
 export function getNonokaStatus(): Promise<NonokaStatusView> {
