@@ -49,6 +49,10 @@ node scripts/verify_desktop.mjs
 node scripts/package_desktop.mjs
 ```
 
+本地免安装预览版在完成前端嵌入和 `mygo build` 后，在仓库根目录执行 `node scripts/package_desktop.mjs --preview`。使用自定义构建目录时可在命令后传入包含 EXE 的目录，例如 `node scripts/package_desktop.mjs --preview .cache/nonoka-preview/windows-amd64`。预览版固定输出到 `output/desktop-preview/windows-amd64/FineSub Review.exe`。如果旧版正在运行，请先正常关闭再更新。
+
+打包脚本先暂存并校验新包，再替换同名输出。成功后，预览版清理以前生成的临时预览包和备份，签名版清理 `output` 中版本号更低的正式桌面包。清理只处理文件清单和 SHA-256 均匹配的桌面包，跳过目录联接、额外文件和被修改的历史包。服务器更新包、应用数据和个人知识库备份不参与清理。
+
 `embed_frontend.mjs` 必须先跑：外壳把页面嵌进可执行文件，跳过这一步的产物一旦离开仓库就报「找不到前端」。它会先清空 `desktop/ui/`（保留 `.gitkeep`）再拷贝，避免 Vite 的旧哈希资源残留被一起嵌入。
 
 产物在 `desktop/build/windows-amd64/`：包含免安装便携版 `FineSub Review.exe`、更新归档 `finesub-review-<版本>-windows-amd64.tar.gz`（应用内更新器验签并就地替换的对象）、`update-windows-amd64.json`（含 Ed25519 签名与发布说明），以及 MyGo 默认一并生成的 NSIS 安装器与 `install.ps1`。`scripts/package_desktop.mjs` 会先校验 `desktop/mygo.json` 与 `frontend/package.json` 版本一致、`CHANGELOG.md` 存在该版本小节，再**仅暂存便携版与应用内更新必需文件**（排除 `*-setup-*.exe` 安装包和 `install.ps1`）到 `output/desktop-<版本>/`，并为暂存产物重新生成 `SHA256SUMS`。随后由 `scripts/verify_desktop.mjs output/desktop-<版本> --portable-only` 再次验签并确认发布目录中不含任何安装包。Node 与 Go 仅用于开发和构建，最终用户无需安装；更新签名只校验下载的归档，没有 Windows Authenticode 证书签名，两者用途不同。

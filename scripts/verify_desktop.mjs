@@ -15,6 +15,7 @@
  *        (default: desktop/build/windows-amd64)
  */
 import assert from "node:assert/strict";
+import { isInstallerArtifact, verifyPortableExecutable } from "./package_desktop.mjs";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -26,10 +27,6 @@ const positional = args.filter((arg) => !arg.startsWith("--"));
 const folder = resolve(positional[0] || join(root, "desktop", "build", "windows-amd64"));
 const allowPrevious = args.includes("--allow-previous-version");
 const portableOnly = args.includes("--portable-only");
-
-function isInstallerArtifact(name) {
-  return /(?:^|-)setup-[^/\\]*\.exe$/i.test(name) || /^install\.(?:ps1|sh)$/i.test(name);
-}
 
 const publicKey = config.updates?.publicKey;
 assert.ok(publicKey, "mygo.json has no updates.publicKey");
@@ -79,31 +76,7 @@ assert.ok(!verify(null, tamperedDigest, key, signature), "A tampered archive sti
 // 5. The portable executable itself.
 const exeName = "FineSub Review.exe";
 const exe = await readFile(join(folder, exeName));
-assert.ok(exe.length >= 1024 * 1024, `${exeName} is only ${exe.length} bytes`);
-assert.equal(exe.subarray(0, 2).toString(), "MZ", `${exeName} is not a Windows executable`);
-const pe = exe.readUInt32LE(60);
-assert.ok(pe <= exe.length - 26, `${exeName} has a PE header outside the file`);
-assert.equal(exe.subarray(pe, pe + 4).toString(), "PE\0\0");
-assert.equal(exe.readUInt16LE(pe + 4), 0x8664, `${exeName} is not Windows x64`);
-assert.equal(exe.readUInt16LE(pe + 24), 0x20b, `${exeName} is not PE32+`);
-
-// The shell embeds its pages: it serves them itself through a mygo:// handler so
-// it can attach the CSP, and a portable copy must carry them inside the binary.
-//
-// The markers must be strings only the frontend brings. "FineSub" is NOT one of
-// them: it appears in main.go's appName const and in the window title, so it is
-// present even in a build with no pages at all — a check on it would never fail,
-// which is worse than no check. These two were verified against a build whose
-// ui/ held only .gitkeep:
-//   assets/  the directory Vite emits its output into
-//   index-   Vite's content-hashed entry name, e.g. assets/index-B8OPzfxW.js
-const frontendMarkers = ["assets/", "index-"];
-const missing = frontendMarkers.filter((marker) => !exe.includes(Buffer.from(marker, "utf8")));
-assert.equal(
-  missing.length,
-  0,
-  `${exeName} does not embed the frontend (missing ${missing.join(", ")}); run node scripts/embed_frontend.mjs before go build`,
-);
+verifyPortableExecutable(exe);
 
 // 6. SHA256SUMS covers the artifacts it lists, with the right digests.
 let sumsPath = join(folder, "SHA256SUMS");
