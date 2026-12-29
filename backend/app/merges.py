@@ -1,0 +1,484 @@
+"""Multi-source knowledge merge session API and zero-trust local Runner lease/proposal protocol."""
+from collections import Counter
+import json
+import time
+from typing import Literal
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import delete, select
+
+from . import compat, merge_engine, node_markdown
+from .db import (DEFAULT_TEAM_ID, Entry, Material, MergeSession, MergeSource, MergeSourceDoc,
+                 MergeUnit, Release, Revision, now, uid)
+from .security import admin, current_team_id, current_user, db_session
+from .services import (audit, current_revisions, decide, get_team, new_revision, require, require_in_team,
+                       snapshot, workspace_lock)
+
+router = APIRouter(prefix='/api/merge-sessions')
+member = Depends(current_user, scope='function')
+manager = Depends(admin, scope='function')
+session_dep = Depends(db_session, scope='function')
+
+
+class Payload(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+
+
+class CreateSessionPayload(Payload):
+    name: str = Field(min_length=1, max_length=160)
+
+
+class LeaseRequest(Payload):
+    runner_id: str = Field(min_length=1, max_length=64)
+    limit: int = Field(default=5, ge=1, le=20)
+    ttl_seconds: int = Field(default=300, ge=60, le=900)
+    buckets: list[Literal['entity_ambiguity', 'field_conflict', 'unstructured_note']] = Field(
+        default_factory=lambda: ['entity_ambiguity', 'field_conflict', 'unstructured_note'])
+
+
+class ProposalPayload(Payload):
+    unit_stamp: str = Field(min_length=64, max_length=64)
+    runner_id: str = Field(default='', max_length=64)
+    proposal: dict
+    provider_meta: dict = Field(default_factory=dict)
+
+
+class ResolveUnitPayload(Payload):
+    action: Literal['ready', 'skip', 'edit']
+    content: str | None = Field(default=None, max_length=1_000_000)
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=False)
+
+
+class CommitSessionPayload(Payload):
+    unit_ids: list[str] = Field(default_factory=list, max_length=2000)
+    auto_approve: bool = False
+
+
+def _session_view(db, ms: MergeSession) -> dict:
+    sources = db.scalars(select(MergeSource).where(MergeSource.session_id == ms.id).order_by(MergeSource.created_at)).all()
+    units = db.scalars(select(MergeUnit).where(MergeUnit.session_id == ms.id)).all()
+    buckets = Counter(u.bucket for u in units)
+    ai_counts = Counter(u.ai_status for u in units)
+    status_counts = Counter(u.status for u in units)
+    return {
+        'id': ms.id, 'team_id': ms.team_id, 'name': ms.name, 'author_id': ms.author_id,
+        'base_release_id': ms.base_release_id, 'profile': ms.profile, 'status': ms.status,
+        'stats': {'total_units': len(units), 'buckets': dict(buckets),
+                  'ai_status': dict(ai_counts), 'unit_status': dict(status_counts)},
+        'sources': [{
+            'id': s.id, 'code': s.code, 'label': s.label, 'contributor_name': s.contributor_name,
+            'source_kind': s.source_kind, 'trust_tier': s.trust_tier, 'source_profile': s.source_profile,
+            'digest': s.digest, 'created_at': s.created_at,
+        } for s in sources],
+        'created_at': ms.created_at, 'updated_at': ms.updated_at,
+    }
+
+
+def _unit_view(u: MergeUnit, include_draft: bool = True) -> dict:
+    data = {
+        'id': u.id, 'session_id': u.session_id, 'cluster_key': u.cluster_key,
+        'category': u.category, 'target_entry_id': u.target_entry_id, 'target_path': u.target_path,
+        'kind_hint': u.kind_hint, 'bucket': u.bucket, 'unit_stamp': u.unit_stamp,
+        'conflicts': u.conflicts_json, 'candidates': u.candidates_json,
+        'line_provenance': u.line_provenance_json, 'ai_status': u.ai_status,
+        'ai_proposal': u.ai_proposal_json, 'ai_provider_meta': u.ai_provider_meta_json,
+        'absorb_paths': u.absorb_paths_json, 'status': u.status,
+        'committed_revision_id': u.committed_revision_id,
+    }
+    if include_draft:
+        data['evidence_pool'] = u.evidence_pool_json
+        data['deterministic_draft'] = u.deterministic_draft
+        data['final_content'] = u.final_content
+    return data
+
+
+def _baseline_docs(db, team_id: str, release_id: str | None) -> dict[str, dict]:
+    if not release_id:
+        return {}
+    rel = db.get(Release, release_id)
+    if not rel or rel.team_id != team_id or rel.status != 'ready':
+        return {}
+    revs = db.scalars(select(Revision).where(Revision.id.in_(list(rel.snapshot.values())))).all() if rel.snapshot else []
+    return {r.path: {'entry_id': r.entry_id, 'content': r.content, 'kind': r.kind} for r in revs}
+
+
+@router.post('')
+def create_session(body: CreateSessionPayload, request: Request, user=manager, db=session_dep):
+    team_id = current_team_id(request)
+    ws = workspace_lock(db, team_id)
+    ms = MergeSession(team_id=team_id, name=body.name, author_id=user.id,
+                      base_release_id=ws.latest_release, profile=ws.profile, status='collecting')
+    db.add(ms)
+    db.flush()
+    audit(db, user, 'merge.create', ms.id, team_id=team_id, name=ms.name, base_release=ws.latest_release)
+    return _session_view(db, ms)
+
+
+@router.get('')
+def list_sessions(request: Request, user=manager, db=session_dep):
+    team_id = current_team_id(request)
+    rows = db.scalars(select(MergeSession).where(MergeSession.team_id == team_id)
+                      .order_by(MergeSession.created_at.desc()).limit(50)).all()
+    return [_session_view(db, ms) for ms in rows]
+
+
+@router.get('/{session_id}')
+def get_session(session_id: str, request: Request, user=manager, db=session_dep):
+    ms = require_in_team(db, MergeSession, session_id, current_team_id(request))
+    return _session_view(db, ms)
+
+
+@router.post('/{session_id}/sources')
+async def add_source(
+    session_id: str, request: Request,
+    label: str = Form(..., max_length=160),
+    contributor_name: str = Form('', max_length=80),
+    category: Literal['common', 'streamer', 'style'] = Form('common'),
+    trust_tier: Literal['team_package', 'member_library', 'untrusted_external'] = Form('member_library'),
+    file: UploadFile | None = File(None),
+    material_id: str = Form('', max_length=32),
+    user=manager, db=session_dep,
+):
+    team_id = current_team_id(request)
+    ms = require_in_team(db, MergeSession, session_id, team_id)
+    if ms.status == 'committed':
+        raise HTTPException(409, '该合并会话已提交入审，请新建会话')
+    if bool(file) == bool(material_id):
+        raise HTTPException(422, '请上传文件或提供公开资料票据二选一')
+
+    existing_count = len(db.scalars(select(MergeSource.id).where(MergeSource.session_id == ms.id)).all())
+    code = f'S{existing_count + 1}'
+    try:
+        if material_id:
+            ticket = db.get(Material, material_id)
+            if not ticket or ticket.team_id != team_id or ticket.expires <= time.time():
+                raise ValueError('公开资料预览已过期或不属于当前团队')
+            docs = merge_engine.documents_from_material(ticket.info, default_category=category)
+            meta = {'source_kind': 'public_wiki', 'source_profile': ms.profile, 'manifest': ticket.info, 'notices': []}
+            source_digest = compat.digest(json.dumps(ticket.info, sort_keys=True, ensure_ascii=False))
+        else:
+            raw = await file.read(compat.MAX_TOTAL + 1)
+            docs, meta = merge_engine.parse_source_upload(file.filename or 'upload.md', raw,
+                                                          default_category=category, profile=ms.profile)
+            source_digest = compat.digest(raw)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    src = MergeSource(
+        session_id=ms.id, team_id=team_id, code=code, label=label.strip(),
+        contributor_name=contributor_name.strip(), source_kind=meta['source_kind'],
+        trust_tier=trust_tier, source_profile=meta.get('source_profile', ''),
+        digest=source_digest, manifest_json=meta.get('manifest', {}),
+    )
+    db.add(src)
+    db.flush()
+    for d in docs:
+        db.add(MergeSourceDoc(
+            source_id=src.id, session_id=ms.id, category=d['category'], raw_path=d['raw_path'],
+            title=d['title'], kind=d['kind'], aliases=d['aliases'], raw_content=d['raw_content'],
+            parsed_rows_json=d['parsed_rows'], unstructured=d['unstructured'],
+            validation_errors=d['validation_errors'],
+        ))
+    ms.updated_at = now()
+    audit(db, user, 'merge.source.add', src.id, team_id=team_id, session_id=ms.id,
+          code=code, kind=src.source_kind, docs=len(docs))
+    return {'id': src.id, 'code': code, 'docs': len(docs), 'source_kind': src.source_kind, 'notices': meta.get('notices', [])}
+
+
+@router.post('/{session_id}/index')
+def run_index(session_id: str, request: Request, user=manager, db=session_dep):
+    """Run Stage-1 deterministic clustering, union-only merge, conflict detection & 4-bucket classification."""
+    team_id = current_team_id(request)
+    ws = workspace_lock(db, team_id)
+    ms = require_in_team(db, MergeSession, session_id, team_id)
+    if ms.status == 'committed':
+        raise HTTPException(409, '该会话已提交入审')
+    ms.base_release_id = ws.latest_release
+    ms.profile = ws.profile
+    sources = {s.id: s for s in db.scalars(select(MergeSource).where(MergeSource.session_id == ms.id)).all()}
+    if not sources:
+        raise HTTPException(422, '请先添加至少一份知识库来源')
+    docs_rows = db.scalars(select(MergeSourceDoc).where(MergeSourceDoc.session_id == ms.id)).all()
+    source_docs = [{
+        'source_id': d.source_id, 'source_code': sources[d.source_id].code,
+        'label': sources[d.source_id].label, 'trust_tier': sources[d.source_id].trust_tier,
+        'category': d.category, 'raw_path': d.raw_path, 'title': d.title, 'kind': d.kind,
+        'aliases': d.aliases, 'content': d.raw_content, 'parsed_rows': d.parsed_rows_json,
+        'intro': merge_engine._extract_rows_with_lines(d.raw_content)[0],
+        'unstructured': d.unstructured,
+    } for d in docs_rows]
+
+    baseline = _baseline_docs(db, team_id, ms.base_release_id)
+    built = merge_engine.build_merge_units(baseline, source_docs, ms.profile)
+
+    db.execute(delete(MergeUnit).where(MergeUnit.session_id == ms.id))
+    for item in built:
+        db.add(MergeUnit(
+            session_id=ms.id, team_id=team_id, cluster_key=item['cluster_key'],
+            category=item['category'], target_entry_id=item['target_entry_id'],
+            target_path=item['target_path'], kind_hint=item['kind_hint'],
+            bucket=item['bucket'], unit_stamp=item['unit_stamp'],
+            evidence_pool_json=item['evidence_pool'], conflicts_json=item['conflicts'],
+            candidates_json=item['candidates'], line_provenance_json=item['line_provenance'],
+            deterministic_draft=item['deterministic_draft'], final_content=item['final_content'],
+            ai_status=item['ai_status'], status=item['status'],
+        ))
+    needs_ai = any(item['ai_status'] == 'pending' for item in built)
+    ms.status = 'analyzing' if needs_ai else 'ready'
+    ms.stats_json = {'total_units': len(built), 'buckets': dict(Counter(u['bucket'] for u in built))}
+    ms.updated_at = now()
+    audit(db, user, 'merge.index', ms.id, team_id=team_id, total_units=len(built), buckets=ms.stats_json['buckets'])
+    return _session_view(db, ms)
+
+
+@router.get('/{session_id}/units')
+def list_units(
+    session_id: str, request: Request,
+    bucket: str = '', status: str = '', ai_status: str = '',
+    user=manager, db=session_dep,
+):
+    team_id = current_team_id(request)
+    ms = require_in_team(db, MergeSession, session_id, team_id)
+    q = select(MergeUnit).where(MergeUnit.session_id == ms.id)
+    if bucket:
+        q = q.where(MergeUnit.bucket == bucket)
+    if status:
+        q = q.where(MergeUnit.status == status)
+    if ai_status:
+        q = q.where(MergeUnit.ai_status == ai_status)
+    rows = db.scalars(q.order_by(MergeUnit.bucket, MergeUnit.target_path)).all()
+    return {'session': _session_view(db, ms), 'items': [_unit_view(u) for u in rows]}
+
+
+@router.post('/{session_id}/tasks/lease')
+def lease_tasks(session_id: str, body: LeaseRequest, request: Request, user=manager, db=session_dep):
+    """Lease pending AI merge units to an authenticated local Runner (agy / codex CLI or local API key)."""
+    team_id = current_team_id(request)
+    workspace_lock(db, team_id)
+    ms = require_in_team(db, MergeSession, session_id, team_id)
+    now_ts = int(time.time())
+    candidates = db.scalars(select(MergeUnit).where(
+        MergeUnit.session_id == ms.id,
+        MergeUnit.bucket.in_(body.buckets),
+        MergeUnit.status != 'committed',
+    ).order_by(MergeUnit.bucket, MergeUnit.target_path)).all()
+
+    leased = []
+    schema_rules = node_markdown.rules_for(ms.profile) if ms.profile in node_markdown.NODE_PROFILES else {}
+    for unit in candidates:
+        if len(leased) >= body.limit:
+            break
+        if unit.ai_status == 'completed':
+            continue
+        if unit.ai_status == 'leased' and unit.ai_lease_expires > now_ts and unit.ai_lease_owner != body.runner_id:
+            continue
+        unit.ai_status = 'leased'
+        unit.ai_lease_owner = body.runner_id
+        unit.ai_lease_expires = now_ts + body.ttl_seconds
+        leased.append({
+            'unit_id': unit.id,
+            'unit_stamp': unit.unit_stamp,
+            'bucket': unit.bucket,
+            'category': unit.category,
+            'target_path': unit.target_path,
+            'profile': ms.profile,
+            'deterministic_draft': unit.deterministic_draft,
+            'evidence_pool': unit.evidence_pool_json,
+            'conflicts': unit.conflicts_json,
+            'candidates': unit.candidates_json,
+            'category_rules': (schema_rules.get('categories') or {}).get(unit.category, {}),
+            'lease_expires': unit.ai_lease_expires,
+        })
+    return {'session_id': ms.id, 'profile': ms.profile, 'leased': leased}
+
+
+@router.post('/{session_id}/units/{unit_id}/proposal')
+def submit_proposal(session_id: str, unit_id: str, body: ProposalPayload, request: Request, user=manager, db=session_dep):
+    """Zero-trust validation of Runner AI proposal before saving to the merge unit."""
+    team_id = current_team_id(request)
+    workspace_lock(db, team_id)
+    ms = require_in_team(db, MergeSession, session_id, team_id)
+    unit = require_in_team(db, MergeUnit, unit_id, team_id)
+    if unit.session_id != ms.id:
+        raise HTTPException(404, '合并单元不存在')
+    if unit.unit_stamp != body.unit_stamp:
+        raise HTTPException(409, '合并单元输入已变化，请重新拉取任务')
+
+    baseline_map = _baseline_docs(db, team_id, ms.base_release_id)
+    base_content = baseline_map.get(unit.target_path, {}).get('content')
+    try:
+        applied = merge_engine.apply_ai_proposal({
+            'target_path': unit.target_path,
+            'category': unit.category,
+            'evidence_pool': unit.evidence_pool_json,
+            'deterministic_draft': unit.deterministic_draft,
+            'line_provenance': unit.line_provenance_json,
+        }, body.proposal, ms.profile, baseline_content=base_content)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    if applied['validation_errors']:
+        unit.ai_status = 'failed'
+        unit.ai_proposal_json = body.proposal
+        unit.ai_provider_meta_json = body.provider_meta
+        return {'accepted': False, 'repairable_errors': applied['validation_errors'], 'unit': _unit_view(unit)}
+
+    unit.target_path = applied['target_path']
+    unit.final_content = applied['rendered']
+    unit.line_provenance_json = applied['line_provenance']
+    unit.absorb_paths_json = applied['absorb_paths']
+    unit.ai_proposal_json = {**body.proposal, 'unresolved_choices': applied['unresolved_choices']}
+    unit.ai_provider_meta_json = body.provider_meta
+    unit.ai_status = 'completed'
+    unit.status = 'open' if applied['unresolved_choices'] else 'ready'
+    ms.updated_at = now()
+    audit(db, user, 'merge.proposal', unit.id, team_id=team_id, session_id=ms.id,
+          provider=body.provider_meta.get('engine', ''), unresolved=len(applied['unresolved_choices']))
+    return {'accepted': True, 'repairable_errors': [], 'unit': _unit_view(unit)}
+
+
+@router.patch('/{session_id}/units/{unit_id}/resolve')
+def resolve_unit(session_id: str, unit_id: str, body: ResolveUnitPayload, request: Request, user=manager, db=session_dep):
+    team_id = current_team_id(request)
+    workspace_lock(db, team_id)
+    ms = require_in_team(db, MergeSession, session_id, team_id)
+    unit = require_in_team(db, MergeUnit, unit_id, team_id)
+    if unit.session_id != ms.id:
+        raise HTTPException(404, '合并单元不存在')
+    if unit.status == 'committed':
+        raise HTTPException(409, '该合并单元已提交至审核队列')
+    if body.action == 'skip':
+        unit.status = 'skipped'
+    elif body.action == 'edit':
+        if body.content is None or not body.content.strip():
+            raise HTTPException(422, '正文不能为空')
+        baseline_map = _baseline_docs(db, team_id, ms.base_release_id)
+        _, errors = compat.validate(unit.target_path, body.content, ms.profile,
+                                    baseline=baseline_map.get(unit.target_path, {}).get('content'))
+        if errors:
+            raise HTTPException(422, '；'.join(errors))
+        unit.final_content = body.content
+        unit.status = 'ready'
+    else:
+        baseline_map = _baseline_docs(db, team_id, ms.base_release_id)
+        _, errors = compat.validate(unit.target_path, unit.final_content, ms.profile,
+                                    baseline=baseline_map.get(unit.target_path, {}).get('content'))
+        if errors:
+            raise HTTPException(422, '内容尚未通过当前规则校验：' + '；'.join(errors))
+        unit.status = 'ready'
+    ms.updated_at = now()
+    return _unit_view(unit)
+
+
+@router.post('/{session_id}/commit')
+def commit_session(session_id: str, body: CommitSessionPayload, request: Request, user=manager, db=session_dep):
+    """Push ready merge units into the standard review queue as pending Revisions with full multi-source provenance."""
+    team_id = current_team_id(request)
+    ws = workspace_lock(db, team_id)
+    ms = require_in_team(db, MergeSession, session_id, team_id)
+    if ms.base_release_id != ws.latest_release:
+        raise HTTPException(409, '总库正式版本已变化，请先重新执行一次确定性索引后再提交')
+    q = select(MergeUnit).where(MergeUnit.session_id == ms.id, MergeUnit.status == 'ready')
+    if body.unit_ids:
+        q = q.where(MergeUnit.id.in_(body.unit_ids))
+    units = db.scalars(q.order_by(MergeUnit.target_path)).all()
+    if not units:
+        raise HTTPException(422, '没有可提交的已就绪合并单元')
+
+    sources = {s.id: s for s in db.scalars(select(MergeSource).where(MergeSource.session_id == ms.id)).all()}
+    current_by_path = {r.path: r for r in current_revisions(db, team_id)}
+    created_ids: list[str] = []
+    approved_count = 0
+
+    for unit in units:
+        content = unit.final_content or unit.deterministic_draft
+        baseline_map = _baseline_docs(db, team_id, ms.base_release_id)
+        _, errors = compat.validate(unit.target_path, content, ws.profile,
+                                    baseline=baseline_map.get(unit.target_path, {}).get('content'))
+        if errors:
+            raise HTTPException(422, f'{unit.target_path} 校验未通过：' + '；'.join(errors))
+
+        # Build human-readable source note & structured origin with full line provenance
+        used_source_codes = sorted({
+            unit.evidence_pool_json[eid]['source_code']
+            for row in unit.line_provenance_json
+            for eid in row.get('evidence_ids', [])
+            if eid in unit.evidence_pool_json and unit.evidence_pool_json[eid]['source_code'] != 'B'
+        })
+        source_labels = [s.label for s in sources.values() if s.code in used_source_codes]
+        source_text = f'多源汇总「{ms.name}」 · 来源：' + ('、'.join(source_labels) if source_labels else '汇总会话')
+
+        # Hydrate line provenance with concrete source label + line + quote for QuickReview cards
+        hydrated_prov = []
+        for lp in unit.line_provenance_json:
+            ev_details = [unit.evidence_pool_json[eid] for eid in lp.get('evidence_ids', []) if eid in unit.evidence_pool_json]
+            hydrated_prov.append({
+                'section': lp['section'],
+                'body': lp['body'],
+                'synthesis': lp.get('synthesis', 'direct'),
+                'conflict_note': lp.get('conflict_note', ''),
+                'evidence': [{
+                    'source': e.get('label', e.get('source_code', '')),
+                    'path': e.get('raw_path', ''),
+                    'line': e.get('line', 0),
+                    'quote': e.get('text', '')[:120],
+                } for e in ev_details],
+            })
+
+        # Cross-entry absorption gets an atomic group_id so target update and absorbed deletions publish together
+        absorbed_existing = [p for p in (unit.absorb_paths_json or []) if p in current_by_path and p != unit.target_path]
+        group_id = uid() if absorbed_existing else None
+
+        entry = db.scalar(select(Entry).where(Entry.team_id == team_id, Entry.path == unit.target_path))
+        if not entry:
+            entry = Entry(team_id=team_id, path=unit.target_path)
+            db.add(entry)
+            db.flush()
+
+        rev = new_revision(db, entry, content, user, source_text, operation='upsert',
+                           group_id=group_id, kind_hint=unit.kind_hint)
+        rev.origin = {
+            'format': 'team-merge',
+            'profile': ws.profile,
+            'base': ms.base_release_id,
+            'merge_session_id': ms.id,
+            'merge_unit_id': unit.id,
+            'bucket': unit.bucket,
+            'ai_assisted': unit.ai_status == 'completed',
+            'provider': unit.ai_provider_meta_json,
+            'sources': [{'code': s.code, 'label': s.label, 'trust_tier': s.trust_tier}
+                        for s in sources.values() if s.code in used_source_codes],
+            'line_provenance': hydrated_prov,
+        }
+        unit.status = 'committed'
+        unit.committed_revision_id = rev.id
+        created_ids.append(rev.id)
+        if body.auto_approve:
+            decide(db, entry.id, rev.id, 'approved', f'多源汇总「{ms.name}」直通通过', user, team_id=team_id)
+            approved_count += 1
+
+        for absorbed_path in absorbed_existing:
+            old_entry = db.scalar(select(Entry).where(Entry.team_id == team_id, Entry.path == absorbed_path))
+            if old_entry:
+                del_rev = new_revision(db, old_entry, '', user,
+                                       f'已由多源汇总并入「{unit.target_path}」', operation='delete', group_id=group_id)
+                del_rev.origin = {
+                    'format': 'team-merge', 'profile': ws.profile, 'base': ms.base_release_id,
+                    'merge_session_id': ms.id, 'merge_unit_id': unit.id,
+                    'bucket': unit.bucket, 'ai_assisted': unit.ai_status == 'completed',
+                    'merged_into': unit.target_path,
+                }
+                created_ids.append(del_rev.id)
+                if body.auto_approve:
+                    decide(db, old_entry.id, del_rev.id, 'approved', f'多源汇总「{ms.name}」并入去重直通通过', user, team_id=team_id)
+                    approved_count += 1
+
+    remaining = db.scalar(select(MergeUnit.id).where(
+        MergeUnit.session_id == ms.id, MergeUnit.status.in_(['open', 'ready'])).limit(1))
+    ms.status = 'partially_committed' if remaining else 'committed'
+    ms.updated_at = now()
+    audit(db, user, 'merge.commit', ms.id, team_id=team_id, revisions=created_ids, count=len(created_ids),
+          auto_approve=body.auto_approve)
+    return {'created': len(created_ids), 'approved': approved_count, 'revision_ids': created_ids,
+            'session_status': ms.status}

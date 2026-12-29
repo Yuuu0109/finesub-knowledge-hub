@@ -8,14 +8,14 @@ import socket
 import time
 from urllib.parse import parse_qsl, urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request as FastAPIRequest
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete
 
 from . import compat, delta
-from .db import Material, now
-from .security import current_user, db_session
+from .db import DEFAULT_TEAM_ID, Material, now
+from .security import current_team_id, current_user, db_session
 
 router = APIRouter(prefix='/api/materials')
 LIMIT = 512 * 1024
@@ -226,7 +226,8 @@ class Request(BaseModel):
 
 
 @router.post('/extract')
-async def preview(body: Request, user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
+async def preview(body: Request, request: FastAPIRequest, user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
+    team_id = current_team_id(request)
     if not body.permitted:
         raise HTTPException(422, '请先确认公开使用许可及归属')
     try:
@@ -254,15 +255,15 @@ async def preview(body: Request, user=Depends(current_user, scope='function'), d
             'revision_source': 'page' if mode == 'fetch' and revision else 'manual', 'attribution': body.attribution,
             'level': level, 'method': mode, 'facts': facts}
     db.execute(delete(Material).where(Material.expires <= int(time.time())))
-    ticket = Material(author_id=user.id, expires=int(time.time()) + 1800, info=info)
+    ticket = Material(team_id=team_id, author_id=user.id, expires=int(time.time()) + 1800, info=info)
     db.add(ticket)
     db.flush()
     return {'id': ticket.id, **info}
 
 
-def material_documents(db, user, token, indices, title, baseline, profile):
+def material_documents(db, user, token, indices, title, baseline, profile, team_id=DEFAULT_TEAM_ID):
     ticket = db.get(Material, token)
-    if not ticket or ticket.author_id != user.id or ticket.expires <= time.time():
+    if not ticket or ticket.author_id != user.id or ticket.team_id != team_id or ticket.expires <= time.time():
         raise HTTPException(409, '资料预览已过期，请重新提取')
     title = title.strip()
     if not title or len(title) > 100 or any(c in title for c in '/\\|[]#\r\n'):

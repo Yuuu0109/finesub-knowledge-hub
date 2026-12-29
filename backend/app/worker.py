@@ -7,25 +7,28 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, select, update
 
 from . import compat, native, node_markdown
-from .db import Asset, Audit, Batch, Decision, Entry, ImportItem, Job, Release, Review, QuickVote, Revision, Session, Workspace, init_db, now
-from .services import admins, compensate, current_revisions, export_baseline, notify, published_revision_ids, workspace_lock
+from .db import (Asset, Audit, Batch, DEFAULT_TEAM_ID, Decision, Entry, ImportItem, Job, QuickVote, Release,
+                 Review, Revision, Session, init_db, now)
+from .services import (admins, compensate, current_revisions, export_baseline, get_team, notify,
+                       published_revision_ids, sync_default_workspace, workspace_lock)
 
 log = logging.getLogger('finesub-review.worker')
 
 
 def import_batch(db, batch):
+    team_id = batch.team_id or DEFAULT_TEAM_ID
     db.execute(delete(ImportItem).where(ImportItem.batch_id == batch.id))
-    existing = {r.path: r for r in current_revisions(db)}
+    existing = {r.path: r for r in current_revisions(db, team_id)}
     documents = {p: r.content for p, r in existing.items() if r.operation != 'delete'}
     warnings, candidates, seen = [], [], set()
     assets = db.scalars(select(Asset).where(Asset.batch_id == batch.id)).all()
     unpacked = [file for asset in assets for file in compat.unpack(asset.filename, asset.data)]
     if sum(len(data) for _, data in unpacked if data is not None) > compat.MAX_TOTAL:
         raise ValueError('批次解压后总量超过 30 MB')
-    compat.check_profile(unpacked, db.get(Workspace, 1).profile)
+    profile = get_team(db, team_id).profile
+    compat.check_profile(unpacked, profile)
     source_files, notices = compat.select_sources(unpacked)
     warnings.extend(notices)
-    profile = db.get(Workspace, 1).profile
     total = 0
     for filename, data in source_files:
         if data is None:
@@ -71,11 +74,12 @@ def import_batch(db, batch):
                           grouped=item.get('grouped', False), classification=classification,
                           warnings=item_warnings, error='；'.join(errors)))
     batch.status, batch.warnings = 'preview', warnings
-    notify(db, [batch.author_id], f'「{batch.name}」预检完成，共 {len(candidates)} 个审核项')
+    notify(db, [batch.author_id], f'「{batch.name}」预检完成，共 {len(candidates)} 个审核项', team_id=team_id)
 
 
 def publish(db, release):
-    ws = workspace_lock(db)
+    team_id = release.team_id or DEFAULT_TEAM_ID
+    ws = workspace_lock(db, team_id)
     if ws.profile != release.profile:
         raise ValueError('校验规则在排队期间发生变化，请重新创建发布')
     if ws.latest_release != release.parent_id:
@@ -83,13 +87,14 @@ def publish(db, release):
     if release.rollback_of and release.profile in node_markdown.MODERN:
         compensate(db, ws, release)
     if not release.rollback_of:
-        satisfied = set(release.changes) | published_revision_ids(db)
+        satisfied = set(release.changes) | published_revision_ids(db, team_id)
         for rid in release.changes:
             rev = db.get(Revision, rid)
-            if not rev or rev.status != 'approved' or db.get(Entry, rev.entry_id).current_revision != rid:
+            if not rev or rev.team_id != team_id or rev.status != 'approved' or db.get(Entry, rev.entry_id).current_revision != rid:
                 raise ValueError('选中的内容已修订或裁决已变化，请重新创建发布任务')
             if rev.group_id:
-                related = db.scalars(select(Revision.id).join(Entry, Entry.current_revision == Revision.id).where(Revision.group_id == rev.group_id)).all()
+                related = db.scalars(select(Revision.id).join(Entry, Entry.current_revision == Revision.id).where(
+                    Entry.team_id == team_id, Revision.group_id == rev.group_id)).all()
                 if not set(related).issubset(satisfied):
                     raise ValueError('关联变更组在排队期间已变化，请重新审核并创建发布任务')
     revisions = [db.get(Revision, rid) for rid in release.snapshot.values()]
@@ -103,9 +108,18 @@ def publish(db, release):
     if report['errors']:
         raise ValueError('；'.join(report['errors'][:20]))
     if release.profile in node_markdown.MODERN:
-        report['native'] = native.verify(release.profile, {
-            r.path: {'content': r.content, 'kind': r.kind} for r in revisions})
-        report['verification'] = report['native']['verification']
+        nonoka_zip, native_report = native.build_nonoka_bundle(
+            release.profile,
+            {r.path: {'content': r.content, 'kind': r.kind} for r in revisions},
+            team_meta={'id': ws.id, 'slug': ws.slug, 'name': ws.name},
+            release_meta={'id': release.id, 'name': release.name, 'parent_id': release.parent_id},
+        )
+        release.nonoka_bundle = nonoka_zip
+        report['native'] = native_report
+        report['verification'] = native_report['verification']
+        report['nonoka_ready'] = True
+        report['nonoka_bundle_sha256'] = compat.digest(nonoka_zip)
+        report['nonoka_bundle_size'] = len(nonoka_zip)
     before = parent_release.snapshot if parent_release else {}
     differences = []
     removed = dict(db.execute(select(Revision.entry_id, Revision.id).where(
@@ -144,15 +158,16 @@ def publish(db, release):
                                       'decisions.json': json.dumps(decision_data, ensure_ascii=False, indent=2)})
     release.status = 'ready'
     ws.latest_release = release.id
-    for entry in db.scalars(select(Entry)).all():
+    sync_default_workspace(db, ws)
+    for entry in db.scalars(select(Entry).where(Entry.team_id == team_id)).all():
         if entry.id in release.snapshot or (release.rollback_of and release.profile not in node_markdown.MODERN):
             entry.published_revision = release.snapshot.get(entry.id)
     for rid in release.changes:
         revision = db.get(Revision, rid)
         db.get(Entry, revision.entry_id).published_revision = rid
-    db.add(Audit(actor_id=release.author_id, action='release.complete', target_id=release.id,
+    db.add(Audit(team_id=team_id, actor_id=release.author_id, action='release.complete', target_id=release.id,
                  detail={'files': len(files), 'sha256': compat.digest(release.artifact)}))
-    notify(db, admins(db), f'「{release.name}」已发布，可下载知识库包')
+    notify(db, admins(db, team_id), f'「{release.name}」已发布，可下载知识库包', team_id=team_id)
 
 
 def run_once(job_id=None):
@@ -197,7 +212,7 @@ def run_once(job_id=None):
                 target.status = 'failed'
                 if isinstance(target, Release):
                     target.report = {'errors': [str(exc)], 'warnings': []}
-                notify(db, [target.author_id], f'后台任务失败：{str(exc)[:250]}')
+                notify(db, [target.author_id], f'后台任务失败：{str(exc)[:250]}', team_id=target.team_id or DEFAULT_TEAM_ID)
     return True
 
 

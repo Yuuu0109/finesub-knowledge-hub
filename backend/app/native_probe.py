@@ -1,7 +1,24 @@
 """Run in an isolated interpreter with one pre-checked, operator-installed engine."""
 import json
 from pathlib import Path
+import sqlite3
 import sys
+
+
+def _compact_sqlite(db_path: Path):
+    """Checkpoint WAL, vacuum and verify integrity so the store is a clean standalone file."""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        conn.execute('PRAGMA journal_mode=DELETE')
+        conn.execute('VACUUM')
+        check = conn.execute('PRAGMA integrity_check').fetchone()
+        if not check or check[0] != 'ok':
+            raise ValueError(f'原生知识库完整性校验失败：{check}')
+    finally:
+        conn.close()
+    for suffix in ('-wal', '-shm'):
+        Path(str(db_path) + suffix).unlink(missing_ok=True)
 
 
 def apply_proposals(repo, proposals):
@@ -25,7 +42,7 @@ def apply_proposals(repo, proposals):
         raise ValueError(str(result.rejected_ops or result.conflicts or result.rollback_reason))
 
 
-def stage(root, documents, proposals):
+def stage(root, documents, proposals, compact_store=False):
     from finesub.llm.knowledge.base import _match_normalize, _parse_entry_for_index
     from finesub.text import t2s_converter
     from finesub.llm.knowledge.node.edit import edit_subject
@@ -96,10 +113,13 @@ def stage(root, documents, proposals):
                                  if before.get(p) != after.get(p)}
             output['kinds'] = {p: v[1] for p, v in after.items()}
         repo.refresh_rendered()
-        return {'subjects': len(repo.subjects()), 'native_rev': repo.rev, 'normalization': 'opencc-t2s',
-                'style_migrations': migrations, **output}
+        result = {'subjects': len(repo.subjects()), 'native_rev': repo.rev, 'normalization': 'opencc-t2s',
+                  'style_migrations': migrations, **output}
     finally:
         KnowledgeRepo.forget(root)
+    if compact_store:
+        _compact_sqlite(root / 'knowledge.sqlite')
+    return result
 
 
 if __name__ == '__main__':

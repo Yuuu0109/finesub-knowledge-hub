@@ -8,7 +8,7 @@ from pathlib import Path
 from sqlalchemy import delete, select
 
 from . import compat
-from .db import AccessGate, AccessSession, Asset, Batch, DATA, Job, Session, User, init_db
+from .db import AccessGate, AccessSession, Asset, Batch, DATA, DEFAULT_TEAM_ID, Job, Session, Team, TeamAdmin, User, init_db
 from .security import hash_password
 from .services import confirm_batch
 from .worker import run_once
@@ -34,10 +34,20 @@ def main():
     create.add_argument('--username', default='admin')
     create.add_argument('--name', default='管理员')
     create.add_argument('--generate', action='store_true', help='生成随机密码并写入本地 data/initial-account.txt')
-    gate = sub.add_parser('set-passphrase', help='设置或更换访问口令，并使已有访问会话失效')
+    gate = sub.add_parser('set-passphrase', help='设置或更换团队访问口令，并使该团队已有访问会话失效')
+    gate.add_argument('--team', default=DEFAULT_TEAM_ID, help='团队标识（默认 default）')
     gate.add_argument('--generate', action='store_true', help='生成随机口令，保存至 data/access-passphrase.txt')
+    new_team = sub.add_parser('create-team', help='创建新的隔离团队知识库')
+    new_team.add_argument('slug', help='团队标识（小写字母/数字/-/_）')
+    new_team.add_argument('--name', required=True, help='团队显示名称')
+    new_team.add_argument('--profile', default='finesub-0.9.0', choices=list(compat.PROFILES))
+    new_team.add_argument('--generate', action='store_true', help='生成随机口令并写入 data/access-passphrase-<slug>.txt')
+    grant = sub.add_parser('grant-team-admin', help='授予管理员管理指定团队的权限')
+    grant.add_argument('username')
+    grant.add_argument('--team', required=True)
     imp = sub.add_parser('import-directory')
     imp.add_argument('directory')
+    imp.add_argument('--team', default=DEFAULT_TEAM_ID)
     imp.add_argument('--username', default='admin')
     imp.add_argument('--name', default='现有知识库 · 首次导入')
     args = parser.parse_args()
@@ -49,44 +59,86 @@ def main():
             password = secrets.token_urlsafe(18) if args.generate else getpass.getpass('管理员密码（至少 10 位）: ')
             if len(password) < 10:
                 raise SystemExit('管理员密码至少 10 位')
-            db.add(User(username=args.username.lower(), name=args.name, password=hash_password(password), role='admin'))
+            admin_user = User(username=args.username.lower(), name=args.name, password=hash_password(password),
+                              role='admin', is_super_admin=True)
+            db.add(admin_user)
+            db.flush()
+            db.add(TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=admin_user.id))
             if args.generate:
                 DATA.mkdir(parents=True, exist_ok=True)
                 credentials = DATA / 'initial-account.txt'
                 credentials.write_text(f'账号: {args.username.lower()}\n密码: {password}\n登录后可在账号设置中修改密码。请妥善保管此文件。\n', encoding='utf-8')
                 print(f'初始账号已写入 {credentials}')
-        print('管理员已创建')
+        print('超级管理员已创建')
     elif args.command == 'set-passphrase':
         passphrase = secrets.token_urlsafe(18) if args.generate else getpass.getpass('访问口令（至少 10 位）: ')
         if len(passphrase) < 10:
             raise SystemExit('访问口令至少 10 位')
         hashed = hash_password(passphrase)
         with Session.begin() as db:
-            gate = db.get(AccessGate, 1)
-            if gate:
-                gate.passphrase_hash = hashed
-            else:
-                db.add(AccessGate(id=1, passphrase_hash=hashed))
-            db.execute(delete(AccessSession))
+            team = db.scalar(select(Team).where((Team.slug == args.team) | (Team.id == args.team)))
+            if not team:
+                raise SystemExit(f'找不到团队：{args.team}')
+            team.passphrase_hash = hashed
+            if team.id == DEFAULT_TEAM_ID:
+                gate = db.get(AccessGate, 1)
+                if gate:
+                    gate.passphrase_hash = hashed
+                else:
+                    db.add(AccessGate(id=1, passphrase_hash=hashed))
+            db.execute(delete(AccessSession).where(AccessSession.team_id == team.id))
         if args.generate:
-            credentials = DATA / 'access-passphrase.txt'
+            DATA.mkdir(parents=True, exist_ok=True)
+            filename = 'access-passphrase.txt' if args.team == DEFAULT_TEAM_ID else f'access-passphrase-{args.team}.txt'
+            credentials = DATA / filename
             credentials.write_text(passphrase + '\n', encoding='utf-8')
             print(f'访问口令已写入 {credentials}')
-        print('访问口令已设置，已有访问会话已失效；审核记录保留')
+        print(f'团队 {args.team} 的访问口令已设置，该团队已有访问会话已失效；审核记录保留')
+    elif args.command == 'create-team':
+        passphrase = secrets.token_urlsafe(18) if args.generate else getpass.getpass('团队访问口令（至少 10 位）: ')
+        if len(passphrase) < 10:
+            raise SystemExit('访问口令至少 10 位')
+        with Session.begin() as db:
+            if db.scalar(select(Team.id).where(Team.slug == args.slug)):
+                raise SystemExit(f'团队标识已存在：{args.slug}')
+            team = Team(slug=args.slug, name=args.name, profile=args.profile,
+                        passphrase_hash=hash_password(passphrase), active=True)
+            db.add(team)
+        if args.generate:
+            DATA.mkdir(parents=True, exist_ok=True)
+            credentials = DATA / f'access-passphrase-{args.slug}.txt'
+            credentials.write_text(passphrase + '\n', encoding='utf-8')
+            print(f'访问口令已写入 {credentials}')
+        print(f'团队 {args.slug}（{args.name}）已创建')
+    elif args.command == 'grant-team-admin':
+        with Session.begin() as db:
+            user = db.scalar(select(User).where(User.username == args.username.lower(), User.role == 'admin', User.active.is_(True)))
+            if not user or not user.password:
+                raise SystemExit('找不到有效的管理员账号')
+            team = db.scalar(select(Team).where((Team.slug == args.team) | (Team.id == args.team)))
+            if not team:
+                raise SystemExit(f'找不到团队：{args.team}')
+            exists = db.scalar(select(TeamAdmin.id).where(TeamAdmin.team_id == team.id, TeamAdmin.user_id == user.id))
+            if not exists:
+                db.add(TeamAdmin(team_id=team.id, user_id=user.id))
+        print(f'已授予 {args.username} 管理团队 {args.team} 的权限')
     elif args.command == 'import-directory':
         root = Path(args.directory).resolve(strict=True)
         files = {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*.md') if '.git' not in p.parts}
         data = compat.make_zip(files)
         with Session.begin() as db:
+            team = db.scalar(select(Team).where((Team.slug == args.team) | (Team.id == args.team)))
+            if not team:
+                raise SystemExit(f'找不到团队：{args.team}')
             user = db.scalar(select(User).where(User.username == args.username, User.role == 'admin', User.active.is_(True)))
             if not user:
                 raise SystemExit('找不到有效管理员')
-            batch = Batch(name=args.name, source=f'只读导入：{root.name}', author_id=user.id)
+            batch = Batch(team_id=team.id, name=args.name, source=f'只读导入：{root.name}', author_id=user.id)
             db.add(batch)
             db.flush()
-            batch_id, user_id = batch.id, user.id
+            batch_id, user_id, team_id = batch.id, user.id, team.id
             db.add(Asset(batch_id=batch.id, filename='knowledge.zip', data=data, digest=compat.digest(data)))
-            job = Job(kind='import', target_id=batch.id)
+            job = Job(team_id=team.id, kind='import', target_id=batch.id)
             db.add(job)
             db.flush()
             job_id = job.id
@@ -107,7 +159,7 @@ def main():
                 raise SystemExit('导入预检存在错误：' + '；'.join(errors))
             ids = [i.id for i in items if i.classification != 'duplicate']
             if ids:
-                result = confirm_batch(db, batch_id, ids, db.get(User, user_id))
+                result = confirm_batch(db, batch_id, ids, db.get(User, user_id), team_id=team_id)
                 print(f'已导入 {result["created"]} 个待审核项，未自动裁决或发布')
             else:
                 print('全部为重复内容，没有新增待审项')

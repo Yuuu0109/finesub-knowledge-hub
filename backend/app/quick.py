@@ -4,15 +4,18 @@ import json
 import re
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from . import compat, delta, native, node_markdown
-from .db import Entry, QuickVote, Review, Revision, User, Workspace
-from .security import admin, current_user, db_session
-from .services import (audit, compatibility_baseline, current_revisions, decide, new_revision, require,
-                       revision_view, snapshot, workspace_lock)
+from .db import DEFAULT_TEAM_ID, Entry, QuickVote, Release, Review, Revision, User
+from .security import admin, current_team_id, current_user, db_session
+from .services import (audit, compatibility_baseline, current_revisions, decide, get_team, new_revision,
+                       prepare_release, publication_candidates, require, require_in_team, revision_view, snapshot,
+                       workspace_lock)
 
 router = APIRouter(prefix='/api/quick')
 member = Depends(current_user, scope='function')
@@ -47,12 +50,16 @@ class Final(Target):
 
 
 class Bulk(Payload):
-    items: list[Target] = Field(min_length=1, max_length=50)
+    items: list[Target] = Field(min_length=1, max_length=200)
+    allow_risks: bool = False
+    publish: bool = False
+    release_name: str = Field(default='', max_length=120)
+    release_notes: str = Field(default='', max_length=10000)
 
 
-def pending(db, rid):
-    r = require(db, Revision, rid)
-    entry = require(db, Entry, r.entry_id)
+def pending(db, rid, team_id=DEFAULT_TEAM_ID):
+    r = require_in_team(db, Revision, rid, team_id)
+    entry = require_in_team(db, Entry, r.entry_id, team_id)
     if entry.current_revision != rid or r.status != 'pending' or entry.published_revision == rid:
         raise HTTPException(409, '此题已更新或已裁决，请刷新')
     return r
@@ -110,10 +117,11 @@ def independent_counts(db, revisions):
 
 
 @router.get('/cards')
-def cards(user=member, db=session):
+def cards(request: Request, user=member, db=session):
+    team_id = current_team_id(request)
     same = linked_ids(db, user)
     pending_revs = db.scalars(select(Revision).join(Entry, Entry.current_revision == Revision.id)
-                              .where(Revision.status == 'pending', Revision.author_id.not_in(same))
+                              .where(Entry.team_id == team_id, Revision.status == 'pending', Revision.author_id.not_in(same))
                               .order_by(Revision.created_at, Revision.id)).all()
     ids = [r.id for r in pending_revs]
     completed = set(db.scalars(select(Review.revision_id).where(
@@ -148,13 +156,23 @@ def card_view(r, row):
                 card['citation'] = (r.source.partition('\n')[0] + '\n' + table +
                                     f"第 {fact['position']} 行 · {fact['evidence']}")
                 break
+    elif r.origin.get('format') == 'team-merge' and not r.origin.get('edited_from'):
+        for lp in r.origin.get('line_provenance', []):
+            if lp.get('section') == row['section'] and lp.get('body') == row['after']:
+                ev_lines = [f"{e.get('source', '')} ({e.get('path', '')}:{e.get('line', 0)}) · {e.get('quote', '')}"
+                            for e in lp.get('evidence', [])[:4]]
+                prefix = 'AI 综合建议' if lp.get('synthesis') == 'ai_merged' else '多源汇总依据'
+                note = f"\n备注 · {lp['conflict_note']}" if lp.get('conflict_note') else ''
+                card['citation'] = prefix + '\n' + '\n'.join(ev_lines) + note
+                break
     return card
 
 
 @router.post('/vote')
-def vote(body: Answer, user=member, db=session):
-    workspace_lock(db)
-    r = pending(db, body.revision_id)
+def vote(body: Answer, request: Request, user=member, db=session):
+    team_id = current_team_id(request)
+    workspace_lock(db, team_id)
+    r = pending(db, body.revision_id, team_id)
     same = linked_ids(db, user)
     if r.author_id in same:
         raise HTTPException(403, '提交人不能为自己的修订投票')
@@ -168,18 +186,19 @@ def vote(body: Answer, user=member, db=session):
     v = QuickVote(author_id=user.id, **body.model_dump())
     db.add(v)
     db.flush()
-    audit(db, user, 'quick.vote', v.id, **body.model_dump())
+    audit(db, user, 'quick.vote', v.id, team_id=team_id, **body.model_dump())
     return {'id': v.id}
 
 
 @router.post('/undo')
-def undo(body: Undo, user=member, db=session):
-    workspace_lock(db)
+def undo(body: Undo, request: Request, user=member, db=session):
+    team_id = current_team_id(request)
+    workspace_lock(db, team_id)
     v = require(db, QuickVote, body.id)
     if v.author_id != user.id:
         raise HTTPException(403, '只能撤回自己的回答')
-    pending(db, v.revision_id)
-    audit(db, user, 'quick.undo', v.id, revision_id=v.revision_id, part=v.part)
+    pending(db, v.revision_id, team_id)
+    audit(db, user, 'quick.undo', v.id, team_id=team_id, revision_id=v.revision_id, part=v.part)
     db.delete(v)
     return {'ok': True}
 
@@ -195,10 +214,10 @@ def names(r):
             *native_names] if n.strip()}
 
 
-def assess(db, requested=None):
-    ws = db.get(Workspace, 1)
-    base = snapshot(db)
-    current = current_revisions(db)
+def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
+    ws = get_team(db, team_id)
+    base = snapshot(db, team_id)
+    current = current_revisions(db, team_id)
     selected = [r for r in current if r.status == 'pending' and (requested is None or r.id in requested)]
     ids = [r.id for r in selected]
     if not ids:
@@ -246,6 +265,13 @@ def assess(db, requested=None):
         if r.origin.get('external'):
             if r.base_published or r.origin.get('level') not in ('official', 'cited') or not r.origin.get('matched'):
                 risks.append('外部资料待核对')
+        if r.origin.get('format') == 'team-merge':
+            if r.origin.get('ai_assisted'):
+                risks.append('AI 汇总待核对')
+            if r.origin.get('bucket') in ('field_conflict', 'entity_ambiguity', 'unstructured_note'):
+                risks.append('合并冲突或消歧')
+            if any(s.get('trust_tier') == 'untrusted_external' for s in r.origin.get('sources', [])):
+                risks.append('外部资料待核对')
         # One person contributes at most one independent signal for a revision.
         # The most cautious answer wins. A single objection always blocks bulk.
         signals, comments, fingerprint = {}, [], []
@@ -275,47 +301,81 @@ def assess(db, requested=None):
 
 
 @router.get('/queue')
-def queue(scope: Literal['all', 'risk', 'normal'] = 'all', page: int = Query(1, ge=1), user=manager, db=session):
-    items = assess(db)
+def queue(request: Request, scope: Literal['all', 'risk', 'normal'] = 'all', page: int = Query(1, ge=1), user=manager, db=session):
+    items = assess(db, team_id=current_team_id(request))
     risk = sum(bool(i['risks']) for i in items)
     selected = [i for i in items if scope == 'all' or bool(i['risks']) == (scope == 'risk')]
     return {'total': len(items), 'risk': risk, 'count': len(selected), 'items': selected[(page - 1) * 20:page * 20]}
 
 
-def checked(db, targets):
+def checked(db, targets, team_id=DEFAULT_TEAM_ID):
     ids = {t.id: t.stamp for t in targets}
-    items = assess(db, ids)
+    items = assess(db, ids, team_id=team_id)
     if len(items) != len(targets) or any(ids[item['id']] != item['stamp'] for item in items):
         raise HTTPException(409, '内容、投票或校验状态已变化，请刷新后确认')
     return items
 
 
 @router.post('/bulk')
-def bulk(body: Bulk, user=manager, db=session):
-    ws = workspace_lock(db)
-    items = checked(db, body.items)
-    if any(i['risks'] for i in items):
+def bulk(body: Bulk, request: Request, user=manager, db=session):
+    team_id = current_team_id(request)
+    ws = workspace_lock(db, team_id)
+    if body.publish and db.scalar(select(Release.id).where(
+            Release.team_id == team_id, Release.status.in_(['queued', 'processing']))):
+        raise HTTPException(409, '已有发布任务正在执行，请稍后再试')
+    items = checked(db, body.items, team_id=team_id)
+    if body.allow_risks:
+        for item in items:
+            if item['errors']:
+                raise HTTPException(422, f'「{item["title"]}」校验未通过：' + '；'.join(item['errors']))
+            if '发布基线冲突' in item['risks']:
+                raise HTTPException(409, f'「{item["title"]}」发布基线已变化，请先在详情页处理')
+    elif any(i['risks'] for i in items):
         raise HTTPException(409, '风险项必须逐条处理')
-    target = snapshot(db)
-    target.update({i['entry_id']: i['id'] for i in items})
-    docs = {r.path: {'content': r.content, 'kind': r.kind}
-            for r in db.scalars(select(Revision).where(Revision.id.in_(list(target.values()))))}
-    try:
-        report = native.verify(ws.profile, docs)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    target = snapshot(db, team_id)
     for item in items:
-        decide(db, item['entry_id'], item['id'], 'approved', '管理员核对摘要并批量确认', user)
-    audit(db, user, 'quick.bulk', detail=report, ids=[i['id'] for i in items])
-    return {'approved': len(items), 'native': report}
+        if item['operation'] == 'delete':
+            target.pop(item['entry_id'], None)
+        else:
+            target[item['entry_id']] = item['id']
+    if native.configured(ws.profile):
+        docs = {r.path: {'content': r.content, 'kind': r.kind}
+                for r in db.scalars(select(Revision).where(Revision.id.in_(list(target.values()))))}
+        try:
+            report = native.verify(ws.profile, docs)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    elif not body.allow_risks:
+        try:
+            report = native.verify(ws.profile, {})
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    else:
+        report = {'verification': 'compat-only', 'profile': ws.profile}
+    for item in items:
+        decide(db, item['entry_id'], item['id'], 'approved', '管理员批量通过', user, team_id=team_id)
+    release_id = None
+    if body.publish:
+        candidates = publication_candidates(db, team_id)
+        eligible_ids = [c['id'] for c in candidates if not c['blockers']]
+        if not eligible_ids:
+            raise HTTPException(409, '已通过但当前无可发布变更（请检查关联变更组或发布阻断项）')
+        default_name = f"知识库 · {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}"
+        release = prepare_release(db, user, body.release_name.strip() or default_name, body.release_notes,
+                                  revision_ids=eligible_ids, team_id=team_id)
+        release_id = release.id
+    audit(db, user, 'quick.bulk', team_id=team_id, detail=report, ids=[i['id'] for i in items],
+          allow_risks=body.allow_risks, release_id=release_id)
+    return {'approved': len(items), 'native': report, 'release_id': release_id}
 
 
 @router.post('/final')
-def final(body: Final, user=manager, db=session):
-    ws = workspace_lock(db)
-    checked(db, [body])
-    r = pending(db, body.id)
-    if body.action == 'approved' and snapshot(db).get(r.entry_id) != r.base_published:
+def final(body: Final, request: Request, user=manager, db=session):
+    team_id = current_team_id(request)
+    ws = workspace_lock(db, team_id)
+    checked(db, [body], team_id=team_id)
+    r = pending(db, body.id, team_id)
+    if body.action == 'approved' and snapshot(db, team_id).get(r.entry_id) != r.base_published:
         raise HTTPException(409, '发布基线已变化，请先在详情页合并修订')
     if body.content is not None:
         if body.action != 'approved' or r.operation == 'delete' or r.group_id:
@@ -327,6 +387,6 @@ def final(body: Final, user=manager, db=session):
             origin = {**r.origin, 'edited_from': r.id, 'matched': False}
             r = new_revision(db, db.get(Entry, r.entry_id), body.content, user, r.source, r.batch_id, kind_hint=r.kind)
             r.origin = origin
-            audit(db, user, 'quick.edit', r.id, previous=body.id)
+            audit(db, user, 'quick.edit', r.id, team_id=team_id, previous=body.id)
     reason = body.reason.strip() or ('管理员逐条确认' if body.action == 'approved' else '请核对后重新提交')
-    return decide(db, r.entry_id, r.id, body.action, reason, user)
+    return decide(db, r.entry_id, r.id, body.action, reason, user, team_id=team_id)

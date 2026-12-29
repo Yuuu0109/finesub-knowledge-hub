@@ -164,3 +164,56 @@ def test_quick_edit_cannot_silently_rebase_after_rollback():
     assert a.post('/api/quick/final', json={**target(row), 'action': 'approved',
                                             'content': document(extra='改后确认')}).status_code == 409
     assert latest(a)['id'] == head['id']
+
+
+def test_streamlined_bulk_allow_risks_and_publish():
+    from app.worker import run_once
+
+    a = client()
+    # 1. Direct import auto_approve bypasses pending queue cleanly.
+    batch = a.post('/api/imports', data={'name': '直通批次', 'source': '团队整理', 'category': 'common'},
+                   files=[('files', ('直通词条.md', document('直通词条').encode(), 'text/markdown'))]).json()
+    assert run_once()
+    detail = a.get('/api/imports/' + batch['id']).json()
+    res = a.post(f"/api/imports/{batch['id']}/confirm", json={
+        'item_ids': [detail['items'][0]['id']],
+        'auto_approve': True,
+    })
+    assert res.status_code == 200, res.text
+    assert res.json()['approved'] == 1
+    assert a.get('/api/quick/queue').json()['total'] == 0
+    assert len(a.get('/api/releases/candidates').json()) == 1
+
+    # 2. Streamlined bulk with allow_risks=True & publish=True works without native engine configured.
+    upload(a, {
+        'common/词条甲.md': document('词条甲', extra='- [别名] 甲甲\n'),
+        'common/词条乙.md': document('词条乙', extra='- [别名] 乙乙\n'),
+    })
+    rows = a.get('/api/quick/queue').json()['items']
+    assert len(rows) == 2
+    assert all(r['risks'] for r in rows)  # advisory risk tags exist (e.g. legacy profile / identity field)
+    # Default strict mode still blocks risk items.
+    assert a.post('/api/quick/bulk', json={'items': [target(r) for r in rows]}).status_code == 409
+    # Streamlined mode approves + queues release in one call.
+    ok = a.post('/api/quick/bulk', json={
+        'items': [target(r) for r in rows],
+        'allow_risks': True,
+        'publish': True,
+    })
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body['approved'] == 2 and body['release_id']
+    assert run_once()
+    releases = a.get('/api/releases').json()
+    assert releases[0]['id'] == body['release_id'] and releases[0]['status'] == 'ready'
+
+    # 3. Optional empty reason on single decision endpoint works cleanly.
+    upload(a, {'common/词条丙.md': document('词条丙')})
+    entry = next(e for e in a.get('/api/entries?status=pending').json()['items'] if e['title'] == '词条丙')
+    dec = a.post(f'/api/entries/{entry["entry_id"]}/decision', json={
+        'revision_id': entry['id'],
+        'status': 'approved',
+        'reason': '',
+    })
+    assert dec.status_code == 200, dec.text
+    assert dec.json()['status'] == 'approved'

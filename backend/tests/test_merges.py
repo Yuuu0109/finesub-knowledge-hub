@@ -1,0 +1,222 @@
+"""Multi-source merge engine, zero-trust Runner lease/proposal guardrails, and QuickReview/Triage integration."""
+from app import compat
+from test_workflow import approve, client, isolated_database, latest, publish, upload
+
+
+def _seed_baseline(admin_c):
+    assert admin_c.put('/api/settings', json={'name': '汇总测试库', 'profile': 'finesub-0.6.0'}).is_success
+    base_mygo = (
+        '# MyGO!!!!!\n女子乐队企划。\n\n'
+        '## 档案\n'
+        '- [本名] MyGO!!!!!\n'
+        '- [生日] 4月1日\n'
+        '- [总库独有] 永不被删\n\n'
+        '## 术语\n'
+        '- 迷子 | 迷子 | 迷路 | 乐队粉丝常用称呼\n'
+    )
+    upload(admin_c, {'common/MyGO!!!!!.md': base_mygo})
+    entry = latest(admin_c)
+    approve(admin_c, entry)
+    return publish(admin_c, [entry])
+
+
+def test_multi_source_deterministic_bucketing_never_deletes_and_merges_term_aliases():
+    admin_c = client()
+    _seed_baseline(admin_c)
+
+    ms = admin_c.post('/api/merge-sessions', json={'name': '12月三方库汇总'}).json()
+    sid = ms['id']
+
+    # Source 1: rendered ZIP with (a) additive update + term alias union for MyGO!!!!! (omits [总库独有]!),
+    # (b) pure new entry, (c) conflicting [生日] on another shared entry
+    src1_zip = compat.make_zip({
+        'rendered/common/MyGO!!!!!.md': (
+            '# MyGO!!!!!\n女子乐队企划。\n\n'
+            '## 档案\n'
+            '- [本名] MyGO!!!!!\n'
+            '- [生日] 4月1日\n'
+            '- [所属] BanG Dream\n\n'
+            '## 术语\n'
+            '- 迷子 | 迷子 | MyGO粉 | 乐队粉丝常用称呼\n'
+        ),
+        'rendered/common/纯新条目.md': '# 纯新条目\n新增的合成角色。\n\n## 档案\n- [本名] 纯新条目\n',
+    })
+    r1 = admin_c.post(f'/api/merge-sessions/{sid}/sources',
+                      data={'label': '成员A库', 'contributor_name': '成员A', 'trust_tier': 'member_library'},
+                      files={'file': ('member-a.zip', src1_zip, 'application/zip')})
+    assert r1.status_code == 200, r1.text
+
+    # Source 2: fuzzy alias/title duplicate ("MyGO.md") with conflicting birthday + raw unstructured note
+    src2_zip = compat.make_zip({
+        'rendered/common/MyGO.md': (
+            '# MyGO\n女子乐队企划。\n\n'
+            '## 档案\n'
+            '- [本名] MyGO\n'
+            '- [生日] 4月2日\n'
+        ),
+        '散落笔记.md': '零散记录：某场演出吉他手弹错了前奏，观众戏称名场面。',
+    })
+    r2 = admin_c.post(f'/api/merge-sessions/{sid}/sources',
+                      data={'label': '成员B库', 'contributor_name': '成员B', 'trust_tier': 'member_library'},
+                      files={'file': ('member-b.zip', src2_zip, 'application/zip')})
+    assert r2.status_code == 200, r2.text
+
+    # Source 3: CSV spreadsheet import
+    csv_bytes = '角色名,分类,别名,配音\n海松,common,松松,山田\n'.encode('utf-8')
+    r3 = admin_c.post(f'/api/merge-sessions/{sid}/sources',
+                      data={'label': '角色表CSV', 'contributor_name': '整理人', 'trust_tier': 'member_library'},
+                      files={'file': ('chars.csv', csv_bytes, 'text/csv')})
+    assert r3.status_code == 200, r3.text
+
+    # Source 4: public material ticket imported into the same merge session
+    mat = admin_c.post('/api/materials/extract', json={
+        'text': '{| class="wikitable"\n! 角色名 !! 别名 !! 所属\n|-\n| 蓝杉 || 杉杉 || 海风社\n|}',
+        'attribution': '自制合成表 CC-BY-SA',
+        'permitted': True,
+    })
+    assert mat.status_code == 200, mat.text
+    r4 = admin_c.post(f'/api/merge-sessions/{sid}/sources',
+                      data={'label': '公开资料', 'material_id': mat.json()['id'], 'trust_tier': 'untrusted_external'})
+    assert r4.status_code == 200, r4.text
+
+    indexed = admin_c.post(f'/api/merge-sessions/{sid}/index')
+    assert indexed.status_code == 200, indexed.text
+    units = admin_c.get(f'/api/merge-sessions/{sid}/units').json()['items']
+    by_path = {u['target_path']: u for u in units}
+
+    # Pure new entries from ZIP, CSV, and Wiki are ready without needing AI
+    assert by_path['common/纯新条目.md']['bucket'] == 'pure_new'
+    assert by_path['common/纯新条目.md']['ai_status'] == 'not_needed'
+    assert by_path['common/海松.md']['bucket'] == 'pure_new'
+    assert '[配音] 山田' in by_path['common/海松.md']['deterministic_draft']
+    assert by_path['common/蓝杉.md']['bucket'] == 'pure_new'
+
+    # Unstructured note lands in unstructured_note bucket needing AI
+    assert by_path['common/散落笔记.md']['bucket'] == 'unstructured_note'
+    assert by_path['common/散落笔记.md']['ai_status'] == 'pending'
+
+    # MyGO!!!!! merged with MyGO -> entity_ambiguity; baseline [总库独有] is preserved; term aliases unioned!
+    mygo = by_path['common/MyGO!!!!!.md']
+    assert mygo['bucket'] == 'entity_ambiguity'
+    assert '[总库独有] 永不被删' in mygo['deterministic_draft']
+    assert '[所属] BanG Dream' in mygo['deterministic_draft']
+    assert '迷路、MyGO粉' in mygo['deterministic_draft']
+    assert any(c['kind'] == 'label' and c['section'] == '档案' for c in mygo['conflicts'])
+
+
+def test_runner_lease_zero_trust_proposal_and_quick_review_guardrails():
+    admin_c, member_c = client(), client('member')
+    _seed_baseline(admin_c)
+
+    # Also seed an existing duplicate entry `common/MyGO.md` so entity absorption creates a grouped deletion
+    upload(admin_c, {'common/MyGO.md': '# MyGO\n旧缩写条目。\n\n## 档案\n- [本名] MyGO\n'})
+    old_mygo = latest(admin_c)
+    approve(admin_c, old_mygo)
+    publish(admin_c, [old_mygo])
+
+    ms = admin_c.post('/api/merge-sessions', json={'name': 'AI消歧验收'}).json()
+    sid = ms['id']
+    src_zip = compat.make_zip({
+        'rendered/common/MyGO.md': '# MyGO\n女子乐队企划。\n\n## 档案\n- [本名] MyGO\n- [生日] 4月2日\n- [别称补充] 迷子团\n',
+    })
+    admin_c.post(f'/api/merge-sessions/{sid}/sources',
+                 data={'label': '成员C库'},
+                 files={'file': ('c.zip', src_zip, 'application/zip')})
+    admin_c.post(f'/api/merge-sessions/{sid}/index')
+
+    # Lease pending AI tasks
+    lease = admin_c.post(f'/api/merge-sessions/{sid}/tasks/lease', json={'runner_id': 'local-runner-1', 'limit': 5}).json()
+    assert len(lease['leased']) >= 1
+    task = lease['leased'][0]
+    uid = task['unit_id']
+    stamp = task['unit_stamp']
+    ev_keys = [k for k in task['evidence_pool'] if k.startswith('S1:')]
+    assert ev_keys
+
+    # Guardrail 1: AI cannot emit delete_entry
+    bad_del = admin_c.post(f'/api/merge-sessions/{sid}/units/{uid}/proposal', json={
+        'unit_stamp': stamp, 'runner_id': 'local-runner-1',
+        'proposal': {'operations': [{'op': 'delete_entry', 'evidence_ids': [ev_keys[0]]}]},
+    })
+    assert bad_del.status_code == 422
+
+    # Guardrail 2: AI cannot fabricate evidence_ids
+    bad_ev = admin_c.post(f'/api/merge-sessions/{sid}/units/{uid}/proposal', json={
+        'unit_stamp': stamp, 'runner_id': 'local-runner-1',
+        'proposal': {'operations': [{'op': 'append_row', 'section': '背景', 'body': '[事实] 编造', 'evidence_ids': ['S99:L999']}]},
+    })
+    assert bad_ev.status_code == 422
+
+    # Guardrail 3: Stale stamp is rejected with 409
+    bad_stamp = admin_c.post(f'/api/merge-sessions/{sid}/units/{uid}/proposal', json={
+        'unit_stamp': '0' * 64, 'runner_id': 'local-runner-1',
+        'proposal': {'operations': []},
+    })
+    assert bad_stamp.status_code == 409
+
+    # Valid proposal with entity absorption + grounded evidence succeeds
+    ok = admin_c.post(f'/api/merge-sessions/{sid}/units/{uid}/proposal', json={
+        'unit_stamp': stamp, 'runner_id': 'local-runner-1',
+        'provider_meta': {'mode': 'local_runner', 'engine': 'codex-cli', 'model': 'gpt-6.2-sol'},
+        'proposal': {
+            'entity_decision': {
+                'verdict': 'same_entity',
+                'canonical_title': 'MyGO!!!!!',
+                'absorb_titles_as_aliases': ['MyGO'],
+                'rationale': '同一乐队缩写',
+            },
+            'operations': [{
+                'op': 'append_row', 'section': '背景',
+                'body': '[别称补充] 迷子团',
+                'evidence_ids': [ev_keys[0]],
+                'synthesis': 'ai_merged',
+                'conflict_note': '来自成员C库补充',
+            }],
+        },
+    })
+    assert ok.status_code == 200, ok.text
+    assert ok.json()['accepted'] is True
+    assert ok.json()['unit']['status'] == 'ready'
+
+    # Commit into review queue -> creates target upsert + absorbed deletion sharing same group_id
+    committed = admin_c.post(f'/api/merge-sessions/{sid}/commit', json={'unit_ids': [uid]})
+    assert committed.status_code == 200, committed.text
+    assert committed.json()['created'] == 2
+
+    # Member sees multi-source citation on QuickReview card
+    deck = member_c.get('/api/quick/cards').json()
+    assert any('AI 综合建议' in (card.get('citation') or '') and '成员C库' in (card.get('citation') or '')
+               for card in deck['items'])
+
+    # Triage flags AI-assisted revisions with risk tags and BLOCKS bulk approval
+    queue = admin_c.get('/api/quick/queue').json()['items']
+    ai_row = next(r for r in queue if r['path'] == 'common/MyGO!!!!!.md')
+    assert 'AI 汇总待核对' in ai_row['risks']
+    assert ai_row['group_id'] is not None
+    bulk_attempt = admin_c.post('/api/quick/bulk', json={'items': [{'id': ai_row['id'], 'stamp': ai_row['stamp']}]})
+    assert bulk_attempt.status_code == 409
+
+
+def test_merge_commit_auto_approve_skips_pending_queue():
+    admin_c = client()
+    session = admin_c.post('/api/merge-sessions', json={'name': '直通汇总'}).json()
+    sid = session['id']
+    src = admin_c.post(
+        f'/api/merge-sessions/{sid}/sources',
+        data={'label': '成员D库', 'category': 'common', 'trust_tier': 'member_library'},
+        files={'file': ('new_term.md', '# 新条目\n直接通过测试。\n## 档案\n- [别称] 测测\n'.encode('utf-8'), 'text/markdown')},
+    )
+    assert src.status_code == 200, src.text
+    assert admin_c.post(f'/api/merge-sessions/{sid}/index').status_code == 200
+    units = admin_c.get(f'/api/merge-sessions/{sid}/units').json()['items']
+    assert len(units) == 1 and units[0]['status'] == 'ready'
+
+    committed = admin_c.post(f'/api/merge-sessions/{sid}/commit', json={
+        'unit_ids': [units[0]['id']],
+        'auto_approve': True,
+    })
+    assert committed.status_code == 200, committed.text
+    assert committed.json()['approved'] == 1
+    assert admin_c.get('/api/quick/queue').json()['total'] == 0
+    candidates = admin_c.get('/api/releases/candidates').json()
+    assert any(c['path'] == 'common/新条目.md' for c in candidates)

@@ -1,11 +1,13 @@
 """Pinned FineSub validation. Only the operator can choose executable source."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 from . import node_markdown as grammar
 
@@ -40,7 +42,7 @@ def configured(profile):
     return bool(os.getenv(SOURCES.get(profile, 'REVIEW_UNSUPPORTED'))) and profile in SOURCES
 
 
-def verify(profile, documents, *, src=None, target=None, proposals=None):
+def verify(profile, documents, *, src=None, target=None, proposals=None, compact_store=False):
     """Stage into a brand new store. Never open a user's existing database."""
     if profile not in SOURCES or src is None and not configured(profile):
         raise ValueError(f'需要管理员配置 {SOURCES.get(profile, "已验证的原生引擎")} 才能原生校验')
@@ -62,7 +64,8 @@ def verify(profile, documents, *, src=None, target=None, proposals=None):
             result = subprocess.run(
                 [sys.executable, '-B', '-I', '-X', 'utf8', str(Path(__file__).with_name('native_probe.py')),
                  str(src), str(root)], cwd=directory, env=env, capture_output=True, timeout=90,
-                input=json.dumps({'documents': documents, 'proposals': proposals}, ensure_ascii=False).encode(),
+                input=json.dumps({'documents': documents, 'proposals': proposals,
+                                  'compact_store': bool(compact_store)}, ensure_ascii=False).encode(),
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except subprocess.TimeoutExpired as exc:
             raise ValueError('原生校验超时，未发布') from exc
@@ -72,3 +75,41 @@ def verify(profile, documents, *, src=None, target=None, proposals=None):
         if 'error' in report:
             raise ValueError('原生校验失败：' + report['error'][:500])
         return {**engine, **report, 'verification': 'native-roundtrip', 'shared_snapshot': False}
+
+
+def build_nonoka_bundle(profile, documents, *, team_meta=None, release_meta=None, src=None):
+    """Validate in an isolated native store and package knowledge.sqlite + rendered/ for Nonoka Sub X."""
+    with tempfile.TemporaryDirectory(prefix='finesub-nonoka-bundle-') as directory:
+        stage = Path(directory) / 'knowledge'
+        report = verify(profile, documents, src=src, target=stage, compact_store=True)
+        files = {}
+        digests = {}
+        for current, _, names in os.walk(stage):
+            for name in sorted(names):
+                path = Path(current) / name
+                rel = path.relative_to(stage).as_posix()
+                if rel != 'knowledge.sqlite' and not rel.startswith('rendered/'):
+                    continue
+                raw = path.read_bytes()
+                files[rel] = raw
+                digests[rel] = hashlib.sha256(raw).hexdigest()
+        if 'knowledge.sqlite' not in files:
+            raise ValueError('隔离原生构建未产出 knowledge.sqlite')
+        manifest = {
+            'format': 'finesub-review-nonoka-bundle-1',
+            'profile': profile,
+            'engine': report['engine'],
+            'commit': report['commit'],
+            'schema': report['schema'],
+            'subjects': report['subjects'],
+            'native_rev': report['native_rev'],
+            'team': team_meta or {},
+            'release': release_meta or {},
+            'files': digests,
+        }
+        files['finesub-review-team-manifest.json'] = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for rel in sorted(files):
+                archive.writestr(rel, files[rel])
+        return buf.getvalue(), report

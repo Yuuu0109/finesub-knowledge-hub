@@ -3,21 +3,21 @@ from collections import Counter
 import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from sqlalchemy import select
 
 from . import compat, delta, materials, native, node_markdown
-from .db import Decision, Entry, Release, Revision, Workspace, uid
-from .security import current_user, db_session
-from .services import audit, current_revisions, new_revision, require, workspace_lock
+from .db import DEFAULT_TEAM_ID, Decision, Entry, Release, Revision, uid
+from .security import can_manage_team, current_team_id, current_user, db_session
+from .services import audit, current_revisions, get_team, new_revision, require, require_in_team, workspace_lock
 
 router = APIRouter(prefix='/api/contributions')
 
 
-def published(db, release_id):
+def published(db, release_id, team_id=DEFAULT_TEAM_ID):
     if not release_id:
         return {}
-    release = require(db, Release, release_id)
+    release = require_in_team(db, Release, release_id, team_id)
     if release.status != 'ready':
         raise HTTPException(409, '只能选择已发布的版本')
     return {r.path: r for r in db.scalars(select(Revision).where(Revision.id.in_(list(release.snapshot.values()))))}
@@ -100,8 +100,9 @@ def digest(*values):
 
 
 def plan(db, user, ws, base_id, baseline, documents, kinds, origin, source):
-    current = {r.path: r for r in current_revisions(db)}
-    active = baseline if ws.latest_release == base_id else published(db, ws.latest_release)
+    team_id = ws.id
+    current = {r.path: r for r in current_revisions(db, team_id)}
+    active = baseline if ws.latest_release == base_id else published(db, ws.latest_release, team_id)
     reserved = {p.casefold(): p for p in {*active, *current}}
     items, duplicates = [], 0
     if len(documents) > compat.MAX_FILES:
@@ -161,7 +162,7 @@ def plan(db, user, ws, base_id, baseline, documents, kinds, origin, source):
     return items, duplicates
 
 
-def commit(db, user, items, selected, documents, origin, source, base_id):
+def commit(db, user, items, selected, documents, origin, source, base_id, team_id=DEFAULT_TEAM_ID):
     chosen = [i for i in items if i['stamp'] in selected]
     if not chosen or len(chosen) != len(selected) or any(i['errors'] for i in chosen):
         raise HTTPException(409, '预览已变化或选择无效，请重新预览')
@@ -174,26 +175,27 @@ def commit(db, user, items, selected, documents, origin, source, base_id):
     for item in chosen:
         path, head = item['path'], item['head']
         if head:
-            entry = require(db, Entry, head.entry_id)
+            entry = require_in_team(db, Entry, head.entry_id, team_id)
         else:
-            entry = Entry(path=path)
+            entry = Entry(team_id=team_id, path=path)
             db.add(entry)
             db.flush()
         revision = new_revision(db, entry, documents[path] or '', user, source, operation=(
             'delete' if item['action'] == 'deleted' else 'upsert'), group_id=group, kind_hint=item['kind'])
         revision.origin = {**origin, 'base': base_id}
         ids.append(revision.id)
-    audit(db, user, 'contribution.submit', ids[0], revisions=ids, base=base_id, format=origin['format'])
+    audit(db, user, 'contribution.submit', ids[0], team_id=team_id, revisions=ids, base=base_id, format=origin['format'])
     return {'created': len(ids), 'ids': ids}
 
 
 def can_seed(db, user, ws, file, origin, items):
     """A baseline is a complete, previously published team package, never a raw import."""
-    return bool(user.role == 'admin' and not ws.latest_release and file and
+    return bool(can_manage_team(db, user, ws.id) and not ws.latest_release and file and
                 (file.filename or '').lower().endswith('.zip') and native.configured(ws.profile) and
                 origin.get('profile') == ws.profile and origin['format'] == 'Markdown' and items and
                 not any(i['warnings'] or i['errors'] or i['action'] != 'new' for i in items) and
-                not db.scalar(select(Entry.id).limit(1)) and not db.scalar(select(Release.id).limit(1)))
+                not db.scalar(select(Entry.id).where(Entry.team_id == ws.id).limit(1)) and
+                not db.scalar(select(Release.id).where(Release.team_id == ws.id).limit(1)))
 
 
 def seed(db, user, ws, file, origin, items, selected, source, expected):
@@ -218,19 +220,19 @@ def seed(db, user, ws, file, origin, items, selected, source, expected):
         raise HTTPException(422, str(exc)) from exc
     origin = {**origin, 'baseline_sha256': checksum}
     documents = {p: record['content'] for p, record in records.items()}
-    result = commit(db, user, items, selected, documents, origin, source, None)
+    result = commit(db, user, items, selected, documents, origin, source, None, team_id=ws.id)
     for rid in result['ids']:
-        revision = require(db, Revision, rid)
+        revision = require_in_team(db, Revision, rid, ws.id)
         revision.status = 'approved'
         db.add(Decision(revision_id=rid, author_id=user.id, status='approved',
                         reason='管理员已核对完整历史正式包及其独立校验值'))
-    audit(db, user, 'contribution.baseline', result['ids'][0], sha256=checksum,
+    audit(db, user, 'contribution.baseline', result['ids'][0], team_id=ws.id, sha256=checksum,
           verification=verified, count=result['created'])
     return {**result, 'baseline': True}
 
 
 @router.post('/{action}')
-def contribute(action: Literal['preview', 'submit', 'baseline'], base: str = Form('', max_length=32),
+def contribute(action: Literal['preview', 'submit', 'baseline'], request: Request, base: str = Form('', max_length=32),
                category: Literal['common', 'streamer', 'style'] = Form('common'),
                trusted_sha256: str = Form('', max_length=64),
                selection_json: str = Form('', max_length=160000),
@@ -240,13 +242,14 @@ def contribute(action: Literal['preview', 'submit', 'baseline'], base: str = For
                title: str = Form('', max_length=100),
                selected: list[str] = Form(default=[]), delete_path: str = Form('', max_length=450),
                user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
-    if action == 'baseline' and user.role != 'admin':
+    team_id = current_team_id(request)
+    if action == 'baseline' and not can_manage_team(db, user, team_id):
         raise HTTPException(403, '只有管理员可以接入历史版本')
-    ws = workspace_lock(db) if action != 'preview' else db.get(Workspace, 1)
+    ws = workspace_lock(db, team_id) if action != 'preview' else get_team(db, team_id)
     base_id = base or None
     if ws.latest_release and not base_id:
         raise HTTPException(409, '请选择已发布的基准版本后重新预览')
-    baseline = published(db, base_id)
+    baseline = published(db, base_id, team_id)
     try:
         if selection_json:
             # One field also works above Starlette's 1000-part form limit.
@@ -259,7 +262,7 @@ def contribute(action: Literal['preview', 'submit', 'baseline'], base: str = For
             raise ValueError('请选择一种提交方式')
         if material:
             documents, kinds, origin, notices, evidence = materials.material_documents(
-                db, user, material, facts, title, baseline, ws.profile)
+                db, user, material, facts, title, baseline, ws.profile, team_id=team_id)
             origin['note'] = source
             source = evidence + ('\n说明 · ' + source if source else '')
         elif folder:
@@ -279,4 +282,4 @@ def contribute(action: Literal['preview', 'submit', 'baseline'], base: str = For
                 'duplicates': duplicates, 'notices': notices[:10], 'origin': origin,
                 'evidence': source if material else '',
                 'profile': ws.profile, 'base': base_id, 'summary': Counter(i['action'] for i in items)}
-    return commit(db, user, items, set(selected), documents, origin, source, base_id)
+    return commit(db, user, items, set(selected), documents, origin, source, base_id, team_id=team_id)
