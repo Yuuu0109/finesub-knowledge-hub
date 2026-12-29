@@ -10,7 +10,7 @@ const props = defineProps<{
   initialStatus?: string;
   initialQuery?: string;
 }>();
-const { go, toast, people, user } = useApp();
+const { go, toast, user } = useApp();
 const initial = queueParams(props.initialQuery);
 const rows = ref<Entry[]>([]),
   query = ref(initial.get("q") || props.search || ""),
@@ -88,13 +88,13 @@ onUnmounted(() => { sequence++; });
     </button>
     </div>
   </div>
-  <div class="queue-tabs" aria-label="快捷审核筛选">
-    <button :class="{ active: !status && !reviewed }" @click="status = ''; reviewed = ''; filter()">全部</button>
-    <button :class="{ active: status === 'pending' && !reviewed }" @click="status = 'pending'; reviewed = ''; filter()">待裁决</button>
-    <button :class="{ active: reviewed === 'no' }" @click="status = 'pending'; reviewed = 'no'; filter()">我未审核</button>
+  <div class="queue-tabs" aria-label="快捷筛选">
+    <button :class="{ active: !status }" @click="status = ''; reviewed = ''; filter()">全部</button>
+    <button :class="{ active: status === 'pending' }" @click="status = 'pending'; reviewed = ''; filter()">待审核</button>
     <button :class="{ active: status === 'needs_changes' }" @click="status = 'needs_changes'; reviewed = ''; filter()">待补充</button>
+    <button :class="{ active: status === 'approved' }" @click="status = 'approved'; reviewed = ''; filter()">已通过</button>
     <span>{{ total }} 条</span>
-    <button v-if="user?.role === 'admin'" class="queue-publish" @click="go('releases')">发布已通过知识 <Icon name="arrow" :size="14" /></button>
+    <button v-if="user?.role === 'admin'" class="queue-publish" @click="go('releases')">发布版本 <Icon name="arrow" :size="14" /></button>
   </div>
   <section class="panel">
     <form class="filter-bar" @submit.prevent="filter">
@@ -126,9 +126,7 @@ onUnmounted(() => { sequence++; });
           <tr>
             <th class="entry-title-column">词条</th>
             <th>分类</th>
-            <th>管理员决定</th>
-            <th>成员记录</th>
-            <th>负责人</th>
+            <th>状态</th>
             <th>更新时间</th>
             <th><span class="sr-only">操作</span></th>
           </tr>
@@ -158,23 +156,10 @@ onUnmounted(() => { sequence++; });
                 entry.published ? "已发布" : "v" + entry.number
               }}</small>
             </td>
-            <td>
-              <span class="review-count"
-                ><Icon name="message" :size="15" />{{
-                  entry.review_count
-                }}</span
-              >
-              <small v-if="entry.my_review" class="cell-note green-text">我已审核</small>
-            </td>
-            <td>
-              {{
-                people.find((p) => p.id === entry.assignee_id)?.name || "未分配"
-              }}
-            </td>
             <td class="nowrap muted">{{ date(entry.created_at) }}</td>
             <td>
               <button class="text-button" @click="openEntry(entry)">
-                审核<Icon name="chevron" :size="14" />
+                查看<Icon name="chevron" :size="14" />
               </button>
             </td>
           </tr>

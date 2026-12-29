@@ -36,9 +36,8 @@ async function load() {
   try {
     rows.value = await api("/releases");
     candidates.value = admin.value ? await api<ReleaseCandidate[]>("/releases/candidates") : [];
-    selected.value = selected.value.filter((id) =>
-      eligible.value.some((c) => c.id === id),
-    );
+    const kept = selected.value.filter((id) => eligible.value.some((c) => c.id === id));
+    selected.value = kept.length ? kept : eligible.value.map((c) => c.id);
   } catch (e) {
     error.value = (e as Error).message;
     toast(error.value, true);
@@ -118,13 +117,18 @@ onUnmounted(() => clearInterval(timer));
     </button>
   </div>
   <section v-if="latest" class="panel team-version">
-    <h2>团队当前版本 · {{latest.name}}</h2>
+    <h2>当前版本 · {{latest.name}}</h2>
     <p>{{latest.profile}} · {{latest.id.slice(0,8)}} · {{latest.report.delta?.length||0}} 项变化</p>
-    <p>本机应用状态未知。网页和桌面仅下载独立包，不自动写入 FineSub 或 Nonoka。请保留个人库。</p>
-    <DownloadLink v-if="latest.report.distribution==='independent-package'" class="button primary"
-      :path="'/releases/'+latest.id+'/package'" :sha256="latest.report.sha256">
-      <Icon name="download" :size="16"/>校验并下载当前版本
-    </DownloadLink>
+    <div v-if="latest.report.distribution==='independent-package'" class="team-downloads">
+      <DownloadLink class="button primary"
+        :path="'/releases/'+latest.id+'/package'" :sha256="latest.report.sha256">
+        <Icon name="download" :size="16"/>校验并下载独立包
+      </DownloadLink>
+      <DownloadLink v-if="latest.report.nonoka_ready" class="button"
+        :path="'/releases/'+latest.id+'/nonoka-bundle'" :sha256="latest.report.nonoka_bundle_sha256">
+        <Icon name="download" :size="16"/>下载 Nonoka 知识库包
+      </DownloadLink>
+    </div>
     <p v-else>此版本仅提供管理员兼容导出。</p>
     <PackageCheck v-if="latest.report.distribution === 'independent-package'" :versions="rows" :latest="latest" />
   </section>
@@ -213,9 +217,12 @@ onUnmounted(() => clearInterval(timer));
         <p v-if="row.parent_id">上一版本 · {{row.parent_id}}</p>
         <p v-if="row.report.native?.style_migrations?.length" class="callout">需人工核对风格迁移 · {{row.report.native.style_migrations.join("、")}}</p>
         <code>SHA-256 {{row.report.sha256}}</code>
+        <code v-if="row.report.nonoka_bundle_sha256">Nonoka 包 SHA-256 {{row.report.nonoka_bundle_sha256}}</code>
         <p v-for="d in row.report.delta" :key="d.revision_id">{{labels[d.operation]}} · {{d.path}}</p>
-        <DownloadLink v-if="row.report.distribution==='independent-package'&&!row.current"
-          class="button small" :path="'/releases/'+row.id+'/package'" :sha256="row.report.sha256">校验并下载此版本</DownloadLink>
+        <div v-if="row.report.distribution==='independent-package'&&!row.current" class="team-downloads">
+          <DownloadLink class="button small" :path="'/releases/'+row.id+'/package'" :sha256="row.report.sha256">校验并下载此版本</DownloadLink>
+          <DownloadLink v-if="row.report.nonoka_ready" class="button small" :path="'/releases/'+row.id+'/nonoka-bundle'" :sha256="row.report.nonoka_bundle_sha256">下载 Nonoka 包</DownloadLink>
+        </div>
       </details>
       <div class="release-meta">
         <span>{{ date(row.created_at) }}</span
@@ -323,6 +330,7 @@ onUnmounted(() => clearInterval(timer));
 .rollback-items summary {padding:12px 0; cursor:pointer; font-weight:600;}
 .rollback-items pre {white-space:pre-wrap; font:inherit; margin:6px 0 12px; color:var(--ink-2);}
 .team-version {padding:20px; margin-bottom:20px; overflow-wrap:anywhere;}
+.team-downloads {display:flex; flex-wrap:wrap; gap:10px; margin:12px 0;}
 .team-version p,.package-info p {margin:9px 0; line-height:1.65; color:var(--ink-2);}
 .package-info {max-width:100%; overflow-wrap:anywhere;}
 .package-info summary {padding:10px 0; cursor:pointer; color:var(--brand-700);}

@@ -265,19 +265,36 @@ async function send(submit: boolean) {
         </div>
         <template v-if="mode === 'file'">
           <label v-if="pickingFolder">
-            选择已获授权的 rendered 文件夹<input
-              type="file"
-              webkitdirectory
-              multiple
-              @change="selectFolder($event.target as HTMLInputElement)"
-            />
+            选择已获授权的 rendered 文件夹
+            <span class="file-picker" :class="{ disabled: busy }">
+              <span class="file-picker-btn">选择文件夹</span>
+              <span class="file-picker-name" :class="{ filled: folder.length > 0 }">
+                {{ folder.length ? `已选 ${folder.length} 个文件` : "未选择文件夹" }}
+              </span>
+              <input
+                type="file"
+                webkitdirectory
+                multiple
+                :disabled="busy"
+                @change="selectFolder($event.target as HTMLInputElement)"
+              />
+            </span>
           </label>
-          <label v-else
-            >选择已获授权的导出文件<input
-              type="file"
-              accept=".md,.zip,.jsonl"
-              @change="file = ($event.target as HTMLInputElement).files?.[0]"
-          /></label>
+          <label v-else>
+            选择已获授权的导出文件
+            <span class="file-picker" :class="{ disabled: busy }">
+              <span class="file-picker-btn">选择文件</span>
+              <span class="file-picker-name" :class="{ filled: !!file }">
+                {{ file ? file.name : "未选择文件" }}
+              </span>
+              <input
+                type="file"
+                accept=".md,.zip,.jsonl"
+                :disabled="busy"
+                @change="file = ($event.target as HTMLInputElement).files?.[0]"
+              />
+            </span>
+          </label>
           <button
             v-if="canPickFolder"
             class="text-button"

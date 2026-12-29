@@ -7,7 +7,7 @@
   "frontendDist": "../frontend/dist",
   "buildCommand": "pnpm --dir ../frontend build",
   "out": "build",
-  "icon": "../frontend/src/assets/icons/mika-source.png",
+  "icon": "../frontend/src/assets/icons/icon.png",
   "resources": [],
   "updates": {
     "publicKey": "1lrzm1qHE6saKJscB2Yu/tfDLzs2qU9KGXTMshqvoGw=",

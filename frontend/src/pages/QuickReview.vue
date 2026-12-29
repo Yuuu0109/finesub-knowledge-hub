@@ -223,12 +223,11 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
       <div v-else class="finish" role="status">
         <template v-if="busy">正在取题…</template>
         <template v-else-if="!error">
-          <h2>{{ deck.total ? "这一轮答完了" : "暂无需要你判断的改动" }}</h2>
-          <p>自己的提交会留给其他成员和管理员审核。</p>
+          <h2>{{ deck.total ? "本轮已审完" : "暂无待审内容" }}</h2>
           <button class="button primary" @click="go('contribute')">
             提交改动
           </button>
-          <button class="button" @click="go('releases')">查看团队版本</button>
+          <button class="button" @click="go('releases')">发布版本</button>
         </template>
       </div>
       <div v-if="card" class="answers">
@@ -245,9 +244,6 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
         </button>
       </div>
     </article>
-    <p class="hint">
-      选择后自动进入下一题。“不确定”会交给管理员核对，跳过只把题目放到这一组的末尾。
-    </p>
   </section>
 </template>
 

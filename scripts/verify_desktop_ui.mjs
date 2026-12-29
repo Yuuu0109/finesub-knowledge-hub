@@ -289,9 +289,7 @@ try {
   await page.evaluate(() => { location.hash = '#/quick'; });
   await page.getByLabel('访问口令', { exact: true }).fill('test-passphrase');
   await click('进入知识库');
-  await page.getByRole('heading', { name: '待确认', exact: true }).waitFor();
-  await click('工作台');
-  await page.getByRole('heading', { name: '工作台', exact: true }).waitFor();
+  await page.getByRole('heading', { name: '待审核', exact: true }).waitFor();
   await page.screenshot({ path: join(evidence, 'dashboard.png'), fullPage: true });
   await page.keyboard.press('Control+k');
   assert.equal(await page.getByRole('textbox', { name: '搜索知识库', exact: true }).evaluate(el => el === document.activeElement), true);

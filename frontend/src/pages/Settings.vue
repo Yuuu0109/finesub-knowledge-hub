@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { api, post, date, type User } from "../api";
+import { api, post, date, type User, type TeamInfo } from "../api";
 import { useApp } from "../context";
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
@@ -21,7 +21,10 @@ async function saveMemberName() {
 const newUser = ref({ username: "", name: "", password: "", role: "admin" }),
   password = ref({ current: "", password: "" }),
   logs = ref<any[]>([]),
-  auditPage = ref(1);
+  auditPage = ref(1),
+  teamList = ref<TeamInfo[]>([]),
+  newTeam = ref({ slug: "", name: "", profile: "finesub-0.9.0", passphrase: "" }),
+  teamOpen = ref(false);
 const actions: Record<string, string> = {
   "auth.login": "登录",
   "auth.password": "修改密码",
@@ -30,6 +33,16 @@ const actions: Record<string, string> = {
   "user.create": "创建账号",
   "user.update": "调整账号",
   "settings.update": "更新设置",
+  "team.create": "创建团队",
+  "team.update": "更新团队",
+  "team.passphrase": "更换团队口令",
+  "team.admins": "调整团队管理员",
+  "nonoka.download": "下载 Nonoka 包",
+  "merge.create": "新建汇总会话",
+  "merge.source.add": "导入汇总来源",
+  "merge.index": "执行确定性分桶",
+  "merge.proposal": "提交模型提案",
+  "merge.commit": "汇总结果入审",
   "import.upload": "上传知识",
   "import.confirm": "确认导入",
   "entry.revise": "修订正文",
@@ -116,6 +129,22 @@ async function loadAudit() {
     toast((e as Error).message, true);
   }
 }
+async function loadTeams() {
+  try {
+    teamList.value = await api<TeamInfo[]>("/teams");
+  } catch (e) {
+    toast((e as Error).message, true);
+  }
+}
+function createTeam() {
+  act(async () => {
+    await post("/teams", newTeam.value);
+    teamOpen.value = false;
+    newTeam.value = { slug: "", name: "", profile: "finesub-0.9.0", passphrase: "" };
+    await loadTeams();
+    toast("团队知识库已创建");
+  });
+}
 /** 日志详情按键值行展示，超长值截断，完整内容留在 title 里。 */
 function detailText(value: unknown) {
   const text = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
@@ -155,6 +184,15 @@ function detailTitle(value: unknown) {
         @click="tab = 'knowledge'"
       >
         知识库设置</button
+      ><button
+        v-if="user?.is_super_admin"
+        :class="{ active: tab === 'teams' }"
+        @click="
+          tab = 'teams';
+          loadTeams();
+        "
+      >
+        团队隔离</button
       ><button
         :class="{ active: tab === 'audit' }"
         @click="
@@ -255,6 +293,34 @@ function detailTitle(value: unknown) {
         </p>
         <button class="button primary" :disabled="busy">保存设置</button>
       </form>
+    </section>
+    <section v-else-if="tab === 'teams' && user?.is_super_admin" class="panel">
+      <div class="panel-heading">
+        <h2>团队知识库</h2>
+        <button class="button primary small" @click="teamOpen = true">
+          <Icon name="plus" :size="15" />新建团队
+        </button>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>标识</th>
+              <th>名称</th>
+              <th>规则</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="t in teamList" :key="t.id">
+              <td><code>{{ t.slug }}</code></td>
+              <td><strong>{{ t.name }}</strong><span v-if="t.current" class="tag">当前</span></td>
+              <td>{{ t.profile }}</td>
+              <td><span class="badge" :class="t.active ? 'approved' : 'rejected'">{{ t.active ? "启用" : "停用" }}</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </section>
     <section v-else class="panel">
       <div class="table-scroll">
@@ -391,4 +457,18 @@ function detailTitle(value: unknown) {
       </div>
     </form></Modal
   >
+  <Modal v-if="teamOpen" title="新建隔离团队" @close="teamOpen = false">
+    <form @submit.prevent="createTeam">
+      <label>团队标识<input v-model="newTeam.slug" required pattern="[a-z0-9][a-z0-9_-]{1,48}" placeholder="例如 team-b" autocomplete="off" /></label>
+      <label>团队名称<input v-model="newTeam.name" required maxlength="100" /></label>
+      <label>兼容规则<select v-model="newTeam.profile">
+        <option v-for="(value, key) in settings.profiles" :key="key" :value="key">{{ value.name }}</option>
+      </select></label>
+      <label>访问口令<input v-model="newTeam.passphrase" type="password" required minlength="10" maxlength="256" autocomplete="new-password" /></label>
+      <div class="modal-actions">
+        <button type="button" class="button" @click="teamOpen = false">取消</button>
+        <button class="button primary" :disabled="busy">创建团队</button>
+      </div>
+    </form>
+  </Modal>
 </template>

@@ -20,6 +20,9 @@ def test_homepage_and_production_assets():
             assert resource.status_code == 200
             expected = 'text/javascript' if path.endswith('.js') else 'text/css'
             assert resource.headers['content-type'].split(';')[0] == expected
+        assert client.get('/favicon.png').status_code == 200
+        assert client.get('/favicon.png').headers['content-type'].split(';')[0] == 'image/png'
+        assert client.get('/favicon.ico').status_code == 200
         assert client.get('/entries').status_code == 200
         assert client.get('/api/does-not-exist').status_code == 404
         assert client.get('/api').status_code == 404

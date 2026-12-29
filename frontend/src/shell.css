@@ -5,7 +5,7 @@ button { transition: background-color .16s ease, color .16s ease, border-color .
 button:active:not(:disabled) { filter: brightness(.97); }
 button:disabled { filter: none; }
 :focus-visible { outline: 2px solid var(--brand-600); outline-offset: 3px; }
-input, select, textarea { border-color: var(--line-1); }
+input, select, textarea, .file-picker { border-color: var(--line-1); }
 .button { min-height: 36px; box-shadow: var(--shadow-sm); font-weight: 500; }
 .button.primary { background: var(--brand-600); border-color: var(--brand-600); color: #fffefa; box-shadow: 0 2px 4px #66351614; }
 .button.primary:hover:not(:disabled) { background: var(--brand-700); border-color: var(--brand-700); }

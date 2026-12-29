@@ -5,6 +5,7 @@ import type { Release } from "../api";
 
 const props = defineProps<{ versions: Release[]; latest: Release }>();
 const checking = ref(false);
+const fileName = ref("");
 const digest = ref("");
 const error = ref("");
 const known = computed(() =>
@@ -16,6 +17,7 @@ const known = computed(() =>
   ),
 );
 async function check(file?: File) {
+  fileName.value = file?.name || "";
   if (!file || checking.value) return;
   checking.value = true;
   digest.value = error.value = "";
@@ -36,13 +38,19 @@ async function check(file?: File) {
     <p>
       选择以前下载的 ZIP，在本机计算校验值。文件不会上传，也不会写入知识库。
     </p>
-    <input
-      type="file"
-      accept=".zip"
-      aria-label="选择本机团队包"
-      :disabled="checking"
-      @change="check(($event.target as HTMLInputElement).files?.[0])"
-    />
+    <label class="file-picker" :class="{ disabled: checking }">
+      <span class="file-picker-btn">选择文件</span>
+      <span class="file-picker-name" :class="{ filled: !!fileName }">
+        {{ fileName || "未选择文件" }}
+      </span>
+      <input
+        type="file"
+        accept=".zip"
+        aria-label="选择本机团队包"
+        :disabled="checking"
+        @change="check(($event.target as HTMLInputElement).files?.[0])"
+      />
+    </label>
     <p role="status" class="check-result">
       <template v-if="checking">正在校验…</template>
       <template v-else-if="error">{{ error }}</template>

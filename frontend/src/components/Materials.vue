@@ -28,6 +28,7 @@ const url = ref(""),
 const result = ref<Info>(),
   chosen = ref<number[]>([]),
   title = ref(""),
+  fileName = ref(""),
   busy = ref(false),
   error = ref("");
 const group = ref<number>();
@@ -79,6 +80,7 @@ async function extract() {
   }
 }
 async function read(file?: File) {
+  fileName.value = file?.name || "";
   if (!file) return;
   if (file.size > 100000) {
     error.value = "请只选择相关的短文本或表格（100 KB 以内）";
@@ -114,12 +116,21 @@ async function read(file?: File) {
         placeholder="角色名：示例&#10;别名：小示例&#10;读音：しれい"
       />
     </label>
-    <label
-      >也可选择 UTF-8 资料<input
-        type="file"
-        accept=".txt,.html,.htm,.wiki"
-        @change="read(($event.target as HTMLInputElement).files?.[0])"
-    /></label>
+    <label>
+      也可选择 UTF-8 资料
+      <span class="file-picker" :class="{ disabled: busy }">
+        <span class="file-picker-btn">选择文件</span>
+        <span class="file-picker-name" :class="{ filled: !!fileName }">
+          {{ fileName || "未选择文件" }}
+        </span>
+        <input
+          type="file"
+          accept=".txt,.html,.htm,.wiki"
+          :disabled="busy"
+          @change="read(($event.target as HTMLInputElement).files?.[0])"
+        />
+      </span>
+    </label>
     <label
       >许可与署名<input
         v-model.trim="attribution"

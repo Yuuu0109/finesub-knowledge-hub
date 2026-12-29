@@ -21,27 +21,32 @@ type Row = Entry & {
   }[];
 };
 type Queue = { total: number; risk: number; count: number; items: Row[] };
+
 const { go, toast } = useApp();
 const data = ref<Queue>({ total: 0, risk: 0, count: 0, items: [] });
 const scope = ref("all"),
   page = ref(1),
   busy = ref(false),
   error = ref("");
-const current = ref<Row | null>(null),
-  mode = ref(""),
-  reason = ref(""),
-  draft = ref("");
+const editing = ref<Row | null>(null),
+  draft = ref(""),
+  editReason = ref("");
+const returning = ref<string>(""),
+  returnReason = ref("");
 const selected = ref<string[]>([]);
-const normal = computed(() => data.value.items.filter((r) => !r.risks.length));
+
+const canSelect = (r: Row) => !r.errors.length && !r.risks.includes("发布基线冲突");
+const selectable = computed(() => data.value.items.filter(canSelect));
 const chosen = computed(() =>
-  normal.value.filter((r) => selected.value.includes(r.id)),
+  selectable.value.filter((r) => selected.value.includes(r.id)),
 );
 const filters = computed(() => [
   { id: "all", label: "全部", count: data.value.total },
-  { id: "risk", label: "需详审", count: data.value.risk },
-  { id: "normal", label: "可批量", count: data.value.total - data.value.risk },
+  { id: "risk", label: "有提示", count: data.value.risk },
+  { id: "normal", label: "无提示", count: data.value.total - data.value.risk },
 ]);
 const target = (row: Row) => ({ id: row.id, stamp: row.stamp });
+
 async function run(fn: () => Promise<void>) {
   if (busy.value) return;
   busy.value = true;
@@ -54,6 +59,7 @@ async function run(fn: () => Promise<void>) {
     busy.value = false;
   }
 }
+
 async function reload(): Promise<void> {
   const result = await api<Queue>(
     "/quick/queue?scope=" + scope.value + "&page=" + page.value,
@@ -64,7 +70,10 @@ async function reload(): Promise<void> {
   }
   data.value = result;
   selected.value = [];
+  returning.value = "";
+  returnReason.value = "";
 }
+
 function filter(id: string, p = 1) {
   scope.value = id;
   page.value = p;
@@ -73,59 +82,79 @@ function filter(id: string, p = 1) {
     window.scrollTo(0, 0);
   });
 }
-function open(row: Row, action: string) {
-  current.value = row;
-  reason.value = "";
-  draft.value = "";
-  if (action === "edit") {
-    run(async () => {
-      const detail = await api<Detail>(
-        "/entries/" + row.entry_id + "?revision_id=" + row.id,
-      );
-      if (detail.entry.current_revision !== row.id)
-        throw Error("已有新修订，请刷新");
-      draft.value = detail.entry.content;
-      mode.value = action;
-    });
-  } else mode.value = action;
-}
-function submit() {
+
+function quickDecide(row: Row, action: "approved" | "needs_changes", reason = "") {
   run(async () => {
-    if (mode.value === "bulk") {
-      await post("/quick/bulk", { items: chosen.value.map(target) });
-      toast("原生校验通过，已确认 " + chosen.value.length + " 项");
-    } else if (current.value) {
-      await post("/quick/final", {
-        ...target(current.value),
-        action: mode.value === "return" ? "needs_changes" : "approved",
-        reason: reason.value,
-        content: mode.value === "edit" ? draft.value : undefined,
-      });
-      toast(mode.value === "return" ? "已退回" : "已确认，可在发布版本中选择");
-    }
-    close();
+    await post("/quick/final", { ...target(row), action, reason });
+    toast(action === "approved" ? "已通过" : "已退回");
     await reload();
   });
 }
-function close() {
-  current.value = null;
-  mode.value = "";
+
+function openEdit(row: Row) {
+  run(async () => {
+    const detail = await api<Detail>(
+      "/entries/" + row.entry_id + "?revision_id=" + row.id,
+    );
+    if (detail.entry.current_revision !== row.id)
+      throw Error("已有新修订，请刷新");
+    editing.value = row;
+    draft.value = detail.entry.content;
+    editReason.value = "";
+  });
 }
+
+function saveEdit() {
+  if (!editing.value) return;
+  const row = editing.value;
+  run(async () => {
+    await post("/quick/final", {
+      ...target(row),
+      action: "approved",
+      reason: editReason.value,
+      content: draft.value,
+    });
+    editing.value = null;
+    toast("已修改并通过");
+    await reload();
+  });
+}
+
+function bulkApprove(publishNow: boolean) {
+  if (!chosen.value.length) return;
+  run(async () => {
+    const res = await post<{ approved: number; release_id?: string | null }>("/quick/bulk", {
+      items: chosen.value.map(target),
+      allow_risks: true,
+      publish: publishNow,
+    });
+    if (publishNow && res.release_id) {
+      toast(`已通过 ${res.approved} 项并创建发布`);
+      go("releases");
+      return;
+    }
+    toast(`已批量通过 ${res.approved} 项`);
+    await reload();
+  });
+}
+
 onMounted(() => run(reload));
 </script>
 
 <template>
   <section class="triage">
     <div class="page-heading">
-      <h1>待确认</h1>
+      <h1>待审核</h1>
       <div class="tools">
         <button class="button" :disabled="busy" @click="run(reload)">
           <Icon name="refresh" :size="16" />刷新
         </button>
-        <button class="button primary" @click="go('releases')">去发布</button>
+        <button class="button" @click="go('contribute')">导入与汇总</button>
+        <button class="button primary" @click="go('releases')">发布版本</button>
       </div>
     </div>
-    <nav aria-label="筛选待确认项" class="filters">
+
+    <nav aria-label="筛选待审项" class="filters">
       <button
         v-for="f in filters"
         :key="f.id"
@@ -136,41 +165,54 @@ onMounted(() => run(reload));
         {{ f.label }} <b>{{ f.count }}</b>
       </button>
     </nav>
+
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <p v-if="!data.items.length && !error" role="status" class="panel empty">
       {{
         busy
           ? "正在读取…"
           : data.total
-            ? "此筛选下没有待处理项"
-            : "待审队列已清空"
+            ? "此筛选下暂无待审项"
+            : "暂无待审核内容"
       }}
     </p>
-    <div v-if="normal.length" class="bar">
-      <label class="checkbox-label"
-        ><input
+
+    <div v-if="selectable.length" class="bar">
+      <label class="checkbox-label">
+        <input
           type="checkbox"
-          :checked="chosen.length === normal.length"
+          :checked="chosen.length === selectable.length && selectable.length > 0"
           :disabled="busy"
           @change="
             selected =
-              chosen.length === normal.length ? [] : normal.map((r) => r.id)
+              chosen.length === selectable.length ? [] : selectable.map((r) => r.id)
           "
-        />本页可批量项</label
-      >
-      <button
-        class="button primary"
-        :disabled="busy || !!error || !chosen.length"
-        @click="mode = 'bulk'"
-      >
-        核对摘要 · {{ chosen.length }}
-      </button>
+        />
+        全选本页（{{ chosen.length }}/{{ selectable.length }}）
+      </label>
+      <div class="tools">
+        <button
+          class="button"
+          :disabled="busy || !!error || !chosen.length"
+          @click="bulkApprove(false)"
+        >
+          批量通过 · {{ chosen.length }}
+        </button>
+        <button
+          class="button primary"
+          :disabled="busy || !!error || !chosen.length"
+          @click="bulkApprove(true)"
+        >
+          通过并发布 · {{ chosen.length }}
+        </button>
+      </div>
     </div>
+
     <article v-for="r in data.items" :key="r.id" class="panel task">
       <header>
         <div class="subject">
           <input
-            v-if="!r.risks.length"
+            v-if="canSelect(r)"
             type="checkbox"
             :aria-label="'选择 ' + r.title"
             :value="r.id"
@@ -179,154 +221,115 @@ onMounted(() => run(reload));
           />
           <h2>{{ r.title }}</h2>
           <small>{{ labels[r.category] }} · v{{ r.number }}</small>
+          <span v-if="r.operation === 'delete'" class="badge rejected">拟删除</span>
         </div>
         <button class="text-button" @click="go('review', r.entry_id)">
           详情 <Icon name="arrow" :size="14" />
         </button>
       </header>
-      <div class="tags">
-        <span v-for="risk in r.risks" :key="risk" class="badge needs_changes">{{
-          risk
-        }}</span>
+
+      <div v-if="r.risks.length" class="tags">
+        <span v-for="risk in r.risks" :key="risk" class="badge needs_changes">{{ risk }}</span>
       </div>
       <p v-for="err in r.errors" :key="err" class="form-error">{{ err }}</p>
+
       <Comparison
-        v-for="row in r.rows.slice(0, r.risks.length ? 2 : 5)"
+        v-for="row in r.rows.slice(0, 4)"
         :key="row.part"
         :row="row"
         compact
       />
-      <details v-if="r.risks.length && r.rows.length > 2">
-        <summary>其余 {{ r.rows.length - 2 }} 处差异</summary>
+      <details v-if="r.rows.length > 4">
+        <summary>展开其余 {{ r.rows.length - 4 }} 处改动</summary>
         <Comparison
-          v-for="row in r.rows.slice(2)"
+          v-for="row in r.rows.slice(4)"
           :key="row.part"
           :row="row"
           compact
         />
       </details>
-      <p class="source">来源 · {{ r.source || "未附证据" }}</p>
+
+      <p v-if="r.source" class="source">来源 · {{ r.source }}</p>
       <p v-for="(v, i) in r.comments" :key="i" class="warn">
         {{ r.rows.find((x) => x.part === v.part)?.section }} ·
-        {{
-          v.choice === "issue"
-            ? "有问题"
-            : v.choice === "unsure"
-              ? "不确定"
-              : "正确"
-        }}
+        {{ v.choice === "issue" ? "有问题" : v.choice === "unsure" ? "不确定" : "正确" }}
         {{ v.reason }}
       </p>
+
+      <div v-if="returning === r.id" class="inline-return">
+        <input
+          v-model="returnReason"
+          maxlength="500"
+          placeholder="退回说明（选填）"
+          @keydown.enter.prevent="quickDecide(r, 'needs_changes', returnReason)"
+        />
+        <button class="button small" :disabled="busy" @click="returning = ''">取消</button>
+        <button class="button small primary" :disabled="busy" @click="quickDecide(r, 'needs_changes', returnReason)">
+          确认退回
+        </button>
+      </div>
+
       <footer>
-        <small v-if="r.ok + r.issue + r.unsure"
-          >独立反馈 · 正确 {{ r.ok }} / 有问题 {{ r.issue }} / 不确定
-          {{ r.unsure }}</small
-        >
-        <small v-else>暂无独立反馈，可直接裁决</small>
+        <small v-if="r.ok + r.issue + r.unsure">
+          反馈 · 正确 {{ r.ok }} / 有问题 {{ r.issue }} / 不确定 {{ r.unsure }}
+        </small>
+        <small v-else></small>
         <div class="tools">
-          <button class="button" :disabled="busy" @click="open(r, 'return')">
+          <button
+            class="button"
+            :disabled="busy"
+            @click="returning = returning === r.id ? '' : r.id; returnReason = ''"
+          >
             退回
           </button>
           <button
             v-if="r.operation !== 'delete' && !r.group_id"
             class="button"
             :disabled="busy"
-            @click="open(r, 'edit')"
+            @click="openEdit(r)"
           >
-            修改
+            编辑
           </button>
           <button
             class="button primary"
-            :disabled="busy || !!error || !!r.errors.length"
-            @click="open(r, 'approve')"
+            :disabled="busy || !!error || !canSelect(r)"
+            @click="quickDecide(r, 'approved')"
           >
-            确认此项
+            通过
           </button>
         </div>
       </footer>
     </article>
+
     <div v-if="data.count > 20" class="tools">
-      <button
-        class="button"
-        :disabled="busy || page <= 1"
-        @click="filter(scope, page - 1)"
-      >
+      <button class="button" :disabled="busy || page <= 1" @click="filter(scope, page - 1)">
         上一页
       </button>
       {{ page }} / {{ Math.ceil(data.count / 20) }}
-      <button
-        class="button"
-        :disabled="busy || page * 20 >= data.count"
-        @click="filter(scope, page + 1)"
-      >
+      <button class="button" :disabled="busy || page * 20 >= data.count" @click="filter(scope, page + 1)">
         下一页
       </button>
     </div>
-    <Modal
-      v-if="mode"
-      :busy="busy"
-      :title="
-        mode === 'bulk'
-          ? '批量确认 · ' + chosen.length + ' 项'
-          : current?.title || '处理改动'
-      "
-      @close="close"
-    >
-      <template v-if="mode === 'bulk'">
-        <p>将用原生引擎校验选中内容。任何一项失败，整批保留待审状态。</p>
-        <section v-for="r in chosen" :key="r.id" class="summary">
-          <strong>{{ r.title }}</strong> · {{ r.source }}
-          <Comparison v-for="p in r.rows" :key="p.part" :row="p" compact />
-        </section>
-      </template>
-      <template v-else-if="current">
-        <p class="warn">{{ current.risks.join(" · ") }}</p>
-        <template v-if="mode === 'edit'">
-          <p>修改后会创建新修订，旧票仅保留在历史记录中。</p>
-          <textarea v-model="draft" rows="13" aria-label="修改正文" />
-        </template>
-        <template v-else-if="mode === 'approve'">
-          <Comparison
-            v-for="p in current.rows"
-            :key="p.part"
-            :row="p"
-            compact
-          />
-        </template>
-        <p class="source">{{ current.source || "未附证据" }}</p>
-        <input
-          v-model="reason"
-          placeholder="给提交者的说明（选填）"
-          maxlength="500"
-          aria-label="裁决说明"
-        />
-      </template>
+
+    <Modal v-if="editing" :busy="busy" :title="editing.title" @close="editing = null">
+      <textarea v-model="draft" rows="15" aria-label="修改正文" />
+      <input
+        v-model="editReason"
+        placeholder="备注（选填）"
+        maxlength="500"
+        aria-label="修改备注"
+      />
       <p v-if="error" role="alert" class="form-error">{{ error }}</p>
       <div class="confirm">
-        <button class="button" :disabled="busy" @click="close">取消</button>
-        <button
-          class="button primary"
-          :disabled="busy || (mode === 'edit' && !draft.trim())"
-          @click="submit"
-        >
-          {{
-            busy
-              ? "处理中…"
-              : mode === "bulk"
-                ? "校验并确认所选"
-                : mode === "return"
-                  ? "确认退回"
-                  : mode === "edit"
-                    ? "修改并确认"
-                    : current?.operation === "delete"
-                      ? "确认删除提案"
-                      : "最终确认"
-          }}
+        <button class="button" :disabled="busy" @click="editing = null">取消</button>
+        <button class="button primary" :disabled="busy || !draft.trim()" @click="saveEdit">
+          {{ busy ? "保存中…" : "保存并通过" }}
         </button>
       </div>
     </Modal>
   </section>
 </template>
+
 <style scoped>
 .triage {
   max-width: 1020px;
@@ -340,7 +343,8 @@ onMounted(() => run(reload));
 header,
 footer,
 .bar,
-.confirm {
+.confirm,
+.inline-return {
   display: flex;
   gap: 9px;
   align-items: center;
@@ -356,10 +360,15 @@ footer,
   gap: 5px;
 }
 .filters button {
-  padding: 10px 15px;
+  padding: 9px 14px;
   border: 1px solid transparent;
   border-radius: var(--r-md);
+  background: transparent;
   color: var(--ink-2);
+}
+.filters button:hover:not(:disabled):not([aria-pressed="true"]) {
+  background: var(--surface-3);
+  color: var(--ink-1);
 }
 .filters button[aria-pressed="true"] {
   background: var(--brand-50);
@@ -376,72 +385,66 @@ footer,
   z-index: 3;
   padding: 10px 0;
 }
-.task,
-.summary {
+.task {
   margin-bottom: 16px;
-  padding: 20px;
+  padding: 18px 20px;
 }
 .task h2 {
-  font-size: 19px;
-  line-height: 1.5;
-}
-.summary {
-  padding: 14px 0;
-  border-bottom: 1px solid var(--line-1);
+  font-size: 18px;
+  line-height: 1.45;
 }
 .source,
 small {
   color: var(--ink-3);
   font-size: 13px;
-  line-height: 1.7;
+  line-height: 1.6;
   white-space: pre-line;
 }
 .source,
 .tags,
 .warn {
-  margin: 10px 0;
+  margin: 8px 0;
 }
 .warn {
   color: var(--amber-600);
 }
+.inline-return {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line-1);
+}
+.inline-return input {
+  flex: 1;
+  min-width: 180px;
+}
 footer,
 .confirm {
   border-top: 1px solid var(--line-1);
-  padding-top: 14px;
-  margin-top: 14px;
+  padding-top: 12px;
+  margin-top: 12px;
 }
 .confirm {
   justify-content: flex-end;
 }
 .empty {
-  padding: 50px 20px;
+  padding: 48px 20px;
   text-align: center;
 }
 summary {
   cursor: pointer;
-  padding: 8px 0;
+  padding: 6px 0;
   color: var(--brand-700);
 }
 textarea {
   width: 100%;
-  margin: 12px 0;
+  margin: 10px 0;
 }
 @media (max-width: 620px) {
   .filters button {
-    padding: 10px 8px;
-  }
-  .filters b {
-    margin-left: 1px;
+    padding: 9px 8px;
   }
   .task {
     padding: 14px;
-  }
-  .tools {
-    gap: 6px;
-  }
-  .tools .button {
-    min-height: 42px;
-    padding: 7px 11px;
   }
   footer .tools {
     width: 100%;
