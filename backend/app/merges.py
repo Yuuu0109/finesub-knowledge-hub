@@ -186,6 +186,36 @@ async def add_source(
     return {'id': src.id, 'code': code, 'docs': len(docs), 'source_kind': src.source_kind, 'notices': meta.get('notices', [])}
 
 
+def _source_docs(db, ms, paths=None):
+    sources = {s.id: s for s in db.scalars(select(MergeSource).where(MergeSource.session_id == ms.id)).all()}
+    if not sources:
+        raise HTTPException(422, '请先添加至少一份知识库来源')
+    query = select(MergeSourceDoc).where(MergeSourceDoc.session_id == ms.id)
+    if paths is not None:
+        query = query.where(MergeSourceDoc.raw_path.in_(paths))
+    return [{
+        'source_id': d.source_id, 'source_code': sources[d.source_id].code,
+        'label': sources[d.source_id].label, 'trust_tier': sources[d.source_id].trust_tier,
+        'category': d.category, 'raw_path': d.raw_path, 'title': d.title, 'kind': d.kind,
+        'aliases': d.aliases, 'content': d.raw_content, 'parsed_rows': d.parsed_rows_json,
+        'intro': merge_engine._extract_rows_with_lines(d.raw_content)[0],
+        'unstructured': d.unstructured,
+    } for d in db.scalars(query)]
+
+
+def _new_unit(ms, item):
+    return MergeUnit(
+        session_id=ms.id, team_id=ms.team_id, cluster_key=item['cluster_key'],
+        category=item['category'], target_entry_id=item['target_entry_id'],
+        target_path=item['target_path'], kind_hint=item['kind_hint'],
+        bucket=item['bucket'], unit_stamp=item['unit_stamp'],
+        evidence_pool_json=item['evidence_pool'], conflicts_json=item['conflicts'],
+        candidates_json=item['candidates'], line_provenance_json=item['line_provenance'],
+        deterministic_draft=item['deterministic_draft'], final_content=item['final_content'],
+        ai_status=item['ai_status'], status=item['status'],
+    )
+
+
 @router.post('/{session_id}/index')
 def run_index(session_id: str, request: Request, user=manager, db=session_dep):
     """Run Stage-1 deterministic clustering, union-only merge, conflict detection & 4-bucket classification."""
@@ -196,34 +226,13 @@ def run_index(session_id: str, request: Request, user=manager, db=session_dep):
         raise HTTPException(409, '该会话已提交入审')
     ms.base_release_id = ws.latest_release
     ms.profile = ws.profile
-    sources = {s.id: s for s in db.scalars(select(MergeSource).where(MergeSource.session_id == ms.id)).all()}
-    if not sources:
-        raise HTTPException(422, '请先添加至少一份知识库来源')
-    docs_rows = db.scalars(select(MergeSourceDoc).where(MergeSourceDoc.session_id == ms.id)).all()
-    source_docs = [{
-        'source_id': d.source_id, 'source_code': sources[d.source_id].code,
-        'label': sources[d.source_id].label, 'trust_tier': sources[d.source_id].trust_tier,
-        'category': d.category, 'raw_path': d.raw_path, 'title': d.title, 'kind': d.kind,
-        'aliases': d.aliases, 'content': d.raw_content, 'parsed_rows': d.parsed_rows_json,
-        'intro': merge_engine._extract_rows_with_lines(d.raw_content)[0],
-        'unstructured': d.unstructured,
-    } for d in docs_rows]
+    source_docs = _source_docs(db, ms)
 
     baseline = _baseline_docs(db, team_id, ms.base_release_id)
     built = merge_engine.build_merge_units(baseline, source_docs, ms.profile)
 
     db.execute(delete(MergeUnit).where(MergeUnit.session_id == ms.id))
-    for item in built:
-        db.add(MergeUnit(
-            session_id=ms.id, team_id=team_id, cluster_key=item['cluster_key'],
-            category=item['category'], target_entry_id=item['target_entry_id'],
-            target_path=item['target_path'], kind_hint=item['kind_hint'],
-            bucket=item['bucket'], unit_stamp=item['unit_stamp'],
-            evidence_pool_json=item['evidence_pool'], conflicts_json=item['conflicts'],
-            candidates_json=item['candidates'], line_provenance_json=item['line_provenance'],
-            deterministic_draft=item['deterministic_draft'], final_content=item['final_content'],
-            ai_status=item['ai_status'], status=item['status'],
-        ))
+    db.add_all(_new_unit(ms, item) for item in built)
     needs_ai = any(item['ai_status'] == 'pending' for item in built)
     ms.status = 'analyzing' if needs_ai else 'ready'
     ms.stats_json = {'total_units': len(built), 'buckets': dict(Counter(u['bucket'] for u in built))}
@@ -261,7 +270,7 @@ def lease_tasks(session_id: str, body: LeaseRequest, request: Request, user=mana
     candidates = db.scalars(select(MergeUnit).where(
         MergeUnit.session_id == ms.id,
         MergeUnit.bucket.in_(body.buckets),
-        MergeUnit.status != 'committed',
+        MergeUnit.status == 'open',
     ).order_by(MergeUnit.bucket, MergeUnit.target_path)).all()
 
     leased = []
@@ -304,17 +313,32 @@ def submit_proposal(session_id: str, unit_id: str, body: ProposalPayload, reques
         raise HTTPException(404, '合并单元不存在')
     if unit.unit_stamp != body.unit_stamp:
         raise HTTPException(409, '合并单元输入已变化，请重新拉取任务')
+    if unit.status in ('committed', 'skipped') or unit.ai_status == 'completed':
+        raise HTTPException(409, '该词条已处理，请刷新后查看')
 
     baseline_map = _baseline_docs(db, team_id, ms.base_release_id)
     base_content = baseline_map.get(unit.target_path, {}).get('content')
+    view = _unit_view(unit)
     try:
-        applied = merge_engine.apply_ai_proposal({
-            'target_path': unit.target_path,
-            'category': unit.category,
-            'evidence_pool': unit.evidence_pool_json,
-            'deterministic_draft': unit.deterministic_draft,
-            'line_provenance': unit.line_provenance_json,
-        }, body.proposal, ms.profile, baseline_content=base_content)
+        applied = merge_engine.apply_ai_proposal(view, body.proposal, ms.profile, baseline_content=base_content)
+        if applied.get('entity_verdict') == 'distinct':
+            paths = {s['raw_path'] for c in unit.candidates_json for s in c['sources']}
+            parts = merge_engine.split_distinct(view, baseline_map, _source_docs(db, ms, paths), ms.profile)
+            if parts:
+                # The mixed draft must no longer be addressable or confirmable.
+                db.delete(unit)
+                db.flush()
+                separated = [_new_unit(ms, part) for part in parts]
+                for part in separated:
+                    part.ai_status = 'completed'
+                    part.ai_proposal_json = {'entity_decision': {'verdict': 'distinct'}, 'split_from': unit.id}
+                    part.ai_provider_meta_json = body.provider_meta
+                db.add_all(separated)
+                db.flush()
+                ms.updated_at = now()
+                audit(db, user, 'merge.proposal', unit.id, team_id=team_id, session_id=ms.id,
+                      split_into=[part.id for part in separated])
+                return {'accepted': True, 'repairable_errors': [], 'unit': _unit_view(separated[0])}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -328,14 +352,27 @@ def submit_proposal(session_id: str, unit_id: str, body: ProposalPayload, reques
     unit.final_content = applied['rendered']
     unit.line_provenance_json = applied['line_provenance']
     unit.absorb_paths_json = applied['absorb_paths']
-    unit.ai_proposal_json = {**body.proposal, 'unresolved_choices': applied['unresolved_choices']}
+    unit.ai_proposal_json = {**body.proposal, 'unresolved_choices': applied['unresolved_choices'],
+                             'reviewed_by': None}
     unit.ai_provider_meta_json = body.provider_meta
     unit.ai_status = 'completed'
     unit.status = 'open' if applied['unresolved_choices'] else 'ready'
+    if applied.get('entity_verdict'):
+        unit.conflicts_json = [*unit.conflicts_json, *applied['unresolved_choices']]
     ms.updated_at = now()
     audit(db, user, 'merge.proposal', unit.id, team_id=team_id, session_id=ms.id,
           provider=body.provider_meta.get('engine', ''), unresolved=len(applied['unresolved_choices']))
     return {'accepted': True, 'repairable_errors': [], 'unit': _unit_view(unit)}
+
+
+def _needs_manual_review(unit):
+    if any(c.get('kind') == 'entity' for c in unit.conflicts_json):
+        return True
+    # Older sessions could mark a mixed draft ready without recording a choice.
+    proposal = unit.ai_proposal_json
+    decision = proposal.get('entity_decision') or {}
+    return (unit.bucket == 'entity_ambiguity' and unit.ai_status == 'completed'
+            and decision.get('verdict') != 'same_entity' and not proposal.get('reviewed_by'))
 
 
 @router.patch('/{session_id}/units/{unit_id}/resolve')
@@ -359,8 +396,13 @@ def resolve_unit(session_id: str, unit_id: str, body: ResolveUnitPayload, reques
         if errors:
             raise HTTPException(422, '；'.join(errors))
         unit.final_content = body.content
+        if unit.ai_status == 'completed':
+            unit.ai_proposal_json = {**unit.ai_proposal_json, 'reviewed_by': user.id}
+        unit.conflicts_json = [c for c in unit.conflicts_json if c.get('kind') != 'entity']
         unit.status = 'ready'
     else:
+        if _needs_manual_review(unit):
+            raise HTTPException(409, '请先查看并编辑词条，核对后再保存')
         baseline_map = _baseline_docs(db, team_id, ms.base_release_id)
         _, errors = compat.validate(unit.target_path, unit.final_content, ms.profile,
                                     baseline=baseline_map.get(unit.target_path, {}).get('content'))
@@ -412,6 +454,8 @@ def commit_session(session_id: str, body: CommitSessionPayload, request: Request
     approved_count = 0
 
     for unit in units:
+        if _needs_manual_review(unit):
+            raise HTTPException(409, f'请先查看并编辑「{unit.target_path}」，核对后再保存')
         content = unit.final_content or unit.deterministic_draft
         _, errors = compat.validate(unit.target_path, content, ws.profile,
                                     baseline=baseline_map.get(unit.target_path, {}).get('content'))

@@ -134,6 +134,40 @@ def test_cloud_sync_exhausts_each_unit_once_and_reaches_later_batches():
     assert [u['target_path'] for u in retry['leased']] == ['streamer/Alpha.md']
 
 
+def test_local_fusion_keeps_distinct_subjects_separate_and_uncertain_baseline_intact(tmp_path, monkeypatch):
+    team = tmp_path / 'team.zip'
+    baseline = {'common/晴海.md': '# 晴海\n团队简介\n## 档案\n- [生日] 春天\n'}
+    team.write_bytes(compat.make_zip(baseline))
+    monkeypatch.setattr(nonoka_slots, 'verify_nonoka_bundle', lambda *_: ({'profile': 'finesub-0.9.0'}, {}))
+    monkeypatch.setattr(nonoka_slots, '_load_bundle_docs', lambda _: baseline)
+    personal = {
+        'common/晴海!.md': '# 晴海!\n个人简介\n## 档案\n- [爱好] 足球\n',
+        'common/松-林.md': '# 松-林\n作品\n## 档案\n- [地点] 北京\n',
+        'common/松林.md': '# 松林\n角色\n## 档案\n- [爱好] 音乐\n',
+    }
+    monkeypatch.setattr(nonoka_slots, 'cmd_extract_source', lambda _, out, **kw: out.write_bytes(compat.make_zip(personal)))
+    fused = {}
+
+    def compile_bundle(profile, docs, **kwargs):
+        fused.update(docs)
+        return b'test', {'subjects': len(docs)}
+
+    monkeypatch.setattr(native, 'build_nonoka_bundle', compile_bundle)
+
+    class Provider(local_runner.RunnerProvider):
+        def invoke(self, task, repair_errors=None):
+            verdict = 'uncertain' if task['target_path'] in baseline else 'distinct'
+            return {'entity_decision': {'verdict': verdict}, 'operations': []}, {}
+
+    result = local_runner.run_local_merge(team, tmp_path, provider=Provider(), finesub_src=tmp_path,
+                                          out_bundle=tmp_path / 'out.zip')
+    assert fused['common/晴海.md']['content'] == baseline['common/晴海.md']
+    assert 'common/晴海!.md' not in fused
+    assert '北京' in fused['common/松-林.md']['content'] and '音乐' not in fused['common/松-林.md']['content']
+    assert '音乐' in fused['common/松林.md']['content'] and '北京' not in fused['common/松林.md']['content']
+    assert [item['path'] for item in result['ai']['unresolved_conflicts']] == ['common/晴海.md']
+
+
 @pytest.mark.skipif(not _has_nonoka_fixture(), reason='Requires local Nonoka 0.10.0 finesub-knowledge fixture')
 def test_local_merge_fuses_team_bundle_with_private_personal_nonoka_library(tmp_path, monkeypatch):
     monkeypatch.setenv('REVIEW_FS09_SRC', str(NONOKA_SRC))

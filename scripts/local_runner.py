@@ -13,6 +13,7 @@ Security guarantees:
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import ctypes
 from ctypes import wintypes
 import json
@@ -574,7 +575,9 @@ def run_local_merge(
         ai_summary = {'units_total': len(units), 'ai_processed': 0, 'ai_skipped_no_provider': 0,
                       'unresolved_conflicts': []}
 
-        for unit in units:
+        pending = deque(units)
+        while pending:
+            unit = pending.popleft()
             content = unit['deterministic_draft']
             target_path = unit['target_path']
             if unit['ai_status'] == 'pending':
@@ -596,6 +599,14 @@ def run_local_merge(
                             target_path = applied['target_path']
                             content = applied['rendered']
                             ai_summary['ai_processed'] += 1
+                            if applied.get('entity_verdict') == 'distinct':
+                                parts = merge_engine.split_distinct(unit, baseline_docs, source_docs, profile)
+                                if parts:
+                                    pending.extend(parts)
+                                    content = None
+                                    break
+                            if applied.get('entity_verdict'):
+                                content = None  # Keep the published copy until a human resolves the ambiguity.
                             if applied['unresolved_choices']:
                                 ai_summary['unresolved_conflicts'].append({
                                     'path': target_path, 'choices': applied['unresolved_choices'],
@@ -608,6 +619,8 @@ def run_local_merge(
                         ai_summary['unresolved_conflicts'].append({'path': target_path, 'conflicts': unit['conflicts']})
 
             # Only include documents that validate cleanly under the target profile (never corrupt Nonoka store)
+            if content is None:
+                continue
             _, val_errors = compat.validate(target_path, content, profile,
                                             baseline=baseline_docs.get(target_path, {}).get('content'))
             if not val_errors:

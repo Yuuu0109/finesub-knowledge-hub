@@ -416,7 +416,8 @@ def _render_document(title: str, intro: str, section_rows: dict[str, list[str]],
     return '\n'.join(lines).strip() + '\n'
 
 
-def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], profile: str) -> list[dict]:
+def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], profile: str, *,
+                      exact_only: bool = False) -> list[dict]:
     """Run Stage-1 deterministic clustering, union-only merge, conflict detection and 4-bucket classification."""
     # Build lookup indexes from baseline docs
     base_by_path: dict[str, dict] = {}
@@ -474,6 +475,12 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
     for doc in source_docs:
         cat = doc['category']
         title = doc['title']
+        if exact_only:
+            path = f'{cat}/{title}.md'
+            base_path = path if path in base_by_path else None
+            ck = ('base:' if base_path else 'new:') + path.casefold()
+            ensure_cluster(ck, cat, path, base_path)['source_docs'].append(doc)
+            continue
         ek = exact_key(title)
         fk = fuzzy_key(title)
         doc_aliases = _split_aliases(doc.get('aliases', ''))
@@ -744,6 +751,17 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
     return units
 
 
+def split_distinct(unit: dict, baseline_docs: dict, source_docs: list[dict], profile: str) -> list[dict]:
+    """Rebuild only the original sources of this cluster, without another fuzzy match."""
+    refs = {(s['source_id'], s['raw_path']) for c in unit['candidates'] for s in c['sources']}
+    docs = [d for d in source_docs if (d['source_id'], d['raw_path']) in refs]
+    paths = {f'{d["category"]}/{d["title"]}.md' for d in docs}
+    if len({p.casefold() for p in paths | {unit['target_path']}}) < 2:
+        return []  # Identical names cannot be separated safely without a human.
+    bases = {path: baseline_docs[path] for path in paths if path in baseline_docs}
+    return build_merge_units(bases, docs, profile, exact_only=True)
+
+
 def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content: str | None = None) -> dict:
     """Zero-trust validation and deterministic rendering of a Runner AI proposal.
 
@@ -764,8 +782,23 @@ def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content
     title = PurePosixPath(target_path).stem
     absorb_paths: list[str] = []
 
-    entity_decision = proposal.get('entity_decision')
-    if isinstance(entity_decision, dict) and entity_decision.get('verdict') == 'same_entity':
+    entity_decision = proposal.get('entity_decision') or {}
+    if not isinstance(entity_decision, dict):
+        raise ValueError('词条判断格式有误')
+    verdict = entity_decision.get('verdict')
+    if verdict is None and unit.get('bucket') == 'entity_ambiguity':
+        verdict = 'uncertain'
+    if verdict not in (None, 'same_entity', 'distinct', 'uncertain'):
+        raise ValueError('无法识别词条判断结果')
+    if verdict in ('distinct', 'uncertain'):
+        # Never apply operations written against mixed evidence. The caller can
+        # split distinct sources, otherwise the draft is for manual review only.
+        choice = {'kind': 'entity', 'section': '请核对', 'key': '是否为同一词条',
+                  'requires_human_choice': True, 'options': []}
+        return {'target_path': target_path, 'entity_verdict': verdict, 'absorb_paths': [],
+                'rendered': unit['deterministic_draft'], 'line_provenance': unit.get('line_provenance', []),
+                'validation_errors': [], 'unresolved_choices': [choice]}
+    if verdict == 'same_entity':
         canonical = _sanitize_title(str(entity_decision.get('canonical_title') or title))
         title = canonical
         target_path = f'{category}/{title}.md'

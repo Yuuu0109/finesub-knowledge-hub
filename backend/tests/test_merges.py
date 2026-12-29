@@ -2,6 +2,7 @@
 import pytest
 
 from app import compat
+from app.db import MergeUnit, Session
 from test_contributions import send, stamps
 from test_workflow import approve, client, isolated_database, latest, publish, upload
 
@@ -124,6 +125,72 @@ def test_multi_source_deterministic_bucketing_never_deletes_and_merges_term_alia
     assert '[所属] BanG Dream' in mygo['deterministic_draft']
     assert '迷路、MyGO粉' in mygo['deterministic_draft']
     assert any(c['kind'] == 'label' and c['section'] == '档案' for c in mygo['conflicts'])
+
+
+def test_distinct_rebuilds_only_the_ambiguous_sources_without_mixing_facts():
+    a = client()
+    url, units = _indexed_session(a, {
+        'common/松林.md': '# 松林\n角色\n## 档案\n- [爱好] 音乐\n',
+        'common/松-林.md': '# 松-林\n作品\n## 档案\n- [地点] 北京\n',
+        'common/其他.md': '# 其他\n无关内容\n## 档案\n- [季节] 夏天\n',
+    })
+    mixed = next(u for u in units if u['bucket'] == 'entity_ambiguity')
+    other = next(u for u in units if u['bucket'] == 'pure_new')
+    _propose(a, url, mixed, 'distinct', absorb_titles_as_aliases=['松林'])
+    by_path = {u['target_path']: u for u in a.get(url + '/units').json()['items']}
+    assert set(by_path) == {'common/松林.md', 'common/松-林.md', 'common/其他.md'}
+    assert by_path['common/其他.md']['id'] == other['id']
+    for name, own, foreign in [('松林', '音乐', '北京'), ('松-林', '北京', '音乐')]:
+        part = by_path[f'common/{name}.md']
+        assert part['status'] == 'ready' and not part['absorb_paths']
+        assert own in part['final_content'] and foreign not in part['final_content']
+        assert {e['raw_path'] for e in part['evidence_pool'].values()} == {part['target_path']}
+    assert a.post(url + '/commit', json={'auto_approve': True}).json()['approved'] == 3
+
+
+def test_distinct_preserves_an_unmodified_fuzzy_baseline():
+    a = client()
+    _seed_baseline(a)
+    original = latest(a)
+    url, units = _indexed_session(a, {'common/MyGO.md': '# MyGO\n其他作品\n## 档案\n- [主题] 海洋\n'})
+    _propose(a, url, units[0], 'distinct')
+    parts = a.get(url + '/units').json()['items']
+    assert len(parts) == 1 and parts[0]['target_path'] == 'common/MyGO.md'
+    assert '海洋' in parts[0]['final_content'] and '永不被删' not in parts[0]['final_content']
+    assert a.post(url + '/commit', json={}).json()['created'] == 1
+    assert original in a.get('/api/entries').json()['items']
+
+
+def test_uncertain_entity_requires_manual_review_even_for_auto_approval():
+    a = client()
+    url, units = _indexed_session(a, {
+        'common/海松.md': '# 海松\n角色\n## 档案\n- [爱好] 音乐\n',
+        'common/海-松.md': '# 海-松\n作品\n## 档案\n- [地点] 北京\n',
+    })
+    unit = _propose(a, url, units[0], 'uncertain')
+    assert unit['status'] == 'open' and unit['ai_proposal']['unresolved_choices']
+    assert not a.post(url + '/tasks/lease', json={'runner_id': 'retry'}).json()['leased']
+    resolve = f'{url}/units/{unit["id"]}/resolve'
+    assert a.patch(resolve, json={'action': 'ready'}).status_code == 409
+    assert a.post(url + '/commit', json={'auto_approve': True}).status_code == 422
+    assert not a.get('/api/entries').json()['items']
+    content = unit['final_content'].replace('- [地点] 北京', '')
+    assert a.patch(resolve, json={'action': 'edit', 'content': content}).json()['status'] == 'ready'
+    assert a.post(url + '/commit', json={}).json()['created'] == 1
+
+
+def test_legacy_ready_draft_with_a_negative_entity_verdict_needs_review():
+    a = client()
+    url, units = _indexed_session(a, {
+        'common/海松.md': '# 海松\n角色\n## 档案\n- [爱好] 音乐\n',
+        'common/海-松.md': '# 海-松\n作品\n## 档案\n- [地点] 北京\n',
+    })
+    with Session.begin() as db:
+        unit = db.get(MergeUnit, units[0]['id'])
+        unit.ai_proposal_json = {'entity_decision': {'verdict': 'distinct'}, 'unresolved_choices': []}
+        unit.status, unit.ai_status = 'ready', 'completed'
+    assert a.post(url + '/commit', json={'auto_approve': True}).status_code == 409
+    assert not a.get('/api/entries').json()['items']
 
 
 def test_runner_lease_zero_trust_proposal_and_quick_review_guardrails():
