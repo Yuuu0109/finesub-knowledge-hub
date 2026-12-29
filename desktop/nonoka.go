@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,11 +27,11 @@ import (
 )
 
 const (
-	nonokaStateFormat     = "finesub-review-nonoka-slots-1"
-	nonokaBundleFormat    = "finesub-review-nonoka-bundle-1"
-	nonokaStateFile       = "slots-state.json"
-	nonokaMaxBundleBytes  = 128 * 1024 * 1024
-	sqliteHeaderMagic     = "SQLite format 3\x00"
+	nonokaStateFormat    = "finesub-review-nonoka-slots-1"
+	nonokaBundleFormat   = "finesub-review-nonoka-bundle-1"
+	nonokaStateFile      = "slots-state.json"
+	nonokaMaxBundleBytes = 128 * 1024 * 1024
+	sqliteHeaderMagic    = "SQLite format 3\x00"
 )
 
 var (
@@ -107,13 +108,13 @@ type NonokaStatusView struct {
 
 // NonokaApplyResult reports the outcome of applying a release bundle or switching slots.
 type NonokaApplyResult struct {
-	Active              string           `json:"active"`
-	Previous            string           `json:"previous"`
-	SavedPreviousEdits  bool             `json:"savedPreviousEdits"`
-	BackedUpPersonal    bool             `json:"backedUpPersonal"`
-	BundleSHA256        string           `json:"bundleSha256,omitempty"`
-	Subjects            int              `json:"subjects,omitempty"`
-	Status              NonokaStatusView `json:"status"`
+	Active             string           `json:"active"`
+	Previous           string           `json:"previous"`
+	SavedPreviousEdits bool             `json:"savedPreviousEdits"`
+	BackedUpPersonal   bool             `json:"backedUpPersonal"`
+	BundleSHA256       string           `json:"bundleSha256,omitempty"`
+	Subjects           int              `json:"subjects,omitempty"`
+	Status             NonokaStatusView `json:"status"`
 }
 
 func defaultNonokaKnowledgeDir() string {
@@ -151,6 +152,9 @@ func sha256Hex(data []byte) string {
 }
 
 func checkNonokaIdle(nonokaDir string) error {
+	if err := isRegularEntry(nonokaDir); err != nil {
+		return err
+	}
 	runDir := nonokaDir + ".run"
 	if entries, err := os.ReadDir(runDir); err == nil {
 		for _, entry := range entries {
@@ -178,10 +182,24 @@ func checkNonokaIdle(nonokaDir string) error {
 				}
 			}
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	dbPath := filepath.Join(nonokaDir, "knowledge.sqlite")
 	if _, err := os.Stat(dbPath); err == nil {
 		if err := checkFileUnlocked(dbPath); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// Go copies the main DB as a file. Never discard uncheckpointed writes.
+	for _, suffix := range []string{"-wal", "-journal"} {
+		info, err := os.Stat(dbPath + suffix)
+		if err == nil && info.Size() != 0 {
+			return errors.New("Nonoka 仍有未写回数据库的日志，请重新打开并正常退出 Nonoka 后重试")
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -241,6 +259,17 @@ func inventoryKnowledge(folder string) (string, error) {
 	return sha256Hex(encoded), nil
 }
 
+// Windows may briefly hold a handle on a just-written directory. Retry the
+// rename, never the whole import or a failed Nonoka process/lock check.
+func renameNonokaFile(src, dst string) error {
+	err := os.Rename(src, dst)
+	for wait := 15 * time.Millisecond; runtime.GOOS == "windows" && errors.Is(err, fs.ErrPermission) && wait <= 480*time.Millisecond; wait *= 2 {
+		time.Sleep(wait)
+		err = os.Rename(src, dst)
+	}
+	return err
+}
+
 func copyFileAtomic(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -272,7 +301,7 @@ func copyFileAtomic(src, dst string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, dst); err != nil {
+	if err := renameNonokaFile(tmpPath, dst); err != nil {
 		return err
 	}
 	cleanup = false
@@ -302,42 +331,81 @@ func copyDirTree(src, dst string) error {
 // copyKnowledgePayload copies only knowledge.sqlite and rendered/ into dstDir;
 // glossary/ and other sibling directories are never touched.
 func copyKnowledgePayload(srcDir, dstDir string) error {
+	return replaceKnowledgePayload(srcDir, dstDir, nil)
+}
+
+// Stage both parts before changing the target. Keep the previous files until
+// the caller has also persisted the slot selection, and undo moves on error.
+func replaceKnowledgePayload(srcDir, dstDir string, commit func() error) (result error) {
+	for _, path := range []string{srcDir, dstDir, filepath.Join(srcDir, "knowledge.sqlite"), filepath.Join(srcDir, "rendered")} {
+		if err := isRegularEntry(path); err != nil {
+			return err
+		}
+	}
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return err
 	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		_ = os.Remove(filepath.Join(dstDir, "knowledge.sqlite"+suffix))
-	}
-	srcDB := filepath.Join(srcDir, "knowledge.sqlite")
-	dstDB := filepath.Join(dstDir, "knowledge.sqlite")
-	if info, err := os.Stat(srcDB); err == nil && !info.IsDir() {
-		if err := copyFileAtomic(srcDB, dstDB); err != nil {
-			return err
-		}
-	} else {
-		_ = os.Remove(dstDB)
-	}
-
-	srcRendered := filepath.Join(srcDir, "rendered")
-	dstRendered := filepath.Join(dstDir, "rendered")
-	tmpRendered := filepath.Join(dstDir, fmt.Sprintf(".rendered.%d.tmp", os.Getpid()))
-	_ = os.RemoveAll(tmpRendered)
-	defer os.RemoveAll(tmpRendered)
-
-	hasRendered := false
-	if info, err := os.Stat(srcRendered); err == nil && info.IsDir() {
-		if err := copyDirTree(srcRendered, tmpRendered); err != nil {
-			return err
-		}
-		hasRendered = true
-	}
-	if err := os.RemoveAll(dstRendered); err != nil {
+	stage, err := os.MkdirTemp(dstDir, ".nonoka-swap-")
+	if err != nil {
 		return err
 	}
-	if hasRendered {
-		if err := os.Rename(tmpRendered, dstRendered); err != nil {
+	type move struct{ from, to string }
+	var moves []move
+	rename := func(from, to string) error {
+		if err := renameNonokaFile(from, to); err != nil {
 			return err
 		}
+		moves = append(moves, move{from, to})
+		return nil
+	}
+	defer func() {
+		if result != nil {
+			var undo error
+			for i := len(moves) - 1; i >= 0; i-- {
+				undo = errors.Join(undo, renameNonokaFile(moves[i].to, moves[i].from))
+			}
+			if undo != nil {
+				result = fmt.Errorf("%w，恢复失败，已保留备份 %s：%v", result, stage, undo)
+				return
+			}
+		}
+		_ = os.RemoveAll(stage)
+	}()
+	if err := copyFileAtomic(filepath.Join(srcDir, "knowledge.sqlite"), filepath.Join(stage, "knowledge.sqlite")); err != nil {
+		return err
+	}
+	incoming := []string{"knowledge.sqlite"}
+	srcRendered := filepath.Join(srcDir, "rendered")
+	if info, err := os.Stat(srcRendered); err == nil {
+		if !info.IsDir() {
+			return errors.New("rendered 不是目录")
+		}
+		if err := copyDirTree(srcRendered, filepath.Join(stage, "rendered")); err != nil {
+			return err
+		}
+		incoming = append(incoming, "rendered")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := checkNonokaIdle(dstDir); err != nil {
+		return err
+	}
+	for _, name := range []string{"rendered", "knowledge.sqlite-wal", "knowledge.sqlite-shm", "knowledge.sqlite-journal", "knowledge.sqlite"} {
+		dst := filepath.Join(dstDir, name)
+		if err := isRegularEntry(dst); err != nil {
+			return err
+		}
+		if err := rename(dst, filepath.Join(stage, "old-"+name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	for _, name := range incoming {
+		if err := rename(filepath.Join(stage, name), filepath.Join(dstDir, name)); err != nil {
+			return err
+		}
+	}
+	if commit != nil {
+		return commit()
 	}
 	return nil
 }
@@ -356,10 +424,10 @@ func readNonokaState(slotsDir string) (NonokaSlotsState, error) {
 	}
 	var st NonokaSlotsState
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return NonokaSlotsState{}, fmt.Errorf("Nonoka 槽位状态文件损坏：%w", err)
+		return NonokaSlotsState{}, fmt.Errorf("已保存的知识库列表损坏：%w", err)
 	}
 	if st.Format != nonokaStateFormat {
-		return NonokaSlotsState{}, errors.New("未知的 Nonoka 槽位状态格式")
+		return NonokaSlotsState{}, errors.New("无法识别已保存的知识库列表")
 	}
 	if st.Slots == nil {
 		st.Slots = map[string]NonokaSlotRecord{}
@@ -397,7 +465,7 @@ func writeNonokaState(slotsDir string, st NonokaSlotsState) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, filepath.Join(slotsDir, nonokaStateFile)); err != nil {
+	if err := renameNonokaFile(tmpPath, filepath.Join(slotsDir, nonokaStateFile)); err != nil {
 		return err
 	}
 	cleanup = false
@@ -707,8 +775,8 @@ func applyNonokaBundleBytes(nonokaDir, slotsDir string, raw []byte, expectedSHA2
 	if chosenSlot == "" {
 		chosenSlot = "team-" + teamSlug
 	}
-	if !nonokaSlotNameRe.MatchString(chosenSlot) {
-		return NonokaApplyResult{}, fmt.Errorf("无效槽位名：%s", chosenSlot)
+	if !nonokaSlotNameRe.MatchString(chosenSlot) || chosenSlot == "personal" {
+		return NonokaApplyResult{}, errors.New("知识库名称无效")
 	}
 
 	unlockNonoka, err := acquireLockFile(nonokaDir + ".lock")
@@ -733,21 +801,17 @@ func applyNonokaBundleBytes(nonokaDir, slotsDir string, raw []byte, expectedSHA2
 	if err != nil {
 		return NonokaApplyResult{}, err
 	}
-	prevActive := st.Active
-
+	// Saving an edited team slot and then installing into the same live/
+	// would immediately erase those edits. Keep that slot available to undo.
+	if st.Slots[chosenSlot].DirtySavedAt != "" {
+		chosenSlot = fmt.Sprintf("%.43s-%d", chosenSlot, time.Now().UnixNano())
+	}
 	baseDir := filepath.Join(slotsDir, chosenSlot, "base")
 	liveDir := filepath.Join(slotsDir, chosenSlot, "live")
 	if err := unpackVerifiedBundleFiles(files, baseDir); err != nil {
 		return NonokaApplyResult{}, err
 	}
 	if err := copyKnowledgePayload(baseDir, liveDir); err != nil {
-		return NonokaApplyResult{}, err
-	}
-	if err := copyKnowledgePayload(liveDir, nonokaDir); err != nil {
-		return NonokaApplyResult{}, err
-	}
-	inv, err := inventoryKnowledge(nonokaDir)
-	if err != nil {
 		return NonokaApplyResult{}, err
 	}
 	label, _ := manifest.Team["name"].(string)
@@ -768,14 +832,9 @@ func applyNonokaBundleBytes(nonokaDir, slotsDir string, raw []byte, expectedSHA2
 		Team:         manifest.Team,
 		Profile:      manifest.Profile,
 		Subjects:     manifest.Subjects,
-		Inventory:    inv,
 		UpdatedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
-	if prevActive != "" && prevActive != chosenSlot {
-		st.Previous = prevActive
-	}
-	st.Active = chosenSlot
-	if err := writeNonokaState(slotsDir, st); err != nil {
+	if err := activateNonokaSlot(nonokaDir, slotsDir, &st, chosenSlot); err != nil {
 		return NonokaApplyResult{}, err
 	}
 	status, err := buildNonokaStatus(nonokaDir, slotsDir)
@@ -793,10 +852,27 @@ func applyNonokaBundleBytes(nonokaDir, slotsDir string, raw []byte, expectedSHA2
 	}, nil
 }
 
+func activateNonokaSlot(nonokaDir, slotsDir string, st *NonokaSlotsState, name string) error {
+	slot := st.Slots[name]
+	return replaceKnowledgePayload(slot.Path, nonokaDir, func() error {
+		inv, err := inventoryKnowledge(nonokaDir)
+		if err != nil {
+			return err
+		}
+		slot.Inventory = inv
+		st.Slots[name] = slot
+		if st.Active != "" && st.Active != name {
+			st.Previous = st.Active
+		}
+		st.Active = name
+		return writeNonokaState(slotsDir, *st)
+	})
+}
+
 func switchNonokaSlotInternal(nonokaDir, slotsDir, targetSlot string) (NonokaApplyResult, error) {
 	targetSlot = strings.TrimSpace(targetSlot)
 	if targetSlot == "" {
-		return NonokaApplyResult{}, errors.New("请指定要切换的槽位")
+		return NonokaApplyResult{}, errors.New("请选择要切换的知识库")
 	}
 	unlockNonoka, err := acquireLockFile(nonokaDir + ".lock")
 	if err != nil {
@@ -818,30 +894,16 @@ func switchNonokaSlotInternal(nonokaDir, slotsDir, targetSlot string) (NonokaApp
 	}
 	target, ok := st.Slots[targetSlot]
 	if !ok {
-		return NonokaApplyResult{}, fmt.Errorf("槽位不存在：%s", targetSlot)
+		return NonokaApplyResult{}, errors.New("未找到选择的知识库，请刷新后重试")
 	}
 	if _, err := os.Stat(filepath.Join(target.Path, "knowledge.sqlite")); err != nil {
-		return NonokaApplyResult{}, fmt.Errorf("槽位数据缺失：%s", target.Path)
+		return NonokaApplyResult{}, fmt.Errorf("未找到知识库文件：%s", target.Path)
 	}
 	savedPrev, backedUpPersonal, err := saveBackActiveSlot(nonokaDir, slotsDir, &st)
 	if err != nil {
 		return NonokaApplyResult{}, err
 	}
-	prev := st.Active
-	if err := copyKnowledgePayload(target.Path, nonokaDir); err != nil {
-		return NonokaApplyResult{}, err
-	}
-	inv, err := inventoryKnowledge(nonokaDir)
-	if err != nil {
-		return NonokaApplyResult{}, err
-	}
-	target.Inventory = inv
-	st.Slots[targetSlot] = target
-	if prev != "" && prev != targetSlot {
-		st.Previous = prev
-	}
-	st.Active = targetSlot
-	if err := writeNonokaState(slotsDir, st); err != nil {
+	if err := activateNonokaSlot(nonokaDir, slotsDir, &st, targetSlot); err != nil {
 		return NonokaApplyResult{}, err
 	}
 	status, err := buildNonokaStatus(nonokaDir, slotsDir)
@@ -866,7 +928,7 @@ func (s *shellService) NonokaStatus() (NonokaStatusView, error) {
 func (s *shellService) PickNonokaDir() (LocalConfigView, error) {
 	current := effectiveNonokaDir()
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Title:       "选择 Nonoka 知识库目录（包含 knowledge.sqlite 的 knowledge 文件夹）",
+		Title:       "选择 Nonoka 知识库文件夹（knowledge）",
 		DefaultPath: current,
 		Directory:   true,
 	})
@@ -896,37 +958,54 @@ func (s *shellService) ApplyNonokaRelease(server, releaseID, expectedSHA256, slo
 	nonokaMu.Lock()
 	defer nonokaMu.Unlock()
 
+	raw, err := s.downloadReleaseFile(server, releaseID, "nonoka-bundle", expectedSHA256)
+	if err != nil {
+		return NonokaApplyResult{}, err
+	}
+	return applyNonokaBundleBytes(effectiveNonokaDir(), defaultNonokaSlotsDir(), raw, expectedSHA256, slotName)
+}
+
+func (s *shellService) downloadReleaseFile(server, releaseID, file, expectedSHA256 string) ([]byte, error) {
 	if s.client == nil {
-		return NonokaApplyResult{}, errors.New("内部网络客户端未初始化")
+		return nil, errors.New("内部网络客户端未初始化")
 	}
 	origin, err := validateReviewServerOrigin(server)
 	if err != nil {
-		return NonokaApplyResult{}, err
+		return nil, err
 	}
 	relID := strings.TrimSpace(releaseID)
-	if relID == "" || strings.ContainsAny(relID, "/\\?# ") {
-		return NonokaApplyResult{}, errors.New("无效的发布版本标识")
+	if relID == "" || relID == "." || relID == ".." || strings.ContainsAny(relID, "/\\?#% ") {
+		return nil, errors.New("无效的发布版本标识")
+	}
+	if digest, err := hex.DecodeString(expectedSHA256); err != nil || len(digest) != sha256.Size {
+		return nil, errors.New("缺少有效的发布包校验值，已停止替换")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/api/releases/"+relID+"/nonoka-bundle", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/api/releases/"+relID+"/"+file, nil)
 	if err != nil {
-		return NonokaApplyResult{}, err
+		return nil, err
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return NonokaApplyResult{}, fmt.Errorf("下载 Nonoka 知识库包失败：%w", err)
+		return nil, fmt.Errorf("下载知识库包失败：%w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return NonokaApplyResult{}, fmt.Errorf("无法获取 Nonoka 知识库包（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(detail)))
+		return nil, fmt.Errorf("无法获取知识库包（HTTP %d）：%s", resp.StatusCode, strings.TrimSpace(string(detail)))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, nonokaMaxBundleBytes+1))
 	if err != nil {
-		return NonokaApplyResult{}, fmt.Errorf("读取 Nonoka 知识库包失败：%w", err)
+		return nil, fmt.Errorf("读取知识库包失败：%w", err)
 	}
-	return applyNonokaBundleBytes(effectiveNonokaDir(), defaultNonokaSlotsDir(), raw, expectedSHA256, slotName)
+	if len(raw) > nonokaMaxBundleBytes {
+		return nil, errors.New("知识库包超过 128 MB 上限")
+	}
+	if !strings.EqualFold(sha256Hex(raw), expectedSHA256) {
+		return nil, errors.New("文件 SHA-256 与发布页记录不匹配，已拒绝替换")
+	}
+	return raw, nil
 }
 
 func (s *shellService) SwitchNonokaSlot(slotName string) (NonokaApplyResult, error) {
@@ -943,7 +1022,7 @@ func (s *shellService) RollbackNonokaSlot() (NonokaApplyResult, error) {
 		return NonokaApplyResult{}, err
 	}
 	if st.Previous == "" {
-		return NonokaApplyResult{}, errors.New("没有可回退的上一个槽位")
+		return NonokaApplyResult{}, errors.New("没有可切回的知识库")
 	}
 	return switchNonokaSlotInternal(effectiveNonokaDir(), defaultNonokaSlotsDir(), st.Previous)
 }

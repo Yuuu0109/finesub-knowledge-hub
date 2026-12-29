@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import zipfile
@@ -150,3 +151,38 @@ def test_nonoka_bundle_publish_slot_switch_glossary_guard_and_extract(tmp_path, 
     ex3 = _run_slots(nonoka_dir, slots_dir, 'extract-source',
                      '--source', nonoka_dir, '--out', diff_out, '--diff-against', bundle_path)
     assert ex3['exported_count'] == 1 and ex3['skipped_unchanged'] == 0
+
+    # A second installation into the same team must keep locally learned edits.
+    again = _run_slots(nonoka_dir, slots_dir, 'apply-bundle', '--bundle', bundle_path, '--sha256', bundle_sha, '--apply')
+    assert again['previous'] == 'team-default' and again['active'] != again['previous']
+    _run_slots(nonoka_dir, slots_dir, 'rollback', '--apply')
+    assert '[天气] 阴' in _nonoka_manage(nonoka_dir, tmp_path, 'read', id=eid)['result']['content']
+
+
+def test_slot_swap_rolls_back_on_rendered_rename_failure(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
+    import nonoka_slots as slots
+    source, target = tmp_path / 'new', tmp_path / 'old #1'
+    for folder in (source, target):
+        (folder / 'rendered').mkdir(parents=True)
+        (folder / 'rendered/test.md').write_text(folder.name, encoding='utf-8')
+        db = sqlite3.connect(folder / 'knowledge.sqlite')
+        db.execute('CREATE TABLE item (name TEXT)')
+        db.execute('INSERT INTO item VALUES (?)', (folder.name,))
+        db.commit()
+        db.close()
+    before = slots.inventory_knowledge(target)
+    rename = slots._rename_payload
+
+    def fail_on_rendered(src, dst):
+        if src.name == 'rendered' and dst == target / 'rendered':
+            raise PermissionError('busy')
+        rename(src, dst)
+
+    monkeypatch.setattr(slots, '_rename_payload', fail_on_rendered)
+    with pytest.raises(PermissionError, match='busy'):
+        slots.copy_knowledge_payload(source, target)
+    assert slots.inventory_knowledge(target) == before
+    monkeypatch.setattr(slots, '_rename_payload', rename)
+    slots.copy_knowledge_payload(target, source)
+    assert (source / 'rendered/test.md').read_text(encoding='utf-8') == 'old #1'

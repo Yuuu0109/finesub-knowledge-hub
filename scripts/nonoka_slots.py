@@ -152,7 +152,7 @@ def sqlite_online_copy(src_db: Path, dst_db: Path) -> None:
     dst_db.parent.mkdir(parents=True, exist_ok=True)
     if dst_db.exists():
         dst_db.unlink()
-    src = sqlite3.connect(f'file:{src_db.as_posix()}?mode=ro', uri=True, timeout=5)
+    src = sqlite3.connect(src_db.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
     try:
         dst = sqlite3.connect(str(dst_db))
         try:
@@ -186,39 +186,54 @@ def inventory_knowledge(folder: Path) -> str:
     return sha256_bytes(json.dumps(files, sort_keys=True).encode('utf-8'))
 
 
-def copy_knowledge_payload(src_dir: Path, dst_dir: Path) -> None:
-    """Copy only knowledge.sqlite and rendered/ into dst_dir; never touch glossary/."""
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    # Remove old WAL/SHM sidecars before replacing sqlite
-    for suffix in ('-wal', '-shm'):
-        (dst_dir / f'knowledge.sqlite{suffix}').unlink(missing_ok=True)
-    src_db = src_dir / 'knowledge.sqlite'
-    dst_db = dst_dir / 'knowledge.sqlite'
-    if src_db.is_file():
-        tmp_db = dst_dir / f'.knowledge.{os.getpid()}.tmp'
+def _rename_payload(src: Path, dst: Path) -> None:
+    """On Windows a newly copied directory can briefly reject a rename."""
+    for delay in (.015, .03, .06, .12, .24, .48):
         try:
-            sqlite_online_copy(src_db, tmp_db)
-            os.replace(tmp_db, dst_db)
-        finally:
-            tmp_db.unlink(missing_ok=True)
-    elif dst_db.exists():
-        dst_db.unlink()
+            src.rename(dst)
+            return
+        except PermissionError:
+            if os.name != 'nt':
+                raise
+            time.sleep(delay)
+    src.rename(dst)
 
-    src_rendered = src_dir / 'rendered'
-    dst_rendered = dst_dir / 'rendered'
-    tmp_rendered = dst_dir / f'.rendered.{os.getpid()}.tmp'
-    if tmp_rendered.exists():
-        shutil.rmtree(tmp_rendered)
+
+def copy_knowledge_payload(src_dir: Path, dst_dir: Path) -> None:
+    """Stage the DB and rendered/ together. Never touch glossary/."""
+    ensure_regular(dst_dir).mkdir(parents=True, exist_ok=True)
+    db = ensure_regular(src_dir / 'knowledge.sqlite')
+    if not db.is_file():
+        raise ValueError('源知识库缺少 knowledge.sqlite')
+    stage = Path(tempfile.mkdtemp(prefix='.nonoka-swap-', dir=dst_dir))
+    moves = []
+    keep = False
     try:
-        if src_rendered.is_dir():
-            shutil.copytree(src_rendered, tmp_rendered)
-        if dst_rendered.exists():
-            shutil.rmtree(dst_rendered)
-        if tmp_rendered.exists():
-            tmp_rendered.rename(dst_rendered)
+        sqlite_online_copy(db, stage / 'knowledge.sqlite')
+        rendered = ensure_regular(src_dir / 'rendered')
+        if rendered.is_dir():
+            shutil.copytree(rendered, stage / 'rendered')
+        for name in ('rendered', 'knowledge.sqlite-wal', 'knowledge.sqlite-shm', 'knowledge.sqlite-journal', 'knowledge.sqlite'):
+            current = ensure_regular(dst_dir / name)
+            if current.exists():
+                previous = stage / ('old-' + name)
+                _rename_payload(current, previous)
+                moves.append((previous, current))
+        for name in ('knowledge.sqlite', 'rendered'):
+            if (stage / name).exists():
+                _rename_payload(stage / name, dst_dir / name)
+                moves.append((dst_dir / name, stage / name))
+    except BaseException:
+        try:
+            for src, dst in reversed(moves):
+                _rename_payload(src, dst)
+        except OSError as exc:
+            keep = True
+            raise ValueError(f'恢复失败，已保留备份 {stage}') from exc
+        raise
     finally:
-        if tmp_rendered.exists():
-            shutil.rmtree(tmp_rendered)
+        if not keep:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def read_state(slots_dir: Path) -> dict:
@@ -289,7 +304,7 @@ def unpack_verified_bundle(raw: bytes, target_dir: Path) -> None:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(z.read(info))
     # Verify sqlite integrity after extraction
-    conn = sqlite3.connect(f'file:{(target_dir / "knowledge.sqlite").as_posix()}?mode=ro', uri=True)
+    conn = sqlite3.connect((target_dir / 'knowledge.sqlite').resolve().as_uri() + '?mode=ro', uri=True)
     try:
         check = conn.execute('PRAGMA integrity_check').fetchone()
         if not check or check[0] != 'ok':
@@ -357,7 +372,7 @@ def cmd_apply_bundle(nonoka_dir: Path, slots_dir: Path, bundle_path: Path, expec
     manifest, raw = verify_nonoka_bundle(bundle_path, expected_sha256)
     team_slug = (manifest.get('team') or {}).get('slug') or 'default'
     chosen_slot = slot_name or f'team-{team_slug}'
-    if not SLOT_NAME_RE.fullmatch(chosen_slot):
+    if not SLOT_NAME_RE.fullmatch(chosen_slot) or chosen_slot == 'personal':
         raise ValueError(f'无效槽位名：{chosen_slot}')
     with ExitStack() as stack:
         if apply:
@@ -374,6 +389,8 @@ def cmd_apply_bundle(nonoka_dir: Path, slots_dir: Path, bundle_path: Path, expec
             }
         saved_previous = _save_back_active_slot(nonoka_dir, slots_dir, state)
         prev_active = state.get('active')
+        if state['slots'].get(chosen_slot, {}).get('dirty_saved_at'):
+            chosen_slot = f'{chosen_slot[:43]}-{time.time_ns()}'
         base_dir = slots_dir / chosen_slot / 'base'
         live_dir = slots_dir / chosen_slot / 'live'
         if base_dir.exists():
@@ -535,7 +552,7 @@ def cmd_extract_source(source: Path, out_zip: Path, *, finesub_src: Path | None 
         if sqlite_path.is_file():
             backup_db = backup_root / 'knowledge.sqlite'
             sqlite_online_copy(sqlite_path, backup_db)
-            conn = sqlite3.connect(f'file:{backup_db.as_posix()}?mode=ro', uri=True)
+            conn = sqlite3.connect(backup_db.resolve().as_uri() + '?mode=ro', uri=True)
             try:
                 schema_version = conn.execute('PRAGMA user_version').fetchone()[0]
             finally:

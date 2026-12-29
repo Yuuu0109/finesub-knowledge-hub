@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -159,6 +160,58 @@ func TestNonokaApplySwitchRollbackAndGlossaryGuard(t *testing.T) {
 	gotDoc, _ := os.ReadFile(filepath.Join(nonokaDir, "rendered", "common", "晴海.md"))
 	if !strings.Contains(string(gotDoc), "新学到的事实") {
 		t.Fatalf("learned edit was lost: %q", string(gotDoc))
+	}
+
+	// Updating this same team must not overwrite the edits saved above.
+	next, nextSHA := buildTestNonokaBundle(t, "team-2", nil, "mikan", "美香字幕组", "v2")
+	update, err := applyNonokaBundleBytes(nonokaDir, slotsDir, next, nextSHA, "")
+	if err != nil || update.Active == update.Previous || update.Previous != "team-mikan" {
+		t.Fatalf("updated slot: %+v, %v", update, err)
+	}
+	if _, err := switchNonokaSlotInternal(nonokaDir, slotsDir, update.Previous); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := os.ReadFile(filepath.Join(nonokaDir, "rendered", "common", "晴海.md"))
+	if err != nil || !bytes.Equal(gotDoc, restored) {
+		t.Fatalf("team update overwrote saved edits: %s, %v", restored, err)
+	}
+}
+
+func TestNonokaFailedSwapRestoresOriginal(t *testing.T) {
+	root := t.TempDir()
+	live, staged := filepath.Join(root, "knowledge"), filepath.Join(root, "incoming")
+	for _, dir := range []string{live, staged} {
+		if err := os.MkdirAll(filepath.Join(dir, "rendered"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range []string{"knowledge.sqlite", "rendered/条目.md"} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(dir), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	before, err := inventoryKnowledge(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitErr := errors.New("failed to write slots-state.json")
+	err = replaceKnowledgePayload(staged, live, func() error { return commitErr })
+	if !errors.Is(err, commitErr) {
+		t.Fatalf("expected state write failure, got %v", err)
+	}
+	after, err := inventoryKnowledge(live)
+	if err != nil || after != before {
+		t.Fatalf("rollback changed the original DB or rendered/: %v", err)
+	}
+	wal := filepath.Join(live, "knowledge.sqlite-wal")
+	if err := os.WriteFile(wal, []byte("pending"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyKnowledgePayload(staged, live); err == nil || !strings.Contains(err.Error(), "未写回") {
+		t.Fatalf("expected WAL protection, got %v", err)
+	}
+	if data, err := os.ReadFile(wal); err != nil || string(data) != "pending" {
+		t.Fatalf("discarded pending WAL: %v", err)
 	}
 }
 
