@@ -152,6 +152,11 @@ type llmInvoker interface {
 	Invoke(ctx context.Context, task map[string]any, repairErrors []string) (map[string]any, map[string]any, error)
 }
 
+func isHTTPSOrLoopback(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	return u.Scheme == "https" || (u.Scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1"))
+}
+
 func validateReviewServerOrigin(raw string) (string, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	u, err := url.Parse(trimmed)
@@ -161,15 +166,10 @@ func validateReviewServerOrigin(raw string) (string, error) {
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return "", errors.New("审核服务器地址不应包含路径、参数或凭据")
 	}
-	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
-	if scheme == "https" {
-		return scheme + "://" + u.Host, nil
+	if !isHTTPSOrLoopback(u) {
+		return "", errors.New("仅允许 HTTPS 或本机回环审核服务器")
 	}
-	if scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
-		return scheme + "://" + u.Host, nil
-	}
-	return "", errors.New("仅允许 HTTPS 或本机回环审核服务器")
+	return u.Scheme + "://" + u.Host, nil
 }
 
 func validateExternalAPIBase(raw string) error {
@@ -180,9 +180,8 @@ func validateExternalAPIBase(raw string) error {
 	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return errors.New("接口地址不能包含账号、参数或片段")
 	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "https" && scheme != "http" {
-		return errors.New("接口地址仅支持 http 或 https")
+	if !isHTTPSOrLoopback(u) {
+		return errors.New("远程模型接口必须使用 HTTPS，仅本机可用 HTTP")
 	}
 	return nil
 }
@@ -751,6 +750,10 @@ func buildLLMInvoker(cfg LocalLLMConfig, clearAPIKey bool) (llmInvoker, error) {
 		}
 		return &agyCLIInvoker{exe: exe, model: cfg.Model, timeout: timeout}, nil
 	case "openai_compat", "gemini", "anthropic":
+		// Persisted settings may predate the HTTPS requirement.
+		if err := validateExternalAPIBase(apiBaseURL(cfg.Provider, cfg.BaseURL)); err != nil {
+			return nil, err
+		}
 		key := cfg.resolveAPIKey(clearAPIKey)
 		if key == "" {
 			return nil, errors.New("请先填写对应模型的 API Key")

@@ -144,6 +144,50 @@ func TestLLMConnectionCredentialScope(t *testing.T) {
 	}
 }
 
+func TestModelEndpointTransport(t *testing.T) {
+	for _, base := range []string{
+		"https://models.example.test:9443/proxy/v1", "http://LOCALHOST:8080/api",
+		"http://127.0.0.1:11434/v1", "http://[::1]:1234/v1",
+	} {
+		if err := validateExternalAPIBase(base); err != nil {
+			t.Errorf("rejected %q: %v", base, err)
+		}
+	}
+	for _, base := range []string{
+		"http://models.example.test/v1", "http://192.168.1.5:8080", "http://[::]/api",
+		"http://localhost.example.test", "http://127.0.0.1.example.test", "ftp://localhost",
+		"https://user@models.example.test", "https://models.example.test/?x=1", "https://models.example.test/#x",
+	} {
+		if err := validateExternalAPIBase(base); err == nil {
+			t.Errorf("accepted unsafe endpoint %q", base)
+		}
+	}
+}
+
+func TestRemoteHTTPModelConfigRejected(t *testing.T) {
+	svc := isolatedModelService(t)
+	input := LocalConfigInput{Provider: "openai_compat", BaseURL: "http://models.example.test/v1", Model: "test", APIKey: "explicit-key"}
+	if _, err := svc.SaveLocalConfig(input); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("save did not reject remote HTTP: %v", err)
+	}
+	if _, err := svc.ListLLMModels(input); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("model listing did not reject remote HTTP: %v", err)
+	}
+	if result, err := svc.TestLLMConfig(input); err != nil || result.OK || !strings.Contains(result.Detail, "HTTPS") {
+		t.Fatalf("connection test did not reject remote HTTP: %+v, %v", result, err)
+	}
+	// Older versions could save an HTTP endpoint together with its key.
+	if err := saveLocalConfigLocked(LocalConfig{LLM: LocalLLMConfig{
+		Provider: input.Provider, BaseURL: input.BaseURL, APIKey: input.APIKey, Model: input.Model,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	svc.client = &http.Client{}
+	if _, err := svc.StartMergeRunner("http://127.0.0.1", "test"); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("merge did not reject previously saved remote HTTP: %v", err)
+	}
+}
+
 func TestModelRequestsRejectRedirects(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("a redirected request reached a second endpoint")
