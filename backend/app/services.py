@@ -84,10 +84,6 @@ def admins(db, team_id=DEFAULT_TEAM_ID):
     super_ids = set(db.scalars(select(User.id).where(User.active.is_(True), User.role == 'admin', User.is_super_admin.is_(True))).all())
     explicit = set(db.scalars(select(TeamAdmin.user_id).join(User, User.id == TeamAdmin.user_id).where(
         TeamAdmin.team_id == team_id, User.active.is_(True), User.role == 'admin')).all())
-    if team_id == DEFAULT_TEAM_ID:
-        all_assigned = set(db.scalars(select(TeamAdmin.user_id)).all())
-        legacy = set(db.scalars(select(User.id).where(User.active.is_(True), User.role == 'admin')).all()) - all_assigned
-        return list(super_ids | explicit | legacy)
     return list(super_ids | explicit)
 
 

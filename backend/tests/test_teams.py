@@ -4,7 +4,8 @@ from sqlalchemy import create_engine, select, text
 
 from app.db import DEFAULT_TEAM_ID, Session, Team, TeamAdmin, User, init_db
 from app.main import app
-from app.security import hash_password
+from app.security import can_manage_team, hash_password
+from app.services import admins
 from test_workflow import PASSPHRASE, PASSWORD, approve, client, document, isolated_database, latest, publish, upload
 
 TEAM_B_PASS = 'Team-B-passphrase-2026'
@@ -84,7 +85,6 @@ def test_single_team_default_and_super_admin_creates_isolated_team():
 
 
 def test_account_changes_cannot_cross_team_boundaries_or_revoke_other_logins():
-    # The original administrator has implicit access to the default team.
     admin_a = client()
     with Session.begin() as db:
         team_b = Team(slug='team-b', name='B 组', passphrase_hash=hash_password(TEAM_B_PASS))
@@ -115,6 +115,35 @@ def test_account_changes_cannot_cross_team_boundaries_or_revoke_other_logins():
     assert admin_b.patch(f'/api/users/{other}', json=demote).status_code == 403
     super_admin = enter_team(DEFAULT_TEAM_ID, PASSPHRASE, 'root')
     assert super_admin.patch(f'/api/users/{other}', json=demote).status_code == 200
+
+
+def test_revoking_last_grant_removes_existing_and_future_admin_access():
+    promote_super_admin()
+    root = client()
+    account = {'username': 'delegate', 'name': '团队管理员', 'password': PASSWORD, 'role': 'admin'}
+    user_id = root.post('/api/users', json=account).json()['id']
+    current = enter_team(DEFAULT_TEAM_ID, PASSPHRASE, 'delegate')
+    assert current.get('/api/audit').status_code == 200
+
+    url = f'/api/teams/{DEFAULT_TEAM_ID}/admins'
+    assert root.put(url, json={'user_ids': []}).is_success
+    assert current.get('/api/audit').status_code == 403
+    assert current.get('/api/auth/me').json()['user']['role'] == 'member'
+    init_db()
+    login = {'username': 'delegate', 'password': PASSWORD}
+    assert enter_team(DEFAULT_TEAM_ID, PASSPHRASE).post('/api/auth/login', json=login).status_code == 403
+    with Session() as db:
+        assert user_id not in admins(db)
+
+    # Revoking the last grant on another team must not grant access to the default team either.
+    team = root.post('/api/teams', json={'slug': 'team-b', 'name': 'B 组', 'profile': 'legacy-preserve',
+                                         'passphrase': TEAM_B_PASS, 'admin_ids': [user_id]}).json()
+    other = enter_team('team-b', TEAM_B_PASS, 'delegate')
+    assert root.put(f'/api/teams/{team["id"]}/admins', json={'user_ids': []}).is_success
+    assert other.get('/api/audit').status_code == 403
+    assert current.get('/api/audit').status_code == 403
+    assert root.put(url, json={'user_ids': [user_id]}).is_success
+    assert enter_team(DEFAULT_TEAM_ID, PASSPHRASE, 'delegate').get('/api/audit').is_success
 
 
 def test_same_path_entries_releases_and_passphrase_rotation_are_strictly_isolated():
@@ -166,6 +195,9 @@ def test_legacy_sqlite_entries_unique_path_migration(tmp_path, monkeypatch):
             'CREATE TABLE users (id VARCHAR(32) PRIMARY KEY, username VARCHAR(80) UNIQUE, name VARCHAR(80), '
             'password TEXT, role VARCHAR(16), active BOOLEAN, created_at VARCHAR(40))'))
         conn.execute(text(
+            "INSERT INTO users (id, username, password, role, active) VALUES "
+            "('a', 'legacy', 'hash', 'admin', TRUE), ('m', 'member', 'hash', 'member', TRUE)"))
+        conn.execute(text(
             'CREATE TABLE entries (id VARCHAR(32) PRIMARY KEY, path VARCHAR(500) UNIQUE, '
             'current_revision VARCHAR(32), published_revision VARCHAR(32), assignee_id VARCHAR(32), '
             'created_at VARCHAR(40) NOT NULL)'))
@@ -175,6 +207,15 @@ def test_legacy_sqlite_entries_unique_path_migration(tmp_path, monkeypatch):
     monkeypatch.setattr(db_mod, 'engine', legacy_engine)
     monkeypatch.setattr(db_mod, 'Session', db_mod.sessionmaker(legacy_engine, expire_on_commit=False))
     init_db()
+    with db_mod.Session.begin() as db:
+        grant = db.scalars(select(TeamAdmin)).one()
+        assert (grant.team_id, grant.user_id) == (DEFAULT_TEAM_ID, 'a')
+        assert can_manage_team(db, db.get(User, 'a'), DEFAULT_TEAM_ID)
+        db.delete(grant)
+    init_db()
+    with db_mod.Session() as db:
+        assert not can_manage_team(db, db.get(User, 'a'), DEFAULT_TEAM_ID)
+        assert db.scalar(select(TeamAdmin.id)) is None
 
     with legacy_engine.begin() as conn:
         conn.execute(text(

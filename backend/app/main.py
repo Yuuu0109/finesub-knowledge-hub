@@ -363,8 +363,6 @@ def change_user(user_id: str, body: UserUpdate, request: Request, user=Depends(a
         # Role, active status and login revocation affect the whole account.
         scope = TeamAdmin if row.password else AccessSession
         target_teams = set(db.scalars(select(scope.team_id).where(scope.user_id == row.id)))
-        if not target_teams and row.password and row.role == 'admin':
-            target_teams = {DEFAULT_TEAM_ID}  # Legacy grantless admins, as in can_manage_team.
         if target_teams != {team_id}:
             raise HTTPException(403, '只能修改仅属于当前团队的账号')
     row.active, row.role = body.active, body.role

@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, create_engine, event, inspect, text
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, create_engine, event, inspect, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -695,6 +695,12 @@ def init_db():
                     db.add(Team(id=DEFAULT_TEAM_ID, slug=DEFAULT_TEAM_ID, name=ws.name,
                                 serial=ws.serial, profile=ws.profile, latest_release=ws.latest_release,
                                 passphrase_hash=gate.passphrase_hash if gate else '', active=True))
+                    db.flush()
+                    # Migrate single-team admins once, in the transaction that seeds the default team.
+                    # After that, an empty grant set can be an intentional revocation.
+                    legacy_ids = db.scalars(select(User.id).where(
+                        User.role == 'admin', User.password != '', User.id.not_in(select(TeamAdmin.user_id))))
+                    db.add_all(TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=user_id) for user_id in legacy_ids)
             return
         except IntegrityError as exc:
             # Another process seeded the singleton workspace row first.

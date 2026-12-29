@@ -41,14 +41,17 @@ def configure(folder, src):
                       REVIEW_FS10_SRC=str(src), COOKIE_SECURE='false', REVIEW_PUBLIC_HOSTS='',
                       REVIEW_OFFICIAL_HOSTS='')
     from app import native
-    from app.db import AccessGate, Session, User, Workspace, init_db
+    from app.db import AccessGate, DEFAULT_TEAM_ID, Session, TeamAdmin, User, Workspace, init_db
     from app.security import hash_password
 
     assert native.identify(src)['profile'] == PROFILE
     init_db()
     with Session.begin() as db:
         db.add(AccessGate(id=1, passphrase_hash=hash_password(GATE)))
-        db.add(User(username='fixture', name='演示管理员', role='admin', password=hash_password(ADMIN)))
+        admin = User(username='fixture', name='演示管理员', role='admin', password=hash_password(ADMIN))
+        db.add(admin)
+        db.flush()
+        db.add(TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=admin.id))
         ws = db.get(Workspace, 1)
         ws.name, ws.profile = '海风字幕组 · 演示', PROFILE
 

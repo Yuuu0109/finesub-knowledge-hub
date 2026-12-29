@@ -11,7 +11,7 @@ import httpx
 if os.getenv('REVIEW_ACCEPTANCE') != '1':
     raise SystemExit('Only run in the explicitly named acceptance deployment with REVIEW_ACCEPTANCE=1')
 
-from app.db import AccessGate, Session, User
+from app.db import AccessGate, DEFAULT_TEAM_ID, Session, TeamAdmin, User
 from app.security import hash_password
 
 suffix = secrets.token_hex(4)
@@ -22,8 +22,11 @@ with Session.begin() as db:
         gate.passphrase_hash = hash_password(password)
     else:
         db.add(AccessGate(id=1, passphrase_hash=hash_password(password)))
-    db.add_all([User(username=f'admin-{suffix}', name='验收管理员', role='admin', password=hash_password(password)),
+    admin_user = User(username=f'admin-{suffix}', name='验收管理员', role='admin', password=hash_password(password))
+    db.add_all([admin_user,
                 User(username=f'member-{suffix}', name='验收成员', role='member', password=hash_password(password))])
+    db.flush()
+    db.add(TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=admin_user.id))
 
 
 def auth(role):

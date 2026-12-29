@@ -61,12 +61,8 @@ def can_manage_team(db, user: User | None, team_id: str) -> bool:
         return False
     if getattr(user, 'is_super_admin', False):
         return True
-    assigned = db.scalars(select(TeamAdmin.team_id).where(TeamAdmin.user_id == user.id)).all()
-    if team_id in assigned:
-        return True
-    # Backward compatibility: legacy single-team admin rows without explicit TeamAdmin grants
-    # keep admin access to the default team only, never to newly created isolated teams.
-    return team_id == DEFAULT_TEAM_ID and not assigned
+    return db.scalar(select(TeamAdmin.id).where(
+        TeamAdmin.user_id == user.id, TeamAdmin.team_id == team_id)) is not None
 
 
 def access_session(request: Request, db):

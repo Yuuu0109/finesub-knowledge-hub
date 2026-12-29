@@ -18,7 +18,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app import compat
-from app.db import AccessGate, AccessSession, Audit, Base, Batch, Entry, ImportItem, Job, LoginSession, Release, Review, Revision, Session, User, engine, init_db
+from app.db import (AccessGate, AccessSession, Audit, Base, Batch, DEFAULT_TEAM_ID, Entry, ImportItem, Job,
+                    LoginSession, Release, Review, Revision, Session, TeamAdmin, User, engine, init_db)
 from app.main import app
 from app.security import hash_password
 from app.worker import run_once
@@ -33,8 +34,11 @@ def isolated_database():
     init_db()
     with Session.begin() as db:
         db.add(AccessGate(id=1, passphrase_hash=hash_password(PASSPHRASE)))
-        db.add_all([User(username='admin', name='管理员', role='admin', password=hash_password(PASSWORD)),
+        admin = User(username='admin', name='管理员', role='admin', password=hash_password(PASSWORD))
+        db.add_all([admin,
                     User(username='member', name='审核成员', role='member', password=hash_password(PASSWORD))])
+        db.flush()
+        db.add(TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=admin.id))
     yield
 
 
