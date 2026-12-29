@@ -1,6 +1,6 @@
 # FineSub 审核桌面版
 
-桌面端使用 MyGo 0.7.1（Go 外壳 + 系统 WebView2）承载现有 Vue 界面，连接统一审核服务器。客户端不携带 Python 或知识库，审核时需要联网。网页与桌面共用快速审核、增量提交、待确认和版本下载。独立包在本机校验后才请求保存，客户端不会自动写入正在使用的知识库。原生工具及限制见 [协作指南](TEAM_REVIEW.md)。
+桌面端使用 MyGo 0.7.1（Go 外壳 + 系统 WebView2）承载现有 Vue 界面，连接统一审核服务器。客户端不自带 Python 解释器或知识库，审核时需要联网。网页与桌面共用快速审核、增量提交、待确认和版本下载。下载只保存文件，替换本机知识库需要在桌面端单独操作。原生工具及限制见 [协作指南](TEAM_REVIEW.md)。
 
 在输入口令或提交资料前，先核对客户端的审核服务器地址。使用本地试验站请切换为自己的回环地址。该设置不会配置 FineSub 原生共享库。
 
@@ -40,6 +40,8 @@ pnpm --dir frontend test:desktop
 pnpm --dir frontend build
 node scripts/embed_frontend.mjs           # 把 frontend/dist 拷进 desktop/ui/，供 go:embed
 cd desktop
+# 可选：设置后用已安装的 Nonoka X 引擎在临时目录测试旧发布包转换
+# $env:REVIEW_TEST_NONOKA_APP = Join-Path $env:APPDATA 'Nonoka X'
 go test ./...
 go build -trimpath -o finesub-review-desktop.exe .   # 未签名，应用内更新不可用
 go install github.com/egoist/mygo/cmd/mygo@v0.7.1

@@ -318,3 +318,73 @@ func TestApplyNonokaReleaseOverHTTPWithSharedCookieClient(t *testing.T) {
 		t.Fatalf("release DB not written: err=%v content=%q", err, string(dbBytes))
 	}
 }
+
+func TestApplyNonokaPackageDownloadGuards(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	var requested string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested = r.URL.RequestURI()
+		_, _ = w.Write([]byte("different content"))
+	}))
+	defer srv.Close()
+	svc := &shellService{client: srv.Client()}
+	input := NonokaPackageInput{ReleaseID: "older", Subjects: 1}
+	if _, err := svc.ApplyNonokaPackage(srv.URL, input); err == nil || requested != "" {
+		t.Fatal("missing digest should prevent the download")
+	}
+	input.SHA256 = strings.Repeat("0", 64)
+	for _, endpoint := range []string{"download", "package"} {
+		input.Independent = endpoint == "package"
+		_, err := svc.ApplyNonokaPackage(srv.URL, input)
+		if err == nil || !strings.Contains(err.Error(), "SHA-256") || requested != "/api/releases/older/"+endpoint {
+			t.Fatalf("expected checksum refusal for %s, got %s, %v", endpoint, requested, err)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatal("failed download touched Nonoka")
+	}
+}
+
+func TestLocalNonokaImporter(t *testing.T) {
+	// Optional installed runtime. Only read its resources, always use temporary
+	// output paths, even when the developer has a real Nonoka store.
+	appDir := os.Getenv("REVIEW_TEST_NONOKA_APP")
+	if appDir == "" {
+		t.Skip("set REVIEW_TEST_NONOKA_APP to a local Nonoka X data directory")
+	}
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	write := func(name, data string) {
+		f, err := z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 20; i++ {
+		name := "测试条目" + strconv.Itoa(i)
+		write("common/"+name+".md", "# "+name+"\n合成简介。\n## 档案\n本名: "+name+"\n类型: 梗\n")
+	}
+	write("common/index.md", "")
+	write("streamer/index.md", "")
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	input := NonokaPackageInput{ReleaseID: "old", TeamSlug: "mika", SHA256: sha256Hex(buf.Bytes()), Subjects: 20}
+	raw, err := buildLocalNonokaBundle(appDir, buf.Bytes(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	applied, err := applyNonokaBundleBytes(filepath.Join(root, "knowledge"), filepath.Join(root, "slots"), raw, "", "")
+	if err != nil || applied.Subjects != 20 || applied.Active != "team-mika" {
+		t.Fatalf("apply local release: %+v, %v", applied, err)
+	}
+	input.Subjects++
+	if _, err := buildLocalNonokaBundle(appDir, buf.Bytes(), input); err == nil || !strings.Contains(err.Error(), "条目数") {
+		t.Fatalf("unexpected count should prevent installation: %v", err)
+	}
+}

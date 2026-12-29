@@ -2,14 +2,17 @@
 import json
 import os
 from pathlib import Path
+import runpy
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 import pytest
 
-from app import compat, native
+from app import compat, native, node_markdown
 from test_workflow import approve, client, isolated_database, latest, publish, upload
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -186,3 +189,86 @@ def test_slot_swap_rolls_back_on_rendered_rename_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(slots, '_rename_payload', rename)
     slots.copy_knowledge_payload(target, source)
     assert (source / 'rendered/test.md').read_text(encoding='utf-8') == 'old #1'
+
+
+def test_desktop_import_validates_export_before_converting(tmp_path, monkeypatch):
+    importer = runpy.run_path(str(ROOT / 'desktop/nonoka_import.py'))
+    monkeypatch.chdir(tmp_path)
+    for profile in node_markdown.NODE_PROFILES:
+        assert importer['validate_profile'](node_markdown.release_profile(profile)) == profile
+    files = {'common/index.md': '', 'streamer/index.md': '', 'common/A.md': '# A\n文本。\n'}
+
+    def read(extra=None, **overrides):
+        raw = compat.make_zip({**files, **(extra or {})})
+        (tmp_path / 'release.zip').write_bytes(raw)
+        return importer['read_release']({'subjects': 1, 'sha256': compat.digest(raw), **overrides})
+
+    assert read(profile='legacy-preserve')[1] == {'common/A.md': '# A\n文本。\n'}
+    with pytest.raises(ValueError, match='SHA-256'):
+        read(sha256='0' * 64)
+    with pytest.raises(ValueError, match='版本与发布记录'):
+        read(profile='finesub-0.10.0')
+    meta = node_markdown.release_profile('finesub-0.10.0')
+    with pytest.raises(ValueError, match='引擎来源'):
+        read({'finesub-review-profile.json': json.dumps({**meta, 'engine_reference': 'other'})})
+    with pytest.raises(ValueError, match='专用兼容工具'):
+        read({'finesub-review-compat.json': '{}'})
+    with pytest.raises(ValueError, match='重复'):
+        read({'common/a.md': '# a\n'})
+    for path in ('common/../evil.md', '/common/A.md', 'common/CON.md', 'translation/good-example.md'):
+        with pytest.raises(ValueError, match='无法完整导入'):
+            read({path: 'unexpected'})
+    assert not (tmp_path / 'knowledge').exists()
+
+
+@pytest.mark.skipif(not _has_nonoka_fixture(), reason='Requires the pinned Nonoka host')
+@pytest.mark.parametrize('profile', ['legacy-preserve', 'finesub-0.9.0', 'finesub-0.10.0'])
+def test_desktop_converts_earlier_releases_in_an_isolated_store(tmp_path, profile):
+    from test_node_knowledge import COMMON, STREAMER, STYLE
+    from test_workflow import document
+    docs = {'common/作品.md': COMMON, 'streamer/主播.md': STREAMER, 'style/团队风格.md': STYLE}
+    if profile == 'legacy-preserve':
+        docs.update({f'common/词条{i}.md': document(f'词条{i}').replace('辛苦柑', f'别名{i}') for i in range(17)})
+    files, report = compat.build_files(docs, profile)
+    assert not report['errors']
+    if profile == 'legacy-preserve':
+        assert len(files) == 22
+    raw = compat.make_zip(files)
+    (tmp_path / 'release.zip').write_bytes(raw)
+    info = dict(subjects=len(docs), profile=profile, releaseName='合成版本', releaseId='test', sha256=compat.digest(raw),
+                teamName='测试团队', teamSlug='test')
+    env = {k: v for k, v in os.environ.items() if k.upper() in ('PATH', 'SYSTEMROOT', 'WINDIR')}
+    env.update({key: str(tmp_path) for key in ('HOME', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'TMP', 'TEMP')})
+    # Use a short fixture path: pytest's nested Windows paths can exceed MAX_PATH.
+    (ROOT / 'test-results').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / 'test-results') as resources:
+        package = Path(resources) / 'installed/nonoka_x/engines/finesub-knowledge'
+        shutil.copytree(NONOKA_SRC.parent, package, ignore=shutil.ignore_patterns('__pycache__'))
+        result = subprocess.run([sys.executable, '-B', '-I', '-X', 'utf8',
+                                 str(ROOT / 'desktop/nonoka_import.py'), resources],
+                                cwd=tmp_path, env=env, input=json.dumps(info),
+                                capture_output=True, encoding='utf-8', timeout=60)
+    assert not result.returncode, result.stdout + result.stderr
+    bundle = tmp_path / 'nonoka.zip'
+    with zipfile.ZipFile(bundle) as archive:
+        manifest = json.loads(archive.read('finesub-review-team-manifest.json'))
+        assert manifest['subjects'] == len(docs) and manifest['release']['sha256'] == info['sha256']
+        assert all(compat.digest(archive.read(name)) == digest for name, digest in manifest['files'].items())
+    live = tmp_path / 'live'
+    _run_slots(live, tmp_path / 'slots', 'apply-bundle', '--bundle', bundle,
+               '--sha256', compat.digest(bundle.read_bytes()), '--apply')
+    listing = _nonoka_manage(live, tmp_path, 'list')['result']['entries']
+    assert {e['category'] + '/' + e['name'] + '.md' for e in listing} == docs.keys()
+    ids = {e['name']: e['id'] for e in listing}
+    for name, phrase in [('作品', '主人公：描述含|竖线。'), ('主播', '开场问候'), ('团队风格', '多人台词')]:
+        content = _nonoka_manage(live, tmp_path, 'read', id=ids[name])['result']['content']
+        assert phrase in content
+        if name == '作品':
+            assert content.count('- [别名] 作品别称') == 1
+    # FineSub stores extracted misheard terms in the matching index, not the visible description.
+    db = sqlite3.connect((live / 'knowledge.sqlite').resolve().as_uri() + '?mode=ro', uri=True)
+    try:
+        assert db.execute("SELECT 1 FROM items JOIN item_versions USING (item_id) "
+                          "WHERE field='misheard' AND valid_to_rev IS NULL AND value=?", ('ヒロ',)).fetchone()
+    finally:
+        db.close()
