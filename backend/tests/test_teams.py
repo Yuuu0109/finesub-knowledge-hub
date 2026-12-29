@@ -83,6 +83,40 @@ def test_single_team_default_and_super_admin_creates_isolated_team():
     assert m_default.get('/api/audit').status_code == 403
 
 
+def test_account_changes_cannot_cross_team_boundaries_or_revoke_other_logins():
+    # The original administrator has implicit access to the default team.
+    admin_a = client()
+    with Session.begin() as db:
+        team_b = Team(slug='team-b', name='B 组', passphrase_hash=hash_password(TEAM_B_PASS))
+        root = User(username='root', name='总管理员', role='admin', password=hash_password(PASSWORD), is_super_admin=True)
+        manager = User(username='admin_b', name='B 管理员', role='admin', password=hash_password(PASSWORD))
+        db.add_all([team_b, root, manager])
+        db.flush()
+        db.add(TeamAdmin(team_id=team_b.id, user_id=manager.id))
+    admin_b = enter_team('team-b', TEAM_B_PASS, 'admin_b')
+    member_a = client('member')
+    a_id = admin_a.get('/api/auth/me').json()['user']['id']
+    member_id = member_a.get('/api/auth/me').json()['user']['id']
+    disable = {'active': False, 'role': 'admin'}
+    demote = {'active': True, 'role': 'member'}
+    assert admin_b.patch(f'/api/users/{a_id}', json=disable).status_code == 403
+    assert admin_b.patch(f'/api/users/{a_id}', json=demote).status_code == 403
+    assert admin_a.get('/api/audit').status_code == 200
+    assert admin_b.patch(f'/api/users/{member_id}', json={'active': False, 'role': 'member'}).status_code == 403
+    assert member_a.get('/api/auth/me').status_code == 200
+
+    other = admin_b.post('/api/users', json={
+        'username': 'another', 'name': '副管理员', 'password': PASSWORD, 'role': 'admin'}).json()['id']
+    assert admin_a.patch(f'/api/users/{other}', json=disable).status_code == 403
+    assert admin_b.patch(f'/api/users/{other}', json=disable).status_code == 200
+    with Session.begin() as db:
+        db.add(TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=other))
+    # A shared administrator's role and active flag apply to both teams.
+    assert admin_b.patch(f'/api/users/{other}', json=demote).status_code == 403
+    super_admin = enter_team(DEFAULT_TEAM_ID, PASSPHRASE, 'root')
+    assert super_admin.patch(f'/api/users/{other}', json=demote).status_code == 200
+
+
 def test_same_path_entries_releases_and_passphrase_rotation_are_strictly_isolated():
     promote_super_admin('admin')
     admin_a = client()
