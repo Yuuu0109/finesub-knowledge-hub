@@ -4,6 +4,7 @@ import { api, post, date, type User, type TeamInfo } from "../api";
 import { useApp } from "../context";
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
+import FormValidation from "../components/FormValidation.vue";
 defineProps<{ accountOnly?: boolean }>();
 const { user, people, settings, toast, refresh } = useApp();
 const busy = ref(false),
@@ -291,6 +292,7 @@ function detailTitle(value: unknown) {
           {{ settings.native_profiles?.includes(profile) ? "已配置原生引擎，发布时在临时库校验。" : "未配置对应原生引擎。可预审，暂不能批量确认或发布。" }}
           仅分发独立包，不会覆盖个人库。历史风格请先用原生 migrate-style 核对。
         </p>
+        <FormValidation />
         <button class="button primary" :disabled="busy">保存设置</button>
       </form>
     </section>
@@ -399,6 +401,7 @@ function detailTitle(value: unknown) {
           maxlength="80"
           placeholder="昵称"
       /></label>
+      <FormValidation />
       <button class="button primary" :disabled="busy">保存署名</button>
     </form>
     <form v-else @submit.prevent="changePassword">
@@ -419,6 +422,7 @@ function detailTitle(value: unknown) {
           required
           placeholder="至少 10 个字符"
       /></label>
+      <FormValidation />
       <p class="muted small-text">修改后会退出此账号的所有登录会话。</p>
       <button class="button primary" :disabled="busy">
         修改密码并重新登录
@@ -432,6 +436,7 @@ function detailTitle(value: unknown) {
           v-model="newUser.username"
           required
           pattern="[A-Za-z0-9_.\-]{3,80}"
+          data-format-hint="账号需为 3–80 位，仅可使用字母、数字、点、下划线或连字符"
           placeholder="3–80 位字母、数字、点、下划线或连字符"
           autocomplete="off" /></label
       ><label
@@ -450,6 +455,7 @@ function detailTitle(value: unknown) {
           autocomplete="new-password"
           placeholder="至少 10 个字符"
       /></label>
+      <FormValidation />
       <div class="modal-actions">
         <button type="button" class="button" @click="userOpen = false">
           取消</button
@@ -459,12 +465,20 @@ function detailTitle(value: unknown) {
   >
   <Modal v-if="teamOpen" title="新建隔离团队" @close="teamOpen = false">
     <form @submit.prevent="createTeam">
-      <label>团队标识<input v-model="newTeam.slug" required pattern="[a-z0-9][a-z0-9_-]{1,48}" placeholder="例如 team-b" autocomplete="off" /></label>
+      <label>团队标识<input
+        v-model="newTeam.slug"
+        required
+        pattern="[a-z0-9][a-z0-9_\-]{1,48}"
+        data-format-hint="团队标识需为 2–49 位，以小写字母或数字开头，可包含下划线和连字符"
+        placeholder="例如 team-b"
+        autocomplete="off"
+      /></label>
       <label>团队名称<input v-model="newTeam.name" required maxlength="100" /></label>
       <label>兼容规则<select v-model="newTeam.profile">
         <option v-for="(value, key) in settings.profiles" :key="key" :value="key">{{ value.name }}</option>
       </select></label>
       <label>访问口令<input v-model="newTeam.passphrase" type="password" required minlength="10" maxlength="256" autocomplete="new-password" /></label>
+      <FormValidation />
       <div class="modal-actions">
         <button type="button" class="button" @click="teamOpen = false">取消</button>
         <button class="button primary" :disabled="busy">创建团队</button>

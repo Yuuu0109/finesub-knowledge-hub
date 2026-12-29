@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { api, post, labels, date, type MergeSession, type MergeUnit } from "../api";
 import { useApp } from "../context";
+import FormValidation from "../components/FormValidation.vue";
 import { desktop } from "../transport";
 import {
   formatLLMSummary,
@@ -308,10 +309,11 @@ onUnmounted(() => {
 
     <div class="merge-grid">
       <aside class="panel merge-sessions">
-        <div class="panel-heading"><h2>汇总会话</h2></div>
+        <div class="panel-heading"><h2>汇总任务</h2></div>
         <form class="inline-form" @submit.prevent="createSession">
-          <input v-model="newName" required maxlength="160" placeholder="新会话名称" :disabled="busy" />
+          <input v-model="newName" required maxlength="160" aria-label="任务名称" placeholder="任务名称" :disabled="busy" />
           <button class="button small" :disabled="busy">新建</button>
+          <FormValidation />
         </form>
         <div class="session-list">
           <button
@@ -367,7 +369,7 @@ onUnmounted(() => {
           </div>
 
           <form class="source-form" @submit.prevent="uploadSource">
-            <input v-model="sourceLabel" required maxlength="160" placeholder="来源名称（如 成员A库）" :disabled="busy" />
+            <input v-model="sourceLabel" required maxlength="160" aria-label="来源名称" placeholder="来源名称（如 成员A库）" :disabled="busy" />
             <input v-model="sourceContributor" maxlength="80" placeholder="提供者" :disabled="busy" />
             <select v-model="sourceCategory" :disabled="busy">
               <option value="common">通用知识</option>
@@ -396,6 +398,7 @@ onUnmounted(() => {
             <button class="button" :disabled="busy || !sourceFile || !sourceLabel.trim()">
               <Icon name="upload" :size="15" />加入来源
             </button>
+            <FormValidation />
           </form>
 
           <div v-if="active.sources.length" class="source-tags">
@@ -534,8 +537,10 @@ onUnmounted(() => {
 <style scoped>
 .merge-grid { display: grid; grid-template-columns: 260px 1fr; gap: 18px; align-items: start; }
 .merge-sessions { padding: 0; overflow: hidden; }
-.inline-form { display: flex; gap: 8px; padding: 12px; border-bottom: 1px solid var(--line-1); }
+.inline-form { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; border-bottom: 1px solid var(--line-1); }
 .inline-form input { flex: 1; min-width: 0; }
+.inline-form .form-validation { flex-basis: 100%; }
+.source-form .form-validation { grid-column: 1 / -1; }
 .session-list { display: flex; flex-direction: column; }
 .session-item { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; padding: 12px 14px; border: 0; border-bottom: 1px solid var(--line-1); background: transparent; color: var(--ink-2); text-align: left; cursor: pointer; transition: background 0.15s, color 0.15s; }
 .session-item:hover:not(.active) { background: var(--surface-2); color: var(--ink-1); }

@@ -6,6 +6,7 @@ import { probeServer, savedServer, selectServer, scopedDraftKey } from "./transp
 import { normalizeServer } from "./server";
 import DesktopUpdate from "./components/DesktopUpdate.vue";
 import DesktopLocalTools from "./components/DesktopLocalTools.vue";
+import FormValidation from "./components/FormValidation.vue";
 import WelcomePanel from "./components/WelcomePanel.vue";
 import WindowControls from "./components/WindowControls.vue";
 const address = ref(savedServer());
@@ -77,7 +78,7 @@ onMounted(async () => {
         <div class="entry-form-content">
           <span class="entry-symbol"><Icon name="link" :size="24" /></span>
           <h2>连接审核服务器</h2>
-          <form @submit.prevent="connect">
+          <form @input="error = ''" @submit.prevent="connect">
             <label for="server-address">服务器地址</label>
             <div class="entry-input">
               <Icon name="link" :size="18" /><input
@@ -92,7 +93,7 @@ onMounted(async () => {
                 spellcheck="false"
               />
             </div>
-            <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+            <FormValidation :error="error" />
             <button class="button primary full" :disabled="busy">
               <span v-if="busy" class="spinner"></span
               >{{ busy ? "正在连接…" : "连接"

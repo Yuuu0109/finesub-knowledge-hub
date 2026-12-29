@@ -4,6 +4,7 @@ import { api, post, date, labels, type ReleaseCandidate, type Release } from "..
 import { useApp } from "../context";
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
+import FormValidation from "../components/FormValidation.vue";
 import DownloadLink from "../components/DownloadLink.vue";
 import PackageCheck from "../components/PackageCheck.vue";
 import { toggleGroup } from "../workflow";
@@ -403,10 +404,12 @@ onUnmounted(() => {
         >发布说明<textarea
           v-model="notes"
           :required="!!rollback"
+          :aria-label="rollback ? '回退原因' : '发布说明'"
           rows="3"
           :placeholder="rollback ? '回退原因' : '变更内容'"
         ></textarea>
       </label>
+      <FormValidation />
       <ul v-if="!rollback" class="confirmation-list">
         <li
           v-for="item in candidates.filter((c) => selected.includes(c.id))"

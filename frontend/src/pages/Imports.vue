@@ -4,6 +4,7 @@ import { api, post, date, labels, type Batch } from "../api";
 import { useApp } from "../context";
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
+import FormValidation from "../components/FormValidation.vue";
 import Diff from "../components/Diff.vue";
 import DownloadLink from "../components/DownloadLink.vue";
 import { toggleGroup } from "../workflow";
@@ -372,6 +373,7 @@ onUnmounted(() => clearInterval(timer));
           maxlength="160"
           placeholder="批次名称"
       /></label>
+      <FormValidation />
       <div
         class="drop-zone"
         :class="{ dragging }"

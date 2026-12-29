@@ -6,6 +6,7 @@ import Icon from "./components/Icon.vue";
 import Brand from "./components/Brand.vue";
 import WelcomePanel from "./components/WelcomePanel.vue";
 import Modal from "./components/Modal.vue";
+import FormValidation from "./components/FormValidation.vue";
 const Entries = defineAsyncComponent(() => import("./pages/Entries.vue"));
 const ReviewPage = defineAsyncComponent(() => import("./pages/ReviewPage.vue"));
 const Streamer = defineAsyncComponent(() => import("./pages/Streamer.vue"));
@@ -246,7 +247,7 @@ onUnmounted(() => {
         <div class="entry-form-content">
           <span class="entry-symbol"><Icon name="key" :size="24" /></span>
           <h2>进入知识库</h2>
-          <form v-if="accessConfigured || teams.some((t) => t.access_configured)" @submit.prevent="enter">
+          <form v-if="accessConfigured || teams.some((t) => t.access_configured)" @input="loginError = ''" @submit.prevent="enter">
             <template v-if="multiTeam">
               <label for="access-team">团队知识库</label>
               <select id="access-team" v-model="selectedTeam" :disabled="loginBusy">
@@ -269,9 +270,7 @@ onUnmounted(() => {
                 :disabled="loginBusy"
               />
             </div>
-            <p v-if="loginError" class="form-error" role="alert">
-              {{ loginError }}
-            </p>
+            <FormValidation :error="loginError" />
             <button class="button primary full" :disabled="loginBusy">
               <span v-if="loginBusy" class="spinner"></span>
               {{ loginBusy ? "正在进入…" : "进入知识库"
@@ -449,7 +448,7 @@ onUnmounted(() => {
       </main>
     </div>
     <Modal v-if="adminLoginOpen" title="管理员登录" @close="closeAdminLogin">
-      <form v-if="initialized" @submit.prevent="signIn">
+      <form v-if="initialized" @input="loginError = ''" @submit.prevent="signIn">
         <label
           >管理员账号<input
             v-model="username"
@@ -468,9 +467,7 @@ onUnmounted(() => {
             maxlength="256"
             placeholder="输入管理员密码"
         /></label>
-        <p v-if="loginError" class="form-error" role="alert">
-          {{ loginError }}
-        </p>
+        <FormValidation :error="loginError" />
         <div class="modal-actions">
           <button
             type="button"

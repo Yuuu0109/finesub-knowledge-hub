@@ -578,6 +578,25 @@ form > label {
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
+form :is(input, select, textarea)[aria-invalid="true"]:not(.entry-input input),
+form .entry-input:has([aria-invalid="true"]) {
+  border-color: var(--red-600);
+}
+form :is(input, select, textarea)[aria-invalid="true"]:focus:not(.entry-input input),
+form .entry-input:has([aria-invalid="true"]):focus-within {
+  box-shadow: 0 0 0 3px var(--red-50);
+}
+.form-validation {
+  scroll-margin-block: 12px;
+}
+.form-validation + .drop-zone {
+  margin-top: 12px;
+}
+.settings-form .form-validation,
+.edit-form .form-validation,
+.record-form .form-validation {
+  margin-bottom: 12px;
+}
 .callout {
   font-size: var(--text-xs);
   line-height: 1.8;
@@ -2745,7 +2764,7 @@ summary:focus-visible {
   margin-top: 8px;
 }
 .entry-form .form-error {
-  margin: 14px 0;
+  margin: 12px 0 0;
 }
 .entry-form .button {
   min-height: 46px;

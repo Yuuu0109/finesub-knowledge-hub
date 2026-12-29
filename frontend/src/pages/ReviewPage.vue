@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { api, post, date, labels, type Detail } from "../api";
 import { useApp } from "../context";
 import Icon from "../components/Icon.vue";
+import FormValidation from "../components/FormValidation.vue";
 import Markdown from "../components/Markdown.vue";
 import Diff from "../components/Diff.vue";
 import { nextParams, queueParams, readDraft, writeDraft, removeDraft } from "../workflow";
@@ -403,6 +404,7 @@ onUnmounted(() => {
           <label class="checkbox-label">
             <input v-model="deleteEntry" type="checkbox" />删除此词条
           </label>
+          <FormValidation />
           <div class="heading-actions">
             <button class="button primary" :disabled="busy || editStale || !editDirty">保存新版本</button>
             <button type="button" class="button" :disabled="busy" @click="discardEdit">丢弃</button>
@@ -509,9 +511,11 @@ onUnmounted(() => {
               v-model="commentBody"
               rows="3"
               required
+              aria-label="备注"
               maxlength="4000"
               placeholder="补充备注或依据"
             ></textarea>
+            <FormValidation />
             <button class="button small" :disabled="busy || !commentBody.trim()">提交备注</button>
           </form>
         </section>
