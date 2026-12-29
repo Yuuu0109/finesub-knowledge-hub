@@ -11,7 +11,7 @@
  *   5. the portable executable is a Windows x64 PE that embeds the frontend;
  *   6. SHA256SUMS lists the artifacts, with the right digests.
  *
- * Usage: node scripts/verify_desktop.mjs [folder]
+ * Usage: node scripts/verify_desktop.mjs [folder] [--portable-only] [--allow-previous-version]
  *        (default: desktop/build/windows-amd64)
  */
 import assert from "node:assert/strict";
@@ -21,7 +21,15 @@ import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const config = JSON.parse(await readFile(join(root, "desktop/mygo.json"), "utf8"));
-const folder = resolve(process.argv[2] || join(root, "desktop", "build", "windows-amd64"));
+const args = process.argv.slice(2);
+const positional = args.filter((arg) => !arg.startsWith("--"));
+const folder = resolve(positional[0] || join(root, "desktop", "build", "windows-amd64"));
+const allowPrevious = args.includes("--allow-previous-version");
+const portableOnly = args.includes("--portable-only");
+
+function isInstallerArtifact(name) {
+  return /(?:^|-)setup-[^/\\]*\.exe$/i.test(name) || /^install\.(?:ps1|sh)$/i.test(name);
+}
 
 const publicKey = config.updates?.publicKey;
 assert.ok(publicKey, "mygo.json has no updates.publicKey");
@@ -30,7 +38,6 @@ const manifest = JSON.parse(await readFile(join(folder, "update-windows-amd64.js
 assert.match(manifest.version, /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/);
 
 // 1. The artifact is the version the source says it is.
-const allowPrevious = process.argv.includes("--allow-previous-version");
 if (!allowPrevious) {
   assert.equal(
     manifest.version,
@@ -99,7 +106,12 @@ assert.equal(
 );
 
 // 6. SHA256SUMS covers the artifacts it lists, with the right digests.
-const sumsPath = join(folder, "..", "SHA256SUMS");
+let sumsPath = join(folder, "SHA256SUMS");
+try {
+  if (!(await stat(sumsPath)).isFile()) sumsPath = join(folder, "..", "SHA256SUMS");
+} catch {
+  sumsPath = join(folder, "..", "SHA256SUMS");
+}
 const sums = (await readFile(sumsPath, "utf8")).trim().split(/\r?\n/);
 const listed = new Map();
 for (const line of sums) {
@@ -127,6 +139,22 @@ for (const [name, expected] of listed) {
 }
 
 const artifacts = (await readdir(folder)).sort();
+if (portableOnly) {
+  const forbiddenFiles = artifacts.filter(isInstallerArtifact);
+  assert.deepEqual(
+    forbiddenFiles,
+    [],
+    `Portable-only release must not contain installers: ${forbiddenFiles.join(", ")}`,
+  );
+  const forbiddenSums = [...listed.keys()].filter(isInstallerArtifact);
+  assert.deepEqual(
+    forbiddenSums,
+    [],
+    `Portable-only SHA256SUMS must not list installers: ${forbiddenSums.join(", ")}`,
+  );
+  assert.ok(listed.has(exeName), `Portable-only SHA256SUMS must include ${exeName}`);
+  assert.ok(listed.has(archiveName), `Portable-only SHA256SUMS must include ${archiveName}`);
+}
 console.log(`verified ${manifest.version} from ${folder}`);
 console.log(`  archive   ${archiveName} (${(archive.length / 1048576).toFixed(1)} MiB, signature ok)`);
 console.log(`  portable  ${exeName} (${(exe.length / 1048576).toFixed(1)} MiB, Windows x64 PE, frontend embedded)`);

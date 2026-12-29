@@ -48,7 +48,7 @@ node scripts/package_desktop.mjs
 
 `embed_frontend.mjs` 必须先跑：外壳把页面嵌进可执行文件，跳过这一步的产物一旦离开仓库就报「找不到前端」。它会先清空 `desktop/ui/`（保留 `.gitkeep`）再拷贝，避免 Vite 的旧哈希资源残留被一起嵌入。
 
-产物在 `desktop/build/windows-amd64/`：`FineSub Review.exe`、`finesub-review-setup-<版本>-amd64.exe`、`finesub-review-<版本>-windows-amd64.tar.gz`（更新器安装时下载的对象）、`update-windows-amd64.json`（含 Ed25519 签名与发布说明）和 `install.ps1`；`desktop/build/SHA256SUMS` 记录校验和。`scripts/package_desktop.mjs` 把它们复制到 `output/desktop-<版本>/`，并先校验 `desktop/mygo.json` 与 `frontend/package.json` 版本一致、`CHANGELOG.md` 存在该版本小节，否则直接失败。Node 与 Go 仅用于开发和构建，最终用户无需安装；更新签名只校验下载的归档，没有 Windows Authenticode 证书签名，两者用途不同。
+产物在 `desktop/build/windows-amd64/`：包含免安装便携版 `FineSub Review.exe`、更新归档 `finesub-review-<版本>-windows-amd64.tar.gz`（应用内更新器验签并就地替换的对象）、`update-windows-amd64.json`（含 Ed25519 签名与发布说明），以及 MyGo 默认一并生成的 NSIS 安装器与 `install.ps1`。`scripts/package_desktop.mjs` 会先校验 `desktop/mygo.json` 与 `frontend/package.json` 版本一致、`CHANGELOG.md` 存在该版本小节，再**仅暂存便携版与应用内更新必需文件**（排除 `*-setup-*.exe` 安装包和 `install.ps1`）到 `output/desktop-<版本>/`，并为暂存产物重新生成 `SHA256SUMS`。随后由 `scripts/verify_desktop.mjs output/desktop-<版本> --portable-only` 再次验签并确认发布目录中不含任何安装包。Node 与 Go 仅用于开发和构建，最终用户无需安装；更新签名只校验下载的归档，没有 Windows Authenticode 证书签名，两者用途不同。
 
 仓库提供 `.github/workflows/desktop.yml`，推送相关分支或手动触发时在 Windows 上执行前端测试与构建、`embed_frontend.mjs`、`go test -v ./...`、`go build`；非 PR 时再用 `MYGO_UPDATER_PRIVATE_KEY` 执行 `mygo build`、`scripts/verify_desktop.mjs` 和 `scripts/package_desktop.mjs`，结果保存为 Actions artifact，不自动发布 Release。PR 只跑到 `go build`，不读取签名密钥。`verify_desktop.mjs` 依次校验清单版本与归档地址、归档实际大小、清单签名的 Ed25519 验签（并确认改一字节的副本会被拒）、EXE 的 PE32+ / Windows x64 头、EXE 内是否含嵌入的前端，以及 `SHA256SUMS` 的每一项。
 
@@ -81,7 +81,7 @@ node scripts/package_desktop.mjs
 后续发布步骤：
 
 1. 同步提升三处版本号：`desktop/mygo.json` 的 `version`、`desktop/main.go` 的 `version` 常量、`frontend/package.json` 的版本，并在 `CHANGELOG.md` 写一个与版本号一致的二级标题小节（`mygo build` 的发布说明和 `package_desktop.mjs` 的校验都读它，缺了会失败；`package_desktop.mjs` 还会校验前两处版本一致）。
-2. 推送到 `feat/desktop`，等待 Windows desktop build 成功，下载 `finesub-review-windows` artifact。交付目录 `output/desktop-<版本>/` 含：`FineSub Review.exe`、`finesub-review-setup-<版本>-amd64.exe`、`finesub-review-<版本>-windows-amd64.tar.gz`、`update-windows-amd64.json`、`install.ps1`、`SHA256SUMS`。
+2. 推送分支并通过 PR 合并后触发 `Windows desktop build`，下载 `finesub-review-windows` artifact。交付目录 `output/desktop-<版本>/` 仅包含免安装便携版与更新文件：`FineSub Review.exe`、`finesub-review-<版本>-windows-amd64.tar.gz`、`update-windows-amd64.json`、`SHA256SUMS`（不包含 NSIS 安装包和 `install.ps1`）。
 3. 在 GitHub 创建 **`desktop-v<版本>`** 标签的 Release，目标使用该次成功构建的提交，上传上述全部文件。确认附件齐全后发布为正式最新版（非预发布）——`mygo` 只解析非 draft、非 prerelease 的 `desktop-v*` Release，标签前缀写错客户端就找不到清单。不要覆盖已发布版本的文件。
 4. 确认该标签下的 `update-windows-amd64.json` 与 tar.gz 可匿名下载，并在上一版客户端执行检查、下载、验签与重启验收。审核队列和发布候选 API 需配套更新服务端 API 与 worker；仅更新 EXE 不会部署服务端。
 
@@ -125,7 +125,7 @@ gh release edit desktop-v0.4.0 --draft=false --latest
 
 工作流先测试前端、浏览器交互和 Go，再构建并校验更新归档。普通 push/PR 只构建开发程序，不需要签名密钥。正式版本可推送与三个版本字段一致的 `desktop-v0.4.1` 标签，或在 `Windows desktop build` 手动选择 `publish`。发布任务先创建 draft、上传全部产物，最后公开 Release；已存在的 Release 不会被覆盖。若上传中断，检查并删除未公开的 draft 后重跑发布任务。
 
-仓库必须已配置 `MYGO_UPDATER_PRIVATE_KEY`，与 `desktop/mygo.json` 中现有公钥配对。不得重新生成公钥来解决签名失败，否则已安装旧版不能信任新包。私钥缺失时工作流会在构建前报错，密钥值不会打印。发布内容包含 `update-windows-amd64.json`、其引用的签名 tar.gz、EXE 和校验文件。版本分别位于 `desktop/mygo.json`、`desktop/main.go`、`frontend/package.json`；`scripts/release_config.mjs` 在构建前校验三者、标签和更新记录。
+仓库必须已配置 `MYGO_UPDATER_PRIVATE_KEY`，与 `desktop/mygo.json` 中现有公钥配对。不得重新生成公钥来解决签名失败，否则已安装旧版不能信任新包。私钥缺失时工作流会在构建前报错，密钥值不会打印。发布内容仅包含便携版与更新文件：`FineSub Review.exe`、`update-windows-amd64.json`、其引用的签名 tar.gz 和校验文件 `SHA256SUMS`（不含 NSIS 安装包）。版本分别位于 `desktop/mygo.json`、`desktop/main.go`、`frontend/package.json`；`scripts/release_config.mjs` 在构建前校验三者、标签和更新记录。
 
 已有按相同仓库、`desktop-v` 前缀和公钥构建的 0.4.0 发布版，可在新 Release 公开后点击“检查更新 → 下载并安装 → 立即重启”。启动缓存可能延迟自动发现 24 小时，手动检查绕过缓存。下载显示真实字节数；增量回退全量时进度重新开始。安装已原位完成，稍后重启仅延迟切换进程，不撤销安装。重启前仍检查审核草稿并保存当前路由。
 

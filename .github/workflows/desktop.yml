@@ -56,7 +56,7 @@ jobs:
         id: metadata
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          node --test scripts/release_config.test.mjs
+          node --test scripts/release_config.test.mjs scripts/package_desktop.test.mjs
           node scripts/release_config.mjs
       - name: Check release signing key
         if: env.SIGNED_RELEASE == 'true'
@@ -108,6 +108,9 @@ jobs:
       - name: Stage the release artifacts
         if: env.SIGNED_RELEASE == 'true'
         run: node scripts/package_desktop.mjs
+      - name: Verify staged portable-only release artifacts
+        if: env.SIGNED_RELEASE == 'true'
+        run: node scripts/verify_desktop.mjs "output/desktop-${{ steps.metadata.outputs.version }}" --portable-only
       - uses: actions/upload-artifact@v4
         if: env.SIGNED_RELEASE == 'true'
         with:
