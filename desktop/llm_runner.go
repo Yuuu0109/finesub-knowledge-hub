@@ -263,6 +263,15 @@ func parseStreamJSONText(stdout string) string {
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			continue
 		}
+		if ev["event"] == "result" {
+			// Antigravity stream input sends one turn and receives one final result.
+			result, _ := ev["result"].(map[string]any)
+			if result["status"] != "SUCCESS" {
+				return ""
+			}
+			response, _ := result["response"].(string)
+			return response
+		}
 		if item, ok := ev["item"].(map[string]any); ok {
 			itemType, _ := item["type"].(string)
 			if (itemType == "agent_message" || itemType == "message") {
@@ -451,6 +460,36 @@ func (a *agyCLIInvoker) ModelName() string {
 	return "default"
 }
 
+// The task arrives on stdin, so even read_file is unnecessary. Workspace hooks
+// fail open on execution errors; deny access independently in session settings.
+func installAgyGuard(capsule string) error {
+	dir := filepath.Join(capsule, ".agents")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	const settings = `{
+		"toolPermission": "strict",
+		"allowNonWorkspaceAccess": false,
+		"permissions": {"deny": [
+			"read_file(*)", "write_file(*)", "command(*)", "unsandboxed(*)",
+			"mcp(*)", "read_url(*)", "execute_url(*)"
+		]}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(settings), 0o600); err != nil {
+		return err
+	}
+	// PreToolUse must exit zero and print a JSON decision, even for malformed input.
+	if err := os.WriteFile(filepath.Join(dir, "deny.json"), []byte(`{"decision":"deny"}`), 0o600); err != nil {
+		return err
+	}
+	command := "cat deny.json"
+	if runtime.GOOS == "windows" {
+		command = "type deny.json"
+	}
+	hooks := fmt.Sprintf(`{"finesub":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":%q}]}]}}`, command)
+	return os.WriteFile(filepath.Join(dir, "hooks.json"), []byte(hooks), 0o600)
+}
+
 func (a *agyCLIInvoker) Invoke(ctx context.Context, task map[string]any, repairErrors []string) (map[string]any, map[string]any, error) {
 	prompt, err := buildMergePrompt(task, repairErrors)
 	if err != nil {
@@ -463,13 +502,19 @@ func (a *agyCLIInvoker) Invoke(ctx context.Context, task map[string]any, repairE
 	}
 	defer os.RemoveAll(capsule)
 
-	inputPath := filepath.Join(capsule, "task-input.txt")
-	if err := os.WriteFile(inputPath, []byte(prompt), 0o600); err != nil {
+	if err := installAgyGuard(capsule); err != nil {
+		return nil, nil, fmt.Errorf("无法设置 Antigravity 访问限制：%w", err)
+	}
+	input, err := json.Marshal(map[string]any{
+		"event": "user", "message": map[string]string{"content": prompt},
+	})
+	if err != nil {
 		return nil, nil, err
 	}
-	printArg := fmt.Sprintf("请先用 read_file 读取 %s，严格按其中要求只输出最终 JSON 对象。", filepath.ToSlash(inputPath))
 	args := []string{
-		"--print", printArg,
+		"--no-server",
+		"--settings", filepath.Join(".agents", "settings.json"),
+		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--disable-slash-commands",
 		"--sandbox",
@@ -480,7 +525,7 @@ func (a *agyCLIInvoker) Invoke(ctx context.Context, task map[string]any, repairE
 	}
 	runCtx, cancel := context.WithTimeout(ctx, a.timeout+15*time.Second)
 	defer cancel()
-	code, stdout, stderr, err := runCommandTree(runCtx, a.exe, args, capsule, sanitizedCLIEnv(nil), "")
+	code, stdout, stderr, err := runCommandTree(runCtx, a.exe, args, capsule, sanitizedCLIEnv(nil), string(input)+"\n")
 	if err != nil {
 		return nil, nil, err
 	}
