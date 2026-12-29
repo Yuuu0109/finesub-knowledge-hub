@@ -482,18 +482,26 @@ def run_cloud_sync(client: ReviewClient, session_id: str, provider: RunnerProvid
     """Lease AI tasks from a cloud MergeSession, run locally, repair schema errors up to max_repairs, and submit."""
     rid = runner_id or f'runner-{secrets.token_hex(4)}'
     stats = {'completed': 0, 'failed': 0, 'repaired': 0}
+    seen = set()
+    exhausted = []
     while True:
-        lease = client.call('POST', f'/merge-sessions/{session_id}/tasks/lease', {
-            'runner_id': rid, 'limit': batch_size,
-        })
-        tasks = lease.get('leased') or []
-        if not tasks:
-            break
-        for task in tasks:
+        request = {'runner_id': rid, 'limit': batch_size}
+        if exhausted:
+            request['exclude_unit_ids'] = exhausted
+        lease = client.call('POST', f'/merge-sessions/{session_id}/tasks/lease', request)
+        before = len(seen)
+        for task in lease.get('leased') or []:
+            if task['unit_id'] in seen:
+                continue
+            seen.add(task['unit_id'])
             repair_errors: list[str] | None = None
             accepted = False
             for attempt in range(max_repairs + 1):
-                proposal, meta = provider.invoke(task, repair_errors=repair_errors)
+                try:
+                    proposal, meta = provider.invoke(task, repair_errors=repair_errors)
+                except (OSError, RuntimeError, ValueError, LookupError) as exc:
+                    print(f'{task["target_path"]} 调用模型失败（{type(exc).__name__}）', file=sys.stderr)
+                    break
                 res = client.call('POST', f'/merge-sessions/{session_id}/units/{task["unit_id"]}/proposal', {
                     'unit_stamp': task['unit_stamp'],
                     'runner_id': rid,
@@ -508,7 +516,10 @@ def run_cloud_sync(client: ReviewClient, session_id: str, provider: RunnerProvid
                     break
                 repair_errors = res.get('repairable_errors') or ['格式校验未通过']
             if not accepted:
+                exhausted.append(task['unit_id'])
                 stats['failed'] += 1
+        if len(seen) == before:
+            break
     return stats
 
 

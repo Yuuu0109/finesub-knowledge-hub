@@ -99,6 +99,41 @@ def test_cloud_sync_with_automatic_schema_repair_loop():
     assert '柑橘晚安' in unit['final_content']
 
 
+def test_cloud_sync_exhausts_each_unit_once_and_reaches_later_batches():
+    admin_c = client()
+    assert admin_c.put('/api/settings', json={'name': '重试测试', 'profile': 'finesub-0.6.0'}).is_success
+    sid = admin_c.post('/api/merge-sessions', json={'name': '重试上限'}).json()['id']
+    for name in ('Alpha', 'Bravo', 'Charlie'):
+        assert admin_c.post(f'/api/merge-sessions/{sid}/sources', data={'label': name, 'category': 'streamer'},
+                            files={'file': (name + '.txt', name.encode(), 'text/plain')}).is_success
+    assert admin_c.post(f'/api/merge-sessions/{sid}/index').is_success
+
+    class Bridge:
+        def call(self, method, path, payload=None):
+            res = admin_c.request(method, '/api' + path, json=payload)
+            assert res.is_success, res.text
+            return res.json()
+
+    calls = []
+
+    class Provider(local_runner.RunnerProvider):
+        def invoke(self, task, repair_errors=None):
+            name = Path(task['target_path']).stem
+            calls.append(name)
+            assert len(calls) <= 5, '任务被重复领取'
+            if name == 'Bravo':
+                raise RuntimeError('模型调用失败')
+            section = '频道用语' if name == 'Alpha' else '档案'
+            return {'operations': [{'op': 'append_row', 'section': section, 'body': f'[本名] {name}',
+                                    'evidence_ids': [next(iter(task['evidence_pool']))]}]}, {}
+
+    stats = local_runner.run_cloud_sync(Bridge(), sid, Provider(), batch_size=1)
+    assert calls == ['Alpha', 'Alpha', 'Alpha', 'Bravo', 'Charlie']
+    assert stats == {'failed': 2, 'completed': 1, 'repaired': 0}
+    retry = admin_c.post(f'/api/merge-sessions/{sid}/tasks/lease', json={'runner_id': 'another-run'}).json()
+    assert [u['target_path'] for u in retry['leased']] == ['streamer/Alpha.md']
+
+
 @pytest.mark.skipif(not _has_nonoka_fixture(), reason='Requires local Nonoka 0.10.0 finesub-knowledge fixture')
 def test_local_merge_fuses_team_bundle_with_private_personal_nonoka_library(tmp_path, monkeypatch):
     monkeypatch.setenv('REVIEW_FS09_SRC', str(NONOKA_SRC))

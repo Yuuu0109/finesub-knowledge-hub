@@ -841,6 +841,8 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 	runnerID := "desktop-" + hex.EncodeToString(ridBytes)
 
 	const maxRepairs = 2
+	seen := make(map[string]bool)
+	var exhausted []string
 	for {
 		if ctx.Err() != nil {
 			state.Running = false
@@ -852,10 +854,11 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 		state.Message = "正在获取待汇总内容…"
 		emit()
 
-		lease, err := reviewAPICall(ctx, client, origin, csrf, http.MethodPost, "/merge-sessions/"+sessionID+"/tasks/lease", map[string]any{
-			"runner_id": runnerID,
-			"limit":     5,
-		})
+		request := map[string]any{"runner_id": runnerID, "limit": 5}
+		if len(exhausted) > 0 {
+			request["exclude_unit_ids"] = exhausted
+		}
+		lease, err := reviewAPICall(ctx, client, origin, csrf, http.MethodPost, "/merge-sessions/"+sessionID+"/tasks/lease", request)
 		if err != nil {
 			state.Running = false
 			state.Error = err.Error()
@@ -864,13 +867,7 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 			return state
 		}
 		rawTasks, _ := lease["leased"].([]any)
-		if len(rawTasks) == 0 {
-			state.Running = false
-			state.CurrentPath = ""
-			state.Message = "汇总完成"
-			emit()
-			return state
-		}
+		before := len(seen)
 		for _, item := range rawTasks {
 			if ctx.Err() != nil {
 				state.Running = false
@@ -884,6 +881,10 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 				continue
 			}
 			unitID, _ := task["unit_id"].(string)
+			if unitID == "" || seen[unitID] {
+				continue
+			}
+			seen[unitID] = true
 			unitStamp, _ := task["unit_stamp"].(string)
 			targetPath, _ := task["target_path"].(string)
 			state.CurrentPath = targetPath
@@ -939,10 +940,18 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 				lastErr = strings.Join(repairErrors, "；")
 			}
 			if !accepted {
+				exhausted = append(exhausted, unitID)
 				state.Failed++
 				state.Error = fmt.Sprintf("%s：%s", targetPath, lastErr)
 			}
 			emit()
+		}
+		if len(seen) == before {
+			state.Running = false
+			state.CurrentPath = ""
+			state.Message = "汇总完成"
+			emit()
+			return state
 		}
 	}
 }

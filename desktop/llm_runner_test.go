@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -120,6 +121,58 @@ func TestSanitizedCLIEnvAndStreamParsers(t *testing.T) {
 	ops, _ := obj2["operations"].([]any)
 	if len(ops) != 1 {
 		t.Fatalf("expected 1 operation, got %+v", obj2)
+	}
+}
+
+type budgetInvoker struct{ calls map[string]int }
+
+func (b budgetInvoker) EngineName() string { return "test" }
+func (b budgetInvoker) ModelName() string  { return "test" }
+func (b budgetInvoker) Invoke(_ context.Context, task map[string]any, _ []string) (map[string]any, map[string]any, error) {
+	id := task["unit_id"].(string)
+	b.calls[id]++
+	if id == "offline" {
+		return nil, nil, errors.New("offline")
+	}
+	return map[string]any{}, nil, nil
+}
+
+func TestMergeSyncDoesNotRepeatExhaustedUnits(t *testing.T) {
+	leases := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]string{"csrf": "test"})
+		case "/api/merge-sessions/s/tasks/lease":
+			leases++
+			ids := []string{"invalid", "offline"}
+			if leases == 2 {
+				var req struct {
+					Excluded []string `json:"exclude_unit_ids"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Excluded) != 2 {
+					t.Errorf("missing exhausted units: %v, %v", req, err)
+				}
+				ids = append(ids, "valid")
+			} else if leases > 3 {
+				http.Error(w, "repeated lease", http.StatusConflict)
+				return
+			}
+			var tasks []map[string]string
+			for _, id := range ids {
+				tasks = append(tasks, map[string]string{"unit_id": id, "target_path": id + ".md"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"leased": tasks})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]bool{"accepted": strings.HasSuffix(r.URL.Path, "/valid/proposal")})
+		}
+	}))
+	defer srv.Close()
+	invoker := budgetInvoker{calls: make(map[string]int)}
+	state := executeMergeSync(context.Background(), srv.Client(), srv.URL, "s", invoker, nil)
+	if state.Running || state.Failed != 2 || state.Completed != 1 || state.Repaired != 0 ||
+		invoker.calls["invalid"] != 3 || invoker.calls["offline"] != 1 || invoker.calls["valid"] != 1 {
+		t.Fatalf("unexpected result: %+v, calls: %v", state, invoker.calls)
 	}
 }
 

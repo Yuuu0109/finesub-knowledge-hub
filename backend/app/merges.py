@@ -32,6 +32,7 @@ class CreateSessionPayload(Payload):
 class LeaseRequest(Payload):
     runner_id: str = Field(min_length=1, max_length=64)
     limit: int = Field(default=5, ge=1, le=20)
+    exclude_unit_ids: set[str] = Field(default_factory=set)
     ttl_seconds: int = Field(default=300, ge=60, le=900)
     buckets: list[Literal['entity_ambiguity', 'field_conflict', 'unstructured_note']] = Field(
         default_factory=lambda: ['entity_ambiguity', 'field_conflict', 'unstructured_note'])
@@ -269,7 +270,7 @@ def lease_tasks(session_id: str, body: LeaseRequest, request: Request, user=mana
     for unit in candidates:
         if len(leased) >= body.limit:
             break
-        if unit.ai_status == 'completed':
+        if unit.id in body.exclude_unit_ids or unit.ai_status == 'completed':
             continue
         if unit.ai_status == 'leased' and unit.ai_lease_expires > now_ts and unit.ai_lease_owner != body.runner_id:
             continue
