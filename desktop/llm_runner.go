@@ -575,11 +575,17 @@ func (h *httpAPIInvoker) authenticate(req *http.Request) {
 	}
 }
 
-func (h *httpAPIInvoker) callText(ctx context.Context, systemPrompt, userPrompt string, maxTokens int) (string, error) {
-	httpClient := h.client
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: h.timeout}
+// Never forward provider credentials or knowledge content to a redirect target.
+func (h *httpAPIInvoker) modelClient() *http.Client {
+	client := http.Client{Timeout: h.timeout}
+	if h.client != nil {
+		client = *h.client
 	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
+}
+
+func (h *httpAPIInvoker) callText(ctx context.Context, systemPrompt, userPrompt string, maxTokens int) (string, error) {
 	var reqURL string
 	var body any
 	base := apiBaseURL(h.kind, h.baseURL)
@@ -644,11 +650,14 @@ func (h *httpAPIInvoker) callText(ctx context.Context, systemPrompt, userPrompt 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	h.authenticate(req)
-	resp, err := httpClient.Do(req)
+	resp, err := h.modelClient().Do(req)
 	if err != nil {
 		return "", fmt.Errorf("请求模型接口失败：%w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return "", fmt.Errorf("模型接口返回 HTTP %d，已阻止跳转，请检查接口地址", resp.StatusCode)
+	}
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 	if err != nil {
 		return "", err

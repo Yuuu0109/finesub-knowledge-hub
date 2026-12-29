@@ -88,9 +88,7 @@ type apiModelPage struct {
 }
 
 func (h *httpAPIInvoker) listModels(ctx context.Context) ([]LLMModelOption, error) {
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	client := h.modelClient()
 	var models []LLMModelOption
 	cursor := ""
 	seen := make(map[string]bool)

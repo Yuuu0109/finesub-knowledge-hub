@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -109,6 +110,44 @@ func TestLLMConnectionCredentialScope(t *testing.T) {
 			check(draft, "explicit-key")
 			saved.ClearAPIKey = true
 			check(saved, "")
+		})
+	}
+}
+
+func TestModelRequestsRejectRedirects(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a redirected request reached a second endpoint")
+	}))
+	defer target.Close()
+	for _, tc := range []struct {
+		provider string
+		status   int
+	}{
+		{"openai_compat", http.StatusFound},
+		{"gemini", http.StatusTemporaryRedirect},
+		{"anthropic", http.StatusPermanentRedirect},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			svc := isolatedModelService(t)
+			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.URL, tc.status)
+			}))
+			defer source.Close()
+			want := fmt.Sprintf("HTTP %d", tc.status)
+			input := LocalConfigInput{Provider: tc.provider, BaseURL: source.URL, Model: "test", APIKey: "test-key"}
+			result, err := svc.TestLLMConfig(input)
+			if err != nil || result.OK || !strings.Contains(result.Detail, want) {
+				t.Fatalf("unexpected connection test result: %+v, %v", result, err)
+			}
+			invoker := httpAPIInvoker{kind: tc.provider, baseURL: source.URL, model: "test",
+				apiKey: input.APIKey, timeout: 5 * time.Second, client: source.Client()}
+			_, _, err = invoker.Invoke(context.Background(), map[string]any{"deterministic_draft": "test data"}, nil)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("expected blocked redirect for inference, got %v", err)
+			}
+			if source.Client().CheckRedirect != nil {
+				t.Fatal("the caller's client was modified")
+			}
 		})
 	}
 }
