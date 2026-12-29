@@ -60,6 +60,59 @@ func TestLocalConfigRedactionAndPersistence(t *testing.T) {
 	}
 }
 
+func TestLLMConnectionCredentialScope(t *testing.T) {
+	for _, tc := range []struct{ provider, env, header, prefix string }{
+		{"openai_compat", "OPENAI_API_KEY", "Authorization", "Bearer "},
+		{"gemini", "GEMINI_API_KEY", "x-goog-api-key", ""},
+		{"anthropic", "ANTHROPIC_API_KEY", "x-api-key", ""},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			svc := isolatedModelService(t)
+			t.Setenv(tc.env, "environment-key")
+			requests := make(chan string, 8)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- r.Header.Get(tc.header)
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"OK"}}],"candidates":[{"content":{"parts":[{"text":"OK"}]}}],"content":[{"type":"text","text":"OK"}]}`))
+			}))
+			defer server.Close()
+
+			check := func(input LocalConfigInput, wantKey string) {
+				t.Helper()
+				result, err := svc.TestLLMConfig(input)
+				if err != nil || result.OK != (wantKey != "") {
+					t.Fatalf("unexpected connection result: %+v, %v", result, err)
+				}
+				if wantKey == "" {
+					if len(requests) != 0 || !strings.Contains(result.Detail, "API Key") {
+						t.Fatal("an unapproved draft reached the model endpoint")
+					}
+				} else if len(requests) != 1 || <-requests != tc.prefix+wantKey {
+					t.Fatal("unexpected credential or request count")
+				}
+			}
+			saved := LocalConfigInput{Provider: tc.provider, Model: "test", BaseURL: server.URL + "/saved/"}
+			check(saved, "")
+			if _, err := svc.SaveLocalConfig(saved); err != nil {
+				t.Fatal(err)
+			}
+			check(saved, "environment-key")
+			saved.APIKey = "saved-key"
+			if _, err := svc.SaveLocalConfig(saved); err != nil {
+				t.Fatal(err)
+			}
+			saved.APIKey = ""
+			check(saved, "saved-key")
+			draft := saved
+			draft.BaseURL = server.URL + "/other"
+			check(draft, "")
+			draft.APIKey = "explicit-key"
+			check(draft, "explicit-key")
+			saved.ClearAPIKey = true
+			check(saved, "")
+		})
+	}
+}
+
 func TestSanitizedCLIEnvAndStreamParsers(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "sk-leak-1")
 	t.Setenv("GEMINI_API_KEY", "AIza-leak-2")

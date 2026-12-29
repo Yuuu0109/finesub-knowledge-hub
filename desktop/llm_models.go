@@ -41,16 +41,11 @@ func (s *shellService) ListLLMModels(input LocalConfigInput) ([]LLMModelOption, 
 	case "codex", "agy":
 		models, err = listCLIModels(ctx, cfg)
 	case "openai_compat", "gemini", "anthropic":
-		// Never send an environment credential to a newly typed custom URL.
-		base := apiBaseURL(cfg.Provider, cfg.BaseURL)
-		saved := existing.LLM
-		allowEnv := base == apiBaseURL(cfg.Provider, "") ||
-			(saved.Provider == cfg.Provider && base == apiBaseURL(saved.Provider, saved.BaseURL))
-		key := cfg.apiKey(allowEnv && !input.ClearAPIKey)
+		key := cfg.draftAPIKey(existing.LLM, input.ClearAPIKey)
 		if key == "" {
 			return nil, errors.New("填写 API Key 后可获取模型")
 		}
-		api := httpAPIInvoker{kind: cfg.Provider, apiKey: key, baseURL: base}
+		api := httpAPIInvoker{kind: cfg.Provider, apiKey: key, baseURL: apiBaseURL(cfg.Provider, cfg.BaseURL)}
 		models, err = api.listModels(ctx)
 	}
 	if ctx.Err() != nil {

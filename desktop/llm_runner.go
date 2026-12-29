@@ -552,6 +552,17 @@ func (cfg LocalLLMConfig) apiKey(allowEnv bool) string {
 	return ""
 }
 
+func (cfg LocalLLMConfig) draftAPIKey(saved LocalLLMConfig, clear bool) string {
+	if clear {
+		return ""
+	}
+	// An unsaved custom endpoint may only use a key explicitly bound to it.
+	base := apiBaseURL(cfg.Provider, cfg.BaseURL)
+	allowEnv := base == apiBaseURL(cfg.Provider, "") ||
+		(saved.Provider == cfg.Provider && base == apiBaseURL(saved.Provider, saved.BaseURL))
+	return cfg.apiKey(allowEnv)
+}
+
 func (h *httpAPIInvoker) authenticate(req *http.Request) {
 	switch h.kind {
 	case "openai_compat":
@@ -718,7 +729,7 @@ func (h *httpAPIInvoker) Invoke(ctx context.Context, task map[string]any, repair
 	}, nil
 }
 
-func buildLLMInvoker(cfg LocalLLMConfig) (llmInvoker, error) {
+func buildLLMInvoker(cfg LocalLLMConfig, key string) (llmInvoker, error) {
 	timeout := time.Duration(cfg.Timeout) * time.Second
 	if timeout < 15*time.Second {
 		timeout = 180 * time.Second
@@ -737,7 +748,6 @@ func buildLLMInvoker(cfg LocalLLMConfig) (llmInvoker, error) {
 		}
 		return &agyCLIInvoker{exe: exe, model: cfg.Model, timeout: timeout}, nil
 	case "openai_compat", "gemini", "anthropic":
-		key := cfg.apiKey(true)
 		if key == "" {
 			return nil, errors.New("请先填写对应模型的 API Key")
 		}
@@ -967,7 +977,7 @@ func (s *shellService) TestLLMConfig(input LocalConfigInput) (LLMTestResult, err
 	if err != nil {
 		return LLMTestResult{OK: false, Detail: err.Error()}, nil
 	}
-	invoker, err := buildLLMInvoker(merged.LLM)
+	invoker, err := buildLLMInvoker(merged.LLM, merged.LLM.draftAPIKey(existing.LLM, input.ClearAPIKey))
 	if err != nil {
 		return LLMTestResult{OK: false, Detail: err.Error()}, nil
 	}
@@ -1013,7 +1023,7 @@ func (s *shellService) StartMergeRunner(server, sessionID string) (MergeRunnerSt
 	if err != nil {
 		return MergeRunnerState{}, err
 	}
-	invoker, err := buildLLMInvoker(cfg.LLM)
+	invoker, err := buildLLMInvoker(cfg.LLM, cfg.LLM.apiKey(true))
 	if err != nil {
 		return MergeRunnerState{}, err
 	}
