@@ -19,6 +19,18 @@ export function savedServer(): string {
   return localStorage.getItem(serverKey) || DEFAULT_SERVER;
 }
 
+export function restoreReviewSession(): Promise<boolean> {
+  return call<boolean>("shell.RestoreReviewSession", server);
+}
+
+export function rememberDevice(enabled: boolean): Promise<void> {
+  return call("shell.RememberDevice", server, enabled);
+}
+
+export function forgetReviewSession(adminOnly: boolean): Promise<void> {
+  return call("shell.ForgetReviewSession", server, adminOnly);
+}
+
 export function selectServer(value: string): void {
   server = normalizeServer(value);
   if (savedServer() !== server) location.hash = "";

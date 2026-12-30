@@ -153,6 +153,40 @@ export function pickNonokaDir(): Promise<LocalConfigView> {
 }
 
 export type NonokaSourceOrigin = "current" | "file" | "folder";
+export type LocalKnowledgePreview = {
+  id: string;
+  base: string;
+  source: string;
+  target: string;
+  subjects: number;
+  added: number;
+  identical: number;
+  conflicts: string[];
+  skippedPrivate: number;
+};
+export type LocalChoices = Record<string, "base" | "incoming">;
+export type LocalConflict = Record<"base" | "incoming", { path: string; body: string; kind: string }>;
+
+export function previewLocalKnowledge(base: NonokaSourceOrigin | "", incoming: NonokaSourceOrigin, includeLocal: boolean) {
+  return call<LocalKnowledgePreview | null>("shell.PreviewLocalKnowledge", base, incoming, includeLocal);
+}
+
+export function discardLocalKnowledge(id: string) {
+  return call<void>("shell.DiscardLocalKnowledge", id);
+}
+
+export function localKnowledgeConflict(id: string, path: string) {
+  return call<LocalConflict>("shell.LocalKnowledgeConflict", id, path);
+}
+
+export function saveLocalMerge(id: string, choices: LocalChoices) {
+  return call<string>("shell.SaveLocalMerge", id, choices);
+}
+
+export function applyLocalKnowledge(id: string, choices: LocalChoices) {
+  return call<NonokaApplyResult>("shell.ApplyLocalKnowledge", id, choices);
+}
+
 export type NonokaSourceSummary = {
   id: string;
   method: "native-sqlite-backup" | "rendered-fallback";

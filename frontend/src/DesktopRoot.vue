@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { ref } from "vue";
 import App from "./App.vue";
 import Icon from "./components/Icon.vue";
 import { probeServer, savedServer, selectServer, scopedDraftKey } from "./transport";
@@ -12,10 +12,19 @@ import WindowControls from "./components/WindowControls.vue";
 const address = ref(savedServer());
 const updateBusy = ref(false);
 const serverSetupKey = "finesub-review.server-setup";
-const connected = ref(false),
-  checking = ref(true),
-  busy = ref(false),
+const setup = ref(!!sessionStorage.getItem(serverSetupKey));
+const signedIn = ref(false);
+const busy = ref(false),
   error = ref("");
+document.title = "FineSub 知识库审核";
+sessionStorage.removeItem(serverSetupKey);
+if (!setup.value) {
+  const key = scopedDraftKey("finesub-update-route");
+  const resume = localStorage.getItem(key);
+  if (resume && /^#\/(local|quick|contribute|dashboard|entries|mine|review|imports|releases|streamer|settings)([/?]|$)/.test(resume))
+    location.hash = resume;
+  localStorage.removeItem(key);
+}
 async function connect() {
   busy.value = true;
   error.value = "";
@@ -23,12 +32,8 @@ async function connect() {
     const value = normalizeServer(address.value);
     await probeServer(value);
     selectServer(value);
-    const resumeKey = scopedDraftKey("finesub-update-route");
-    const resume = localStorage.getItem(resumeKey);
-    if (resume && /^#\/(quick|contribute|dashboard|entries|mine|review|imports|releases|streamer|settings)([/?]|$)/.test(resume)) location.hash = resume;
-    localStorage.removeItem(resumeKey);
     address.value = value;
-    connected.value = true;
+    setup.value = false;
   } catch (e) {
     error.value =
       e instanceof Error ? e.message : "连接失败，请检查服务器地址和网络";
@@ -42,22 +47,18 @@ function switchServer() {
     location.reload();
   }
 }
-onMounted(async () => {
-  document.title = "FineSub 知识库审核";
-  if (sessionStorage.getItem(serverSetupKey)) {
-    sessionStorage.removeItem(serverSetupKey);
-  } else {
-    await connect();
-  }
-  checking.value = false;
-});
+function backHome() {
+  address.value = savedServer();
+  location.hash = "/local";
+  setup.value = false;
+}
 </script>
 <template>
   <div class="desktop-bar">
     <span class="desktop-caption">FineSub <span>Review</span></span>
     <div class="desktop-bar-actions">
-      <template v-if="connected">
-        <span class="server-status"><span></span>已连接</span>
+      <template v-if="!setup">
+        <span v-if="signedIn" class="server-status"><span></span>已连接</span>
         <button class="server-switch" type="button" :title="address" :disabled="updateBusy" @click="switchServer"><Icon name="link" :size="14" />更换服务器</button>
       </template>
       <DesktopLocalTools />
@@ -65,11 +66,8 @@ onMounted(async () => {
     </div>
     <WindowControls :close-disabled="updateBusy" />
   </div>
-  <div v-if="checking" class="boot" role="status">
-    <span class="spinner"></span>正在连接知识库
-  </div>
-  <div v-else-if="connected" class="desktop-connected">
-    <App />
+  <div v-if="!setup" class="desktop-connected">
+    <App @signed-in="signedIn = $event" />
   </div>
   <main v-else class="entry-screen desktop-connect">
     <div class="entry-layout">
@@ -99,6 +97,7 @@ onMounted(async () => {
               >{{ busy ? "正在连接…" : "连接"
               }}<Icon v-if="!busy" name="arrow" :size="18" />
             </button>
+            <button type="button" class="text-button" :disabled="busy" @click="backHome">返回本地知识库</button>
           </form>
         </div>
 

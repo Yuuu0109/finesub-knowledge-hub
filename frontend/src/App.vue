@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { api, post, setCsrf, type User, type Notice, type TeamInfo, date } from "./api";
-import { request } from "./transport";
+import { desktop, forgetReviewSession, rememberDevice, request, restoreReviewSession, savedServer } from "./transport";
 import Icon from "./components/Icon.vue";
 import Brand from "./components/Brand.vue";
 import WelcomePanel from "./components/WelcomePanel.vue";
 import Modal from "./components/Modal.vue";
 import FormValidation from "./components/FormValidation.vue";
+import TeamAccessFields from "./components/TeamAccessFields.vue";
+const emit = defineEmits<{ signedIn: [value: boolean] }>();
+const LocalLibrary = defineAsyncComponent(() => import("./pages/LocalLibrary.vue"));
 const Entries = defineAsyncComponent(() => import("./pages/Entries.vue"));
 const ReviewPage = defineAsyncComponent(() => import("./pages/ReviewPage.vue"));
 const Streamer = defineAsyncComponent(() => import("./pages/Streamer.vue"));
@@ -19,7 +22,12 @@ const user = ref<User | null>(null),
   people = ref<User[]>([]),
   settings = ref<any>({ name: "FineSub 知识库" }),
   notices = ref<Notice[]>([]);
-const loading = ref(true),
+const home = desktop ? "local" : "quick";
+const loginOpen = ref(false);
+const asAdmin = ref(false);
+const remember = ref(true);
+const connecting = ref(false);
+const loading = ref(!desktop),
   loginBusy = ref(false),
   loginError = ref(""),
   username = ref(""),
@@ -29,9 +37,8 @@ const loading = ref(true),
   multiTeam = ref(false),
   selectedTeam = ref("default"),
   accessConfigured = ref(false),
-  adminLoginOpen = ref(false),
   initialized = ref(true);
-const route = ref(location.hash.slice(2) || "quick"),
+const route = ref(location.hash.slice(2) || home),
   sidebar = ref(false),
   noticeOpen = ref(false),
   globalSearch = ref(""),
@@ -41,17 +48,22 @@ const toastMessage = ref(""),
   toastError = ref(false);
 let toastTimer: ReturnType<typeof setTimeout>,
   poll: ReturnType<typeof setInterval>;
-const routePath = computed(() => route.value.split("?")[0] || "quick");
+const routePath = computed(() => route.value.split("?")[0] || home);
 const routeQuery = computed(() => route.value.split("?").slice(1).join("?"));
-const page = computed(() => routePath.value.split("/")[0] || "quick"),
+const page = computed(() => !user.value ? home : routePath.value.split("/")[0] || home),
   selectedId = computed(() => routePath.value.split("/")[1] || "");
 const ingestPages = new Set(["ingest", "contribute", "merge", "imports"]);
-const nav = computed(() => [
+const teamNav = [
   { id: "quick", label: "待审核", icon: "check" },
   { id: "contribute", label: "导入与汇总", icon: "upload" },
   { id: "entries", label: "知识库", icon: "book" },
   { id: "releases", label: "发布版本", icon: "download" },
+];
+const nav = computed(() => [
+  ...(desktop ? [{ id: "local", label: "本地知识库", icon: "local" }] : []),
+  ...(user.value ? teamNav : []),
 ]);
+watch(user, value => emit("signedIn", !!value));
 const title = computed(() =>
   page.value === "review"
     ? "词条审核"
@@ -77,7 +89,7 @@ function go(target: string, id?: string, query?: string) {
   sidebar.value = false;
 }
 function hashChanged() {
-  route.value = location.hash.slice(2) || "quick";
+  route.value = location.hash.slice(2) || home;
 }
 function closeSidebar(event: KeyboardEvent) {
   if (event.key === "Escape") sidebar.value = false;
@@ -93,98 +105,147 @@ function search() {
 }
 async function refresh() {
   if (!user.value) return;
+  const id = user.value.id;
   const result = await Promise.all([
     api<User[]>("/users"),
     api("/settings"),
     api<Notice[]>("/notices"),
   ]);
+  if (user.value?.id !== id) return;
   people.value = result[0];
   settings.value = result[1];
   notices.value = result[2];
 }
 provide("app", { user, people, settings, go, toast, refresh });
-async function enter() {
-  loginBusy.value = true;
+function closeLogin() {
+  loginOpen.value = false;
+  username.value = password.value = passphrase.value = "";
   loginError.value = "";
+}
+
+function clearAccount() {
+  user.value = null;
+  setCsrf("");
+  notices.value = [];
+  noticeOpen.value = false;
+  closeLogin();
+  asAdmin.value = false;
+  globalSearch.value = submittedSearch.value = "";
+  settings.value = { name: "FineSub 知识库" };
+  people.value = [];
+  toastMessage.value = "";
+  if (desktop) go(home);
+}
+
+async function forgetSession(adminOnly = false) {
+  if (!desktop) return;
   try {
-    const result = await post("/auth/enter", {
-      passphrase: passphrase.value,
-      team: selectedTeam.value || "default",
-    });
-    user.value = result.user;
-    setCsrf(result.csrf);
-    passphrase.value = "";
-    await refresh();
-  } catch (e) {
-    loginError.value = (e as Error).message;
-  } finally {
-    loginBusy.value = false;
+    await forgetReviewSession(adminOnly);
+  } catch {
+    toast("清除本机登录记录失败，请检查应用数据目录权限", true);
   }
 }
-function openAdminLogin() {
+
+function chooseRole(admin: boolean) {
+  asAdmin.value = admin;
   loginError.value = "";
-  password.value = "";
-  adminLoginOpen.value = true;
+  username.value = password.value = "";
 }
-function closeAdminLogin() {
-  if (loginBusy.value) return;
-  adminLoginOpen.value = false;
-  password.value = "";
-  loginError.value = "";
+function openLogin() {
+  chooseRole(!!user.value);
+  loginOpen.value = true;
+  if (!user.value) void connect();
+}
+function setIdentity(result: { user: User; csrf: string }) {
+  user.value = result.user;
+  setCsrf(result.csrf);
+}
+async function enterTeam() {
+  setIdentity(await post("/auth/enter", {
+    passphrase: passphrase.value,
+    team: selectedTeam.value || "default",
+  }));
+  passphrase.value = "";
+  if (desktop) {
+    try {
+      await rememberDevice(remember.value);
+    } catch {
+      toast(remember.value ? "登录成功，但无法记住此设备" : "清除本机登录记录失败", true);
+    }
+  }
 }
 async function signIn() {
+  if (loginBusy.value || connecting.value) return;
   loginBusy.value = true;
   loginError.value = "";
+  const previousId = user.value?.id;
   try {
-    const result = await post("/auth/login", {
-      username: username.value,
-      password: password.value,
-    });
-    user.value = result.user;
-    setCsrf(result.csrf);
-    password.value = "";
-    adminLoginOpen.value = false;
-    go("quick");
-    await refresh();
+    if (!user.value) await enterTeam();
+    if (asAdmin.value) {
+      setIdentity(await post("/auth/login", {
+        username: username.value,
+        password: password.value,
+      }));
+      if (!desktop) go("quick");
+    }
+    closeLogin();
   } catch (e) {
     loginError.value = (e as Error).message;
+    password.value = "";
   } finally {
     loginBusy.value = false;
   }
+  // The passphrase may have succeeded even if the admin password was rejected.
+  if (user.value && user.value.id !== previousId)
+    await refresh().catch((e) => toast(e.message, true));
 }
 async function signOut() {
+  if (loginBusy.value) return;
+  loginBusy.value = true;
+  const admin = user.value?.role === "admin";
   try {
-    if (user.value?.role === "admin") {
-      const result = await post("/auth/logout");
-      user.value = result.user;
-      setCsrf(result.csrf);
-      await refresh();
+    if (admin) {
+      setIdentity(await post("/auth/logout"));
+      await refresh().catch((e) => toast(e.message, true));
     } else {
       await post("/auth/leave");
-      user.value = null;
-      setCsrf("");
-      notices.value = [];
+      clearAccount();
+      await forgetSession();
     }
-    go("quick");
+    go(home);
   } catch (e) {
-    toast((e as Error).message, true);
+    if (!desktop) {
+      toast((e as Error).message, true);
+      return;
+    }
+    clearAccount();
+    toast(admin ? "已在本机退出管理员，联网后可恢复成员身份" : "已在本机退出，服务器暂时无法确认退出状态", true);
+    await forgetSession(admin);
+  } finally {
+    loginBusy.value = false;
   }
 }
 async function expired() {
-  adminLoginOpen.value = false;
-  password.value = "";
+  if (!user.value) return;
+  const id = user.value.id;
+  closeLogin();
   try {
     const result = await request("/auth/me");
+    if (user.value?.id !== id) return;
+    if (result.status === 401) {
+      clearAccount();
+      await forgetSession();
+      if (desktop) toast("登录已失效，请重新登录", true);
+      return;
+    }
     if (!result.ok) throw new Error();
     const body = await result.json();
-    user.value = body.user;
-    setCsrf(body.csrf);
-    go("quick");
+    if (user.value?.id !== id) return;
+    setIdentity(body);
+    go(home);
     await refresh();
   } catch {
-    user.value = null;
-    setCsrf("");
-    notices.value = [];
+    if (user.value?.id === id) clearAccount();
   }
 }
 async function markRead() {
@@ -195,36 +256,62 @@ async function markRead() {
     toast((e as Error).message, true);
   }
 }
-onMounted(async () => {
-  window.addEventListener("hashchange", hashChanged);
-  window.addEventListener("keydown", closeSidebar);
-  window.addEventListener("session-expired", expired);
+async function connect() {
+  if (connecting.value) return;
+  connecting.value = true;
+  loginError.value = "";
+  accessConfigured.value = false;
   try {
-    const b = await api("/bootstrap");
+    let restore = !desktop;
+    if (desktop) {
+      try {
+        restore = await restoreReviewSession();
+      } catch {
+        toast("无法读取本机登录记录，请重新登录", true);
+      }
+      if (!restore && !loginOpen.value) return;
+    }
+    const signal = AbortSignal.timeout(15000);
+    const b = await api("/bootstrap", { signal });
     initialized.value = b.initialized;
-    accessConfigured.value = b.access_configured;
     multiTeam.value = !!b.multi_team;
     teams.value = b.teams || [];
+    accessConfigured.value = b.access_configured || teams.value.some((t) => t.access_configured);
     if (teams.value.length && !teams.value.some((t) => t.slug === selectedTeam.value)) {
       selectedTeam.value = teams.value[0].slug;
     }
-    if (b.access_configured || teams.value.some((t) => t.access_configured)) {
-      try {
-        const result = await api("/auth/me");
-        user.value = result.user;
-        setCsrf(result.csrf);
-        await refresh();
-      } catch {}
+    if (restore && (desktop || accessConfigured.value)) {
+      const response = await request("/auth/me", { signal });
+      if (response.ok) {
+        setIdentity(await response.json());
+        closeLogin();
+        await refresh().catch((e) => toast(e.message, true));
+        return;
+      }
+      if (response.status === 401) await forgetSession();
+      else throw new Error("无法校验登录状态，请稍后重试");
+      if (desktop && !loginOpen.value) toast("登录已失效，请重新登录", true);
     }
   } catch (e) {
+    accessConfigured.value = false;
     loginError.value = (e as Error).message;
+    if (desktop && !loginOpen.value) toast(loginError.value, true);
   } finally {
     loading.value = false;
+    connecting.value = false;
   }
+}
+
+onMounted(() => {
+  window.addEventListener("hashchange", hashChanged);
+  window.addEventListener("keydown", closeSidebar);
+  window.addEventListener("session-expired", expired);
+  void connect();
   poll = setInterval(() => {
-    if (user.value)
+    const id = user.value?.id;
+    if (id)
       api<Notice[]>("/notices")
-        .then((n) => (notices.value = n))
+        .then((n) => { if (user.value?.id === id) notices.value = n; })
         .catch(() => {});
   }, 30000);
 });
@@ -240,36 +327,21 @@ onUnmounted(() => {
   <div v-if="loading" class="boot">
     <span class="spinner"></span>正在打开知识库
   </div>
-  <main v-else-if="!user" class="entry-screen login-screen">
+  <main v-else-if="!desktop && !user" class="entry-screen login-screen">
     <div class="entry-layout">
       <WelcomePanel />
       <section class="entry-form login-form">
         <div class="entry-form-content">
           <span class="entry-symbol"><Icon name="key" :size="24" /></span>
           <h2>进入知识库</h2>
-          <form v-if="accessConfigured || teams.some((t) => t.access_configured)" @input="loginError = ''" @submit.prevent="enter">
-            <template v-if="multiTeam">
-              <label for="access-team">团队知识库</label>
-              <select id="access-team" v-model="selectedTeam" :disabled="loginBusy">
-                <option v-for="t in teams" :key="t.slug" :value="t.slug">
-                  {{ t.name }}
-                </option>
-              </select>
-            </template>
-            <label for="access-passphrase">访问口令</label>
-            <div class="entry-input">
-              <Icon name="key" :size="18" /><input
-                id="access-passphrase"
-                v-model="passphrase"
-                type="password"
-                autocomplete="off"
-                required
-                autofocus
-                maxlength="256"
-                placeholder="输入访问口令"
-                :disabled="loginBusy"
-              />
-            </div>
+          <form v-if="accessConfigured" @input="loginError = ''" @submit.prevent="signIn">
+            <TeamAccessFields
+              v-model="passphrase"
+              v-model:team="selectedTeam"
+              :teams="teams"
+              :multi-team="multiTeam"
+              :busy="loginBusy"
+            />
             <FormValidation :error="loginError" />
             <button class="button primary full" :disabled="loginBusy">
               <span v-if="loginBusy" class="spinner"></span>
@@ -289,12 +361,12 @@ onUnmounted(() => {
     <aside id="app-navigation" class="sidebar" :class="{ expanded: sidebar }">
       <button
         class="brand-home"
-        aria-label="待审核"
-        @click="go('quick')"
+        :aria-label="desktop ? '返回本地知识库' : '待审核'"
+        @click="go(home)"
       >
         <Brand />
       </button>
-      <div class="workspace-label">{{ settings.name }}</div>
+      <div class="workspace-label">{{ user ? settings.name : "本地模式" }}</div>
       <button
         class="icon-button mobile-only sidebar-close"
         aria-label="关闭导航"
@@ -326,7 +398,7 @@ onUnmounted(() => {
           <Icon :name="item.icon" /><span>{{ item.label }}</span>
         </button>
       </nav>
-      <div class="sidebar-bottom">
+      <div v-if="user" class="sidebar-bottom">
         <button
           v-if="user.role === 'admin'"
           class="sidebar-action"
@@ -350,6 +422,7 @@ onUnmounted(() => {
               user.role === 'admin' ? '退出管理员登录' : '退出知识库'
             "
             :title="user.role === 'admin' ? '退出管理员登录' : '退出知识库'"
+            :disabled="loginBusy"
             @click="signOut"
           >
             <Icon name="logout" :size="17" />
@@ -371,11 +444,12 @@ onUnmounted(() => {
           </button>
           <strong>{{ title }}</strong>
         </div>
-        <div class="topbar-actions">
+        <div v-if="user" class="topbar-actions">
           <button
             v-if="user.role !== 'admin'"
             class="button small"
-            @click="openAdminLogin"
+            :disabled="loginBusy"
+            @click="openLogin"
           >
             管理员登录
           </button>
@@ -404,8 +478,15 @@ onUnmounted(() => {
             user.role === "admin" ? "管理员" : "普通成员"
           }}</span>
         </div>
+        <button v-else class="button primary small" :disabled="loginBusy" @click="openLogin">
+          <Icon name="users" :size="16" />登录
+        </button>
       </header>
+      <main v-if="desktop && page === 'local'" class="page">
+        <LocalLibrary />
+      </main>
       <main
+        v-else-if="user"
         :key="user.id"
         class="page"
         :class="{ 'review-layout': page === 'review' }"
@@ -447,44 +528,55 @@ onUnmounted(() => {
         </div>
       </main>
     </div>
-    <Modal v-if="adminLoginOpen" title="管理员登录" @close="closeAdminLogin">
-      <form v-if="initialized" @input="loginError = ''" @submit.prevent="signIn">
-        <label
-          >管理员账号<input
-            v-model="username"
-            autocomplete="username"
-            autofocus
-            required
-            maxlength="80"
-            placeholder="输入管理员账号"
-        /></label>
-        <label
-          >密码<input
-            v-model="password"
-            type="password"
-            autocomplete="current-password"
-            required
-            maxlength="256"
-            placeholder="输入管理员密码"
-        /></label>
-        <FormValidation :error="loginError" />
+    <Modal v-if="loginOpen" :title="user ? '管理员登录' : '登录'" :busy="loginBusy" @close="closeLogin">
+      <p v-if="desktop" class="entry-server muted small-text">{{ savedServer() }}</p>
+      <p v-if="connecting" role="status">正在连接团队…</p>
+      <div v-else-if="!user && !accessConfigured">
+        <p class="callout" role="alert">{{ loginError || "访问口令尚未设置，请联系管理员。" }}</p>
         <div class="modal-actions">
-          <button
-            type="button"
-            class="button"
-            :disabled="loginBusy"
-            @click="closeAdminLogin"
-          >
-            取消
-          </button>
-          <button class="button primary" :disabled="loginBusy">
+          <button type="button" class="button" @click="closeLogin">取消</button>
+          <button type="button" class="button primary" @click="connect">重新连接</button>
+        </div>
+      </div>
+      <form v-else class="account-login" @input="loginError = ''" @submit.prevent="signIn">
+        <template v-if="!user">
+          <div class="tabs login-roles" role="group" aria-label="登录身份">
+            <button type="button" :class="{ active: !asAdmin }" :aria-pressed="!asAdmin" :disabled="loginBusy" @click="chooseRole(false)">普通成员</button>
+            <button type="button" :class="{ active: asAdmin }" :aria-pressed="asAdmin" :disabled="loginBusy" @click="chooseRole(true)">管理员</button>
+          </div>
+          <TeamAccessFields
+            v-model="passphrase"
+            v-model:team="selectedTeam"
+            :teams="teams"
+            :multi-team="multiTeam"
+            :busy="loginBusy"
+          />
+        </template>
+        <p v-if="asAdmin && !initialized" class="callout">管理员尚未初始化</p>
+        <template v-else-if="asAdmin">
+          <label>管理员账号
+            <input v-model="username" autocomplete="username" :autofocus="!!user" required maxlength="80"
+              placeholder="输入管理员账号" :disabled="loginBusy" />
+          </label>
+          <label>密码
+            <input v-model="password" type="password" autocomplete="current-password" required maxlength="256"
+              placeholder="输入管理员密码" :disabled="loginBusy" />
+          </label>
+        </template>
+        <label v-if="desktop && !user" class="checkbox-label remember-device">
+          <input v-model="remember" type="checkbox" :disabled="loginBusy" />
+          {{ asAdmin ? "记住此设备（成员 30 天，管理员 12 小时）" : "记住此设备（30 天）" }}
+        </label>
+        <FormValidation :key="String(asAdmin)" :error="loginError" />
+        <div class="modal-actions">
+          <button type="button" class="button" :disabled="loginBusy" @click="closeLogin">取消</button>
+          <button class="button primary" :disabled="loginBusy || (asAdmin && !initialized)">
             {{ loginBusy ? "正在登录…" : "登录" }}
           </button>
         </div>
       </form>
-      <p v-else class="callout">管理员尚未初始化</p>
     </Modal>
-    <Modal v-if="noticeOpen" title="通知" @close="noticeOpen = false"
+    <Modal v-if="user && noticeOpen" title="通知" @close="noticeOpen = false"
       ><div class="toolbar">
         <span class="muted">{{ unread }} 条未读</span
         ><button class="text-button" @click="markRead">全部标为已读</button>

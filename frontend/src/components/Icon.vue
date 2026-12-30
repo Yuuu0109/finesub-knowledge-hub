@@ -1,6 +1,9 @@
 <script setup lang="ts">
 defineProps<{ name: string; size?: number }>();
 const paths: Record<string, string> = {
+  local: "M3 4h18v12H3z M12 16v4 M8 20h8",
+  merge: "M6 4v3a5 5 0 0 0 5 5h2a5 5 0 0 0 5-5V4 M12 12v9 m-4-4 4 4 4-4",
+  swap: "M3 7h17l-4-4 M21 17H4l4 4",
   book: "M4 4h6a3 3 0 0 1 2 1 3 3 0 0 1 2-1h6v15h-6a3 3 0 0 0-2 1 3 3 0 0 0-2-1H4z M12 5v15",
   grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   check: "m5 12 4 4L19 6",
