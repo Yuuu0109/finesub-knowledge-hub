@@ -50,6 +50,8 @@ try {
   await page.getByLabel('管理员账号', { exact: true }).fill('review-test-admin');
   await page.getByLabel('密码', { exact: true }).fill(password);
   await page.getByRole('button', { name: '登录', exact: true }).click();
+  await page.getByRole('heading', { name: '待确认', exact: true }).waitFor();
+  await page.getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('heading', { name: '工作台', exact: true }).waitFor();
   checks.push('成员进入与管理员登录');
   await page.getByRole('button', { name: '导入知识库', exact: true }).first().click();
@@ -78,10 +80,13 @@ try {
   await page.getByRole('button', { name: '修订', exact: true }).click();
   assert.match(await page.getByLabel('Markdown 正文').inputValue(), /草稿来源补充/);
   assert.equal(await page.evaluate(() => window.dispatchEvent(new Event('desktop-before-update', { cancelable: true }))), true);
-  assert.equal(await page.evaluate(() => {
+  // The unchanged draft was already persisted. Exercise a genuinely dirty write.
+  assert.equal(await page.getByLabel('Markdown 正文').evaluate(input => {
     const setItem = Storage.prototype.setItem;
     try {
       Storage.prototype.setItem = () => { throw new DOMException('Test quota', 'QuotaExceededError'); };
+      input.value += '\n- 写入失败演示。';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
       return window.dispatchEvent(new Event('desktop-before-update', { cancelable: true }));
     } finally { Storage.prototype.setItem = setItem; }
   }), false);

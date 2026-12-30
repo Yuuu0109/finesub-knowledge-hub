@@ -16,6 +16,22 @@ NODE_PROFILES = {
     PROFILE: {'schema': 5, 'rules': RULES, 'patch': 'engine-preserved-values.patch'},
     CURRENT_PROFILE: {'schema': 6, 'rules': CURRENT_RULES, 'patch': 'engine-preserved-values-0.6.0.patch'},
 }
+# The checked schema-6 presets have identical section shapes to 0.6, but now
+# constrain registered label bodies. Nonoka X 0.10 bundles FineSub 0.9.
+MODERN = {
+    'finesub-0.9.0': 'c9aa3b2fabbe2be6901adcac7eabac9d660d0468',
+    'finesub-0.10.0': 'd76cf0f2f4423e0a9ef2f2b40b2b0bc8a469905c',
+}
+STYLE_VALUES = {
+    '字幕长度': ('偏短', '标准', '偏长'),
+    '语气词': ('保留', '标准', '精简'),
+    '背景媒体台词': ('显示', '不显示'),
+}
+for _profile, _commit in MODERN.items():
+    NODE_PROFILES[_profile] = {'schema': 6, 'rules': {
+        **CURRENT_RULES, 'repository': 'caca2331/finesub', 'commit': _commit,
+        'version': _profile.removeprefix('finesub-'),
+    }}
 CATEGORIES = ('common', 'streamer', 'style')
 
 
@@ -23,11 +39,12 @@ def rules_for(profile):
     return NODE_PROFILES[profile]['rules']
 
 
-def profile_for_schema(schema):
-    for profile, spec in NODE_PROFILES.items():
-        if spec['schema'] == schema:
-            return profile
-    raise ValueError(f'不支持的原生 schema {schema}；仅支持 schema 5、6，不自动迁移')
+def profile_for_schema(schema, version=None):
+    choices = [p for p, spec in NODE_PROFILES.items() if spec['schema'] == schema
+               and (version is None or p == 'finesub-' + version.removeprefix('v'))]
+    if len(choices) != 1:
+        raise ValueError(f'原生 schema {schema} 无法唯一确定引擎版本 {version or "未知"}；不自动迁移')
+    return choices[0]
 
 
 def release_profile(profile):
@@ -166,7 +183,7 @@ def validate(content, category, profile=PROFILE):
         seen.add(normalized)
         if name == '元数据':
             allowed = {'最近更新日期'}
-            if profile == CURRENT_PROFILE:
+            if profile == CURRENT_PROFILE or profile in MODERN:
                 allowed.add('重分类理由')
             for number, body in section['lines']:
                 field = re.match(r'^([^:：]+)[:：]', body)
@@ -185,6 +202,10 @@ def validate(content, category, profile=PROFILE):
                     continue
                 count += 1
                 label = node['label']
+                if profile in MODERN and category == 'style' and normalized == '档案':
+                    values = STYLE_VALUES.get(normalize(label))
+                    if values and node['body'].strip() not in values:
+                        raise ValueError(f'[{label}] 只能写 {" / ".join(values)} 之一')
                 if label and match_key(label) in labels:
                     raise ValueError(f'本节标记 [{label}] 重复')
                 if label:

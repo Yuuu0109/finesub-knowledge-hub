@@ -8,12 +8,15 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, LargeBinary, String, Text, create_engine, event, inspect, text
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, create_engine, event, inspect, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
 log = logging.getLogger('finesub-review.db')
+
+
+DEFAULT_TEAM_ID = 'default'
 
 
 def uid():
@@ -45,11 +48,14 @@ class Base(DeclarativeBase):
 
 class User(Base):
     __tablename__ = 'users'
+    # Advisory signal deduplication only. Never used for access or authorization.
+    review_as_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     username: Mapped[str] = mapped_column(String(80), unique=True)
     name: Mapped[str] = mapped_column(String(80))
     password: Mapped[str] = mapped_column(Text)
     role: Mapped[str] = mapped_column(String(16), default='member')
+    is_super_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
@@ -72,8 +78,31 @@ class AccessSession(Base):
     __tablename__ = 'access_sessions'
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
     csrf: Mapped[str] = mapped_column(String(64))
     expires: Mapped[int] = mapped_column(Integer)
+
+
+class Team(Base):
+    __tablename__ = 'teams'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    slug: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(100), default='FineSub 知识库')
+    serial: Mapped[int] = mapped_column(Integer, default=0)
+    profile: Mapped[str] = mapped_column(String(40), default='legacy-preserve')
+    latest_release: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    passphrase_hash: Mapped[str] = mapped_column(Text, default='')
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
+class TeamAdmin(Base):
+    __tablename__ = 'team_admins'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(ForeignKey('teams.id'), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    __table_args__ = (UniqueConstraint('team_id', 'user_id', name='uq_team_admins_team_user'),)
 
 
 class Workspace(Base):
@@ -88,16 +117,20 @@ class Workspace(Base):
 class Entry(Base):
     __tablename__ = 'entries'
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
-    path: Mapped[str] = mapped_column(String(500), unique=True)
+    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
+    path: Mapped[str] = mapped_column(String(500))
     current_revision: Mapped[str | None] = mapped_column(String(32), nullable=True)
     published_revision: Mapped[str | None] = mapped_column(String(32), nullable=True)
     assignee_id: Mapped[str | None] = mapped_column(ForeignKey('users.id'), nullable=True, index=True)
     created_at: Mapped[str] = mapped_column(String(40), default=now)
+    __table_args__ = (UniqueConstraint('team_id', 'path', name='uq_entries_team_path'),)
 
 
 class Revision(Base):
+    origin: Mapped[dict] = mapped_column(JSON, default=dict)
     __tablename__ = 'revisions'
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
     entry_id: Mapped[str] = mapped_column(ForeignKey('entries.id'), index=True)
     parent_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     base_published: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -122,6 +155,7 @@ class Revision(Base):
 class Batch(Base):
     __tablename__ = 'batches'
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
     name: Mapped[str] = mapped_column(String(160))
     source: Mapped[str] = mapped_column(Text, default='')
     status: Mapped[str] = mapped_column(String(24), default='queued')
@@ -171,6 +205,27 @@ class Review(Base):
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
 
+class Material(Base):
+    __tablename__ = 'material_previews'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
+    author_id: Mapped[str] = mapped_column(ForeignKey('users.id'))
+    expires: Mapped[int] = mapped_column(Integer, index=True)
+    info: Mapped[dict] = mapped_column(JSON)
+
+
+class QuickVote(Base):
+    __tablename__ = 'quick_votes'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    revision_id: Mapped[str] = mapped_column(ForeignKey('revisions.id'), index=True)
+    author_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    part: Mapped[str] = mapped_column(String(64))
+    choice: Mapped[str] = mapped_column(String(12))
+    reason: Mapped[str] = mapped_column(String(200), default='')
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    __table_args__ = (UniqueConstraint('revision_id', 'author_id', 'part'),)
+
+
 class Decision(Base):
     __tablename__ = 'decisions'
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
@@ -184,6 +239,7 @@ class Decision(Base):
 class Release(Base):
     __tablename__ = 'releases'
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
     name: Mapped[str] = mapped_column(String(120))
     notes: Mapped[str] = mapped_column(Text, default='')
     author_id: Mapped[str] = mapped_column(ForeignKey('users.id'))
@@ -196,6 +252,7 @@ class Release(Base):
     report: Mapped[dict] = mapped_column(JSON, default=dict)
     # Release listings only need metadata; ZIPs load on download or in the worker.
     artifact: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    nonoka_bundle: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     archive: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
@@ -203,6 +260,7 @@ class Release(Base):
 class Job(Base):
     __tablename__ = 'jobs'
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
     kind: Mapped[str] = mapped_column(String(24))
     target_id: Mapped[str] = mapped_column(String(32), index=True)
     status: Mapped[str] = mapped_column(String(24), default='queued', index=True)
@@ -215,6 +273,7 @@ class Job(Base):
 class Notice(Base):
     __tablename__ = 'notices'
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
     entry_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     text: Mapped[str] = mapped_column(Text)
@@ -225,11 +284,87 @@ class Notice(Base):
 class Audit(Base):
     __tablename__ = 'audit'
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
     actor_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     action: Mapped[str] = mapped_column(String(64))
     target_id: Mapped[str] = mapped_column(String(80), default='')
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
+class MergeSession(Base):
+    __tablename__ = 'merge_sessions'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    author_id: Mapped[str] = mapped_column(ForeignKey('users.id'))
+    base_release_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    profile: Mapped[str] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(24), default='collecting', index=True)
+    stats_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    updated_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
+class MergeSource(Base):
+    __tablename__ = 'merge_sources'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    session_id: Mapped[str] = mapped_column(ForeignKey('merge_sessions.id'), index=True)
+    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
+    code: Mapped[str] = mapped_column(String(16), default='S1')
+    label: Mapped[str] = mapped_column(String(160))
+    contributor_name: Mapped[str] = mapped_column(String(80), default='')
+    source_kind: Mapped[str] = mapped_column(String(32), default='finesub_rendered')
+    trust_tier: Mapped[str] = mapped_column(String(24), default='member_library')
+    source_profile: Mapped[str] = mapped_column(String(40), default='')
+    digest: Mapped[str] = mapped_column(String(64), default='')
+    manifest_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
+class MergeSourceDoc(Base):
+    __tablename__ = 'merge_source_docs'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    source_id: Mapped[str] = mapped_column(ForeignKey('merge_sources.id'), index=True)
+    session_id: Mapped[str] = mapped_column(ForeignKey('merge_sessions.id'), index=True)
+    category: Mapped[str] = mapped_column(String(40))
+    raw_path: Mapped[str] = mapped_column(String(500))
+    title: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(80), default='')
+    aliases: Mapped[str] = mapped_column(Text, default='')
+    raw_content: Mapped[str] = mapped_column(Text)
+    parsed_rows_json: Mapped[list] = mapped_column(JSON, default=list)
+    unstructured: Mapped[bool] = mapped_column(Boolean, default=False)
+    validation_errors: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class MergeUnit(Base):
+    __tablename__ = 'merge_units'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    session_id: Mapped[str] = mapped_column(ForeignKey('merge_sessions.id'), index=True)
+    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
+    cluster_key: Mapped[str] = mapped_column(String(200))
+    category: Mapped[str] = mapped_column(String(40))
+    target_entry_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    target_path: Mapped[str] = mapped_column(String(500))
+    kind_hint: Mapped[str] = mapped_column(String(80), default='')
+    bucket: Mapped[str] = mapped_column(String(32), index=True)
+    unit_stamp: Mapped[str] = mapped_column(String(64))
+    evidence_pool_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    conflicts_json: Mapped[list] = mapped_column(JSON, default=list)
+    candidates_json: Mapped[list] = mapped_column(JSON, default=list)
+    line_provenance_json: Mapped[list] = mapped_column(JSON, default=list)
+    deterministic_draft: Mapped[str] = mapped_column(Text, default='')
+    ai_status: Mapped[str] = mapped_column(String(24), default='not_needed', index=True)
+    ai_lease_owner: Mapped[str] = mapped_column(String(64), default='')
+    ai_lease_expires: Mapped[int] = mapped_column(Integer, default=0)
+    ai_proposal_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    ai_provider_meta_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    final_content: Mapped[str] = mapped_column(Text, default='')
+    absorb_paths_json: Mapped[list] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(24), default='open', index=True)
+    committed_revision_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    __table_args__ = (UniqueConstraint('session_id', 'cluster_key', name='uq_merge_units_session_cluster'),)
 
 
 def _default_literal(column):
@@ -457,16 +592,115 @@ def _schema_lock_timeout():
         return 60.0
 
 
+def _migrate_entries_unique_constraint():
+    """Replace legacy global UNIQUE(path) on entries with UNIQUE(team_id, path)."""
+    drop_constraints: list[str] = []
+    drop_indexes: list[str] = []
+    needs_sqlite_rebuild = False
+    with engine.connect() as connection:
+        inspector = inspect(connection)
+        if 'entries' not in inspector.get_table_names():
+            return
+        if engine.dialect.name == 'sqlite':
+            for idx in connection.exec_driver_sql("PRAGMA index_list('entries')").fetchall():
+                if idx[2]:  # unique == 1
+                    cols = [row[2] for row in connection.exec_driver_sql(f'PRAGMA index_info("{idx[1]}")').fetchall()]
+                    if cols == ['path']:
+                        needs_sqlite_rebuild = True
+                        break
+            if not needs_sqlite_rebuild:
+                return
+        else:
+            uniques = inspector.get_unique_constraints('entries')
+            indexes = inspector.get_indexes('entries')
+            for unique in uniques:
+                if unique.get('column_names') == ['path'] and unique.get('name'):
+                    drop_constraints.append(unique['name'])
+            for idx in indexes:
+                if idx.get('unique') and idx.get('column_names') == ['path'] and idx.get('name'):
+                    if idx['name'] not in drop_constraints:
+                        drop_indexes.append(idx['name'])
+            has_team_path_unique = (
+                any(u.get('column_names') == ['team_id', 'path'] for u in uniques)
+                or any(idx.get('unique') and idx.get('column_names') == ['team_id', 'path'] for idx in indexes)
+            )
+            if not drop_constraints and not drop_indexes and has_team_path_unique:
+                return
+    if engine.dialect.name != 'sqlite':
+        # Inspection above auto-begins a transaction in SQLAlchemy 2.0; run DDL in a fresh transaction.
+        with engine.begin() as conn:
+            preparer = engine.dialect.identifier_preparer
+            for name in drop_constraints:
+                quoted = preparer.quote(name)
+                _migrate_tolerantly(conn, f'ALTER TABLE entries DROP CONSTRAINT IF EXISTS {quoted}',
+                                    f'drop legacy unique {name}')
+            for name in drop_indexes:
+                quoted = preparer.quote(name)
+                _migrate_tolerantly(conn, f'DROP INDEX IF EXISTS {quoted}',
+                                    f'drop legacy unique index {name}')
+            _migrate_tolerantly(conn, 'CREATE UNIQUE INDEX IF NOT EXISTS uq_entries_team_path ON entries (team_id, path)',
+                                'create uq_entries_team_path')
+        return
+    # SQLite requires PRAGMA foreign_keys=OFF outside an active transaction.
+    with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as conn:
+        conn.exec_driver_sql('PRAGMA foreign_keys=OFF')
+        try:
+            conn.exec_driver_sql('BEGIN IMMEDIATE')
+            try:
+                conn.exec_driver_sql(
+                    'CREATE TABLE entries__migrated ('
+                    'id VARCHAR(32) NOT NULL PRIMARY KEY, '
+                    "team_id VARCHAR(32) NOT NULL DEFAULT 'default', "
+                    'path VARCHAR(500) NOT NULL, '
+                    'current_revision VARCHAR(32), '
+                    'published_revision VARCHAR(32), '
+                    'assignee_id VARCHAR(32) REFERENCES users(id), '
+                    'created_at VARCHAR(40) NOT NULL, '
+                    'CONSTRAINT uq_entries_team_path UNIQUE (team_id, path))')
+                conn.exec_driver_sql(
+                    'INSERT INTO entries__migrated '
+                    '(id, team_id, path, current_revision, published_revision, assignee_id, created_at) '
+                    "SELECT id, COALESCE(team_id, 'default'), path, current_revision, published_revision, assignee_id, created_at "
+                    'FROM entries')
+                conn.exec_driver_sql('DROP TABLE entries')
+                conn.exec_driver_sql('ALTER TABLE entries__migrated RENAME TO entries')
+                conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_entries_team_id ON entries (team_id)')
+                conn.exec_driver_sql('CREATE INDEX IF NOT EXISTS ix_entries_assignee_id ON entries (assignee_id)')
+                conn.exec_driver_sql('COMMIT')
+                log.info('migrated SQLite entries table to UNIQUE(team_id, path)')
+            except BaseException:
+                conn.exec_driver_sql('ROLLBACK')
+                raise
+        finally:
+            conn.exec_driver_sql('PRAGMA foreign_keys=ON')
+
+
 def init_db():
     with _schema_lock(timeout=_schema_lock_timeout()):
         _create_missing_tables()
         with engine.begin() as connection:
             _sync_schema(connection)
+        _migrate_entries_unique_constraint()
     for attempt in range(1, 4):
         try:
             with Session.begin() as db:
-                if not db.get(Workspace, 1):
-                    db.add(Workspace(id=1))
+                ws = db.get(Workspace, 1)
+                if not ws:
+                    ws = Workspace(id=1)
+                    db.add(ws)
+                    db.flush()
+                team = db.get(Team, DEFAULT_TEAM_ID)
+                if not team:
+                    gate = db.get(AccessGate, 1)
+                    db.add(Team(id=DEFAULT_TEAM_ID, slug=DEFAULT_TEAM_ID, name=ws.name,
+                                serial=ws.serial, profile=ws.profile, latest_release=ws.latest_release,
+                                passphrase_hash=gate.passphrase_hash if gate else '', active=True))
+                    db.flush()
+                    # Migrate single-team admins once, in the transaction that seeds the default team.
+                    # After that, an empty grant set can be an intentional revocation.
+                    legacy_ids = db.scalars(select(User.id).where(
+                        User.role == 'admin', User.password != '', User.id.not_in(select(TeamAdmin.user_id))))
+                    db.add_all(TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=user_id) for user_id in legacy_ids)
             return
         except IntegrityError as exc:
             # Another process seeded the singleton workspace row first.

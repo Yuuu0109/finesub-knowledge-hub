@@ -38,7 +38,7 @@ def test_human_marks_are_history_not_imported_knowledge():
     assert compat.validate('common/作品.md', NEW_COMMON + '未知字段: 值\n', PROFILE)[1]
 
 
-@pytest.mark.parametrize('profile', list(node_markdown.NODE_PROFILES))
+@pytest.mark.parametrize('profile', [node_markdown.PROFILE, node_markdown.CURRENT_PROFILE])
 def test_new_manifest_is_versioned_and_old_manifest_remains_schema5(tmp_path, profile):
     docs = {'streamer/主播.md': OLD}
     files, report = compat.build_files({'streamer/主播.md': OLD.replace('156cm', '157cm')}, profile, baselines=docs)

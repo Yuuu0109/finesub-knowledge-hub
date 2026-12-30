@@ -1,0 +1,28 @@
+# Optional overlay for standalone FineSub 0.10.0.
+# Only the administrator-provided engine and its version are mounted.
+x-native: &native
+  image: finesub-review:native-local
+  build:
+    context: .
+    args:
+      REVIEW_NATIVE: "1"
+  environment:
+    REVIEW_FS10_SRC: /opt/finesub/src
+    REVIEW_OFFICIAL_HOSTS: ${REVIEW_OFFICIAL_HOSTS:-}
+    REVIEW_PUBLIC_HOSTS: ${REVIEW_PUBLIC_HOSTS:-}
+  volumes:
+    - type: bind
+      source: ${REVIEW_ENGINE_DIR:?请指定可信的 FineSub 0.10.0 源码根目录}/src
+      target: /opt/finesub/src
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${REVIEW_ENGINE_DIR:?请指定可信的 FineSub 0.10.0 源码根目录}/VERSION
+      target: /opt/finesub/VERSION
+      read_only: true
+      bind:
+        create_host_path: false
+services:
+  app: *native
+  worker: *native

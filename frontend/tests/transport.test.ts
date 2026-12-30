@@ -53,6 +53,10 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
     preferences: { accent: null, reduceMotion: false, opaque: false },
     locale: "zh-Hans",
     call(method: string, ...args: any[]) {
+      if (method === "shell.SaveDownload") {
+        captured.saved = JSON.parse(JSON.stringify(args));
+        return Promise.resolve("saved.zip");
+      }
       if (method === "plugin:fetch.Fetch") {
         const [request, parts] = args;
         captured.request = request;
@@ -78,7 +82,7 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
   };
 
   try {
-    const { request, savedServer, selectServer, scopedDraftKey, desktop } = await import("../src/transport.ts");
+    const { request, savedServer, selectServer, scopedDraftKey, desktop, saveDesktopDownload } = await import("../src/transport.ts");
     assert.equal(desktop, true, "the MyGo runtime must make the transport choose the desktop path");
     assert.equal(savedServer(), "https://49.234.185.63");
     const form = new FormData();
@@ -101,8 +105,18 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
     assert.equal(captured.request.redirect, "manual");
 
     // 4. binary bytes arrive unchanged, and response headers are readable.
-    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array([80, 75, 0, 255]));
-    assert.equal(downloadFilename(response.headers.get("content-disposition"), "x.zip"), "包.zip");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const filename = downloadFilename(response.headers.get("content-disposition"), "x.zip");
+    assert.deepEqual(bytes, new Uint8Array([80, 75, 0, 255]));
+    assert.equal(filename, "包.zip");
+    assert.equal(await saveDesktopDownload(filename, bytes), "saved.zip");
+    assert.deepEqual(captured.saved, ["包.zip", "UEsA/w=="]);
+    for (const size of [0, 24575, 24576, 24577, 1048577]) {
+      const data = Uint8Array.from({ length: size }, (_, i) => i % 256);
+      Object.defineProperty(data, "toBase64", { value: undefined });
+      await saveDesktopDownload("测试.zip", data);
+      assert.equal(captured.saved[1], Buffer.from(data).toString("base64"));
+    }
 
     // Drafts stay scoped per server, as before.
     const oldKey = scopedDraftKey("same-user-and-entry");

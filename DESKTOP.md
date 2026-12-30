@@ -1,6 +1,8 @@
 # FineSub 审核桌面版
 
-桌面端使用 MyGo 0.7.1（Go 外壳 + 系统 WebView2）承载现有 Vue 界面，连接统一审核服务器。客户端不携带 Python、数据库或知识库，不提供离线审核及同步。
+桌面端使用 MyGo 0.7.1（Go 外壳 + 系统 WebView2）承载现有 Vue 界面，连接统一审核服务器。客户端不自带 Python 解释器或知识库，审核时需要联网。网页与桌面共用快速审核、增量提交、待确认和版本下载。下载只保存文件，替换本机知识库需要在桌面端单独操作。原生工具及限制见 [协作指南](TEAM_REVIEW.md)。
+
+在输入口令或提交资料前，先核对客户端的审核服务器地址。使用本地试验站请切换为自己的回环地址。该设置不会配置 FineSub 原生共享库。
 
 ## 云服务器
 
@@ -16,6 +18,24 @@
 2. 输入原有访问口令。管理员继续通过现有管理员入口登录。
 3. 导入、裁决、发布仍由云端执行。下载会打开系统保存对话框。
 4. 顶部“更换服务器”返回连接页；切换前保存编辑内容。自定义服务器地址会保存在本机，下次启动自动重连。连接失败时可修改地址重试。
+5. 顶部「本机配置」可以设置模型和管理 Nonoka 知识库。密钥只保存在本机，不上传审核服务器。
+   - **选择模型**。在「本机模型」选择提供方。Codex 和 Antigravity 通过已安装的 CLI 查询，留空可用 CLI 默认模型。OpenAI 兼容、Gemini 和 Anthropic 先确认接口地址，再填写密钥，列表会自动加载。点击「模型名称」可按模型 ID 或显示名称搜索，选中后保存的是模型 ID。也可直接输入完整 ID，刷新列表不会覆盖输入。
+   - **刷新与切换**。点击「刷新」可重新查询。手动修改 CLI 路径后，点击「刷新」或保存配置才会运行新路径。模型查询不发送汇总内容，不修改已保存的配置。已保存的密钥仅用于原提供方和接口地址，切换地址后需为新地址输入对应的密钥。服务未提供列表或查询失败时，仍可手动填写并保存。
+   - **替换本机知识库**。先完全退出 Nonoka X。打开「发布版本」，可点击当前版本的「一键替换到本机 Nonoka」，也可在历史发布卡片右侧点击「替换到本机 Nonoka」。两处都使用所选版本的校验值。
+     - 普通成员输入团队口令后即可下载本团队当前或历史版本的知识库包，并在桌面端一键替换。审核归档、发布和回退仍限管理员。旧服务器需要同步更新下载接口，已发布版本无需重新生成。
+     - 客户端优先使用服务器预编译的 Nonoka 包。旧版本没有预编译包时，客户端使用已安装的 Nonoka X 运行环境和内置 FineSub 0.9.0 在临时目录转换并回读。需要专用兼容工具、无法完整导入或校验不通过时会停止替换。
+     - 客户端核对 SHA-256、包清单和 SQLite 文件头，检查运行标记、文件锁和未写回的日志。首次替换会自动备份原个人库，只切换 `knowledge.sqlite` 与 `rendered/`，保留 `glossary/`。在「发布版本」点击「切回个人库」，或在「本机配置 → Nonoka 知识库」切换已保存的知识库。
+   - **用模型汇总**。在「多源汇总」点击「开始本机汇总」，用已配置的模型处理内容冲突和待整理笔记。可查看进度或随时停止。CLI 模式在空临时目录执行，不继承 API 密钥。
+   - **Codex 文件隔离**。汇总材料只通过标准输入交给 Codex，所选模型会收到这些材料。汇总时禁用本机工具，沙箱只允许读取本次任务的空工作目录。需要支持命名权限配置的 Codex CLI，Windows 使用 MXC。隔离配置不受支持时，汇总会停止。
+     - Codex CLI 仍使用本机登录，登录目录在工作目录之外。若登录目录有 `AGENTS.md` 或 `AGENTS.override.md`，请在单独的目录登录 Codex，再在「本机模型」中填写该目录的 `CODEX_HOME`。使用 `scripts/local_runner.py` 时可通过 `--codex-home` 指定同一目录。
+
+### 提取知识库
+
+在「本机配置 → Nonoka 知识库」点击「提取知识库」，选择当前知识库、知识库文件或文件夹。提取可离线进行，不会切换本机正在使用的知识库。
+
+- 读取 `knowledge.sqlite` 或包含它的 `knowledge` 文件夹时，需要已安装的 Nonoka X 运行环境及配套的 FineSub 0.9.0 引擎。程序只读打开原库，在副本上提取。默认跳过仅自己可见的词条和内容。
+- 也可直接选择 `rendered` 文件夹，无需安装 Nonoka X。这类文件没有可见性标记，分享前请自行检查。两种方式都会移除标有「中之人」「真实姓名」「隐私」的行，无法自动识别所有私人信息。
+- 点击「保存到电脑」生成 ZIP，可交给管理员在「导入与汇总 → 多源汇总」中选择。管理员也可直接在汇总任务中提取并点击「用于汇总」。只有点击「上传到团队」才会上传所选文件。
 
 服务器地址不应包含 `/api`、用户名、密码、查询参数或片段。本地调试可以填写 `http://127.0.0.1:8765`；先启动本机后端与 worker。未退出的有效会话可能在重启后恢复，公共电脑使用完毕请点击“退出知识库”。网页与桌面端的会话相互独立。
 
@@ -35,6 +55,8 @@ pnpm --dir frontend test:desktop
 pnpm --dir frontend build
 node scripts/embed_frontend.mjs           # 把 frontend/dist 拷进 desktop/ui/，供 go:embed
 cd desktop
+# 可选：设置后用已安装的 Nonoka X 引擎在临时目录测试旧发布包转换
+# $env:REVIEW_TEST_NONOKA_APP = Join-Path $env:APPDATA 'Nonoka X'
 go test ./...
 go build -trimpath -o finesub-review-desktop.exe .   # 未签名，应用内更新不可用
 go install github.com/egoist/mygo/cmd/mygo@v0.7.1
@@ -44,9 +66,13 @@ node scripts/verify_desktop.mjs
 node scripts/package_desktop.mjs
 ```
 
+本地免安装预览版在完成前端嵌入和 `mygo build` 后，在仓库根目录执行 `node scripts/package_desktop.mjs --preview`。使用自定义构建目录时可在命令后传入包含 EXE 的目录，例如 `node scripts/package_desktop.mjs --preview .cache/nonoka-preview/windows-amd64`。预览版固定输出到 `output/desktop-preview/windows-amd64/FineSub Review.exe`。如果旧版正在运行，请先正常关闭再更新。
+
+打包脚本先暂存并校验新包，再替换同名输出。成功后，预览版清理以前生成的临时预览包和备份，签名版清理 `output` 中版本号更低的正式桌面包。清理只处理文件清单和 SHA-256 均匹配的桌面包，跳过目录联接、额外文件和被修改的历史包。服务器更新包、应用数据和个人知识库备份不参与清理。
+
 `embed_frontend.mjs` 必须先跑：外壳把页面嵌进可执行文件，跳过这一步的产物一旦离开仓库就报「找不到前端」。它会先清空 `desktop/ui/`（保留 `.gitkeep`）再拷贝，避免 Vite 的旧哈希资源残留被一起嵌入。
 
-产物在 `desktop/build/windows-amd64/`：`FineSub Review.exe`、`finesub-review-setup-<版本>-amd64.exe`、`finesub-review-<版本>-windows-amd64.tar.gz`（更新器安装时下载的对象）、`update-windows-amd64.json`（含 Ed25519 签名与发布说明）和 `install.ps1`；`desktop/build/SHA256SUMS` 记录校验和。`scripts/package_desktop.mjs` 把它们复制到 `output/desktop-<版本>/`，并先校验 `desktop/mygo.json` 与 `frontend/package.json` 版本一致、`CHANGELOG.md` 存在该版本小节，否则直接失败。Node 与 Go 仅用于开发和构建，最终用户无需安装；更新签名只校验下载的归档，没有 Windows Authenticode 证书签名，两者用途不同。
+产物在 `desktop/build/windows-amd64/`：包含免安装便携版 `FineSub Review.exe`、更新归档 `finesub-review-<版本>-windows-amd64.tar.gz`（应用内更新器验签并就地替换的对象）、`update-windows-amd64.json`（含 Ed25519 签名与发布说明），以及 MyGo 默认一并生成的 NSIS 安装器与 `install.ps1`。`scripts/package_desktop.mjs` 会先校验 `desktop/mygo.json` 与 `frontend/package.json` 版本一致、`CHANGELOG.md` 存在该版本小节，再**仅暂存便携版与应用内更新必需文件**（排除 `*-setup-*.exe` 安装包和 `install.ps1`）到 `output/desktop-<版本>/`，并为暂存产物重新生成 `SHA256SUMS`。随后由 `scripts/verify_desktop.mjs output/desktop-<版本> --portable-only` 再次验签并确认发布目录中不含任何安装包。Node 与 Go 仅用于开发和构建，最终用户无需安装；更新签名只校验下载的归档，没有 Windows Authenticode 证书签名，两者用途不同。
 
 仓库提供 `.github/workflows/desktop.yml`，推送相关分支或手动触发时在 Windows 上执行前端测试与构建、`embed_frontend.mjs`、`go test -v ./...`、`go build`；非 PR 时再用 `MYGO_UPDATER_PRIVATE_KEY` 执行 `mygo build`、`scripts/verify_desktop.mjs` 和 `scripts/package_desktop.mjs`，结果保存为 Actions artifact，不自动发布 Release。PR 只跑到 `go build`，不读取签名密钥。`verify_desktop.mjs` 依次校验清单版本与归档地址、归档实际大小、清单签名的 Ed25519 验签（并确认改一字节的副本会被拒）、EXE 的 PE32+ / Windows x64 头、EXE 内是否含嵌入的前端，以及 `SHA256SUMS` 的每一项。
 
@@ -79,7 +105,7 @@ node scripts/package_desktop.mjs
 后续发布步骤：
 
 1. 同步提升三处版本号：`desktop/mygo.json` 的 `version`、`desktop/main.go` 的 `version` 常量、`frontend/package.json` 的版本，并在 `CHANGELOG.md` 写一个与版本号一致的二级标题小节（`mygo build` 的发布说明和 `package_desktop.mjs` 的校验都读它，缺了会失败；`package_desktop.mjs` 还会校验前两处版本一致）。
-2. 推送到 `feat/desktop`，等待 Windows desktop build 成功，下载 `finesub-review-windows` artifact。交付目录 `output/desktop-<版本>/` 含：`FineSub Review.exe`、`finesub-review-setup-<版本>-amd64.exe`、`finesub-review-<版本>-windows-amd64.tar.gz`、`update-windows-amd64.json`、`install.ps1`、`SHA256SUMS`。
+2. 推送分支并通过 PR 合并后触发 `Windows desktop build`，下载 `finesub-review-windows` artifact。交付目录 `output/desktop-<版本>/` 仅包含免安装便携版与更新文件：`FineSub Review.exe`、`finesub-review-<版本>-windows-amd64.tar.gz`、`update-windows-amd64.json`、`SHA256SUMS`（不包含 NSIS 安装包和 `install.ps1`）。
 3. 在 GitHub 创建 **`desktop-v<版本>`** 标签的 Release，目标使用该次成功构建的提交，上传上述全部文件。确认附件齐全后发布为正式最新版（非预发布）——`mygo` 只解析非 draft、非 prerelease 的 `desktop-v*` Release，标签前缀写错客户端就找不到清单。不要覆盖已发布版本的文件。
 4. 确认该标签下的 `update-windows-amd64.json` 与 tar.gz 可匿名下载，并在上一版客户端执行检查、下载、验签与重启验收。审核队列和发布候选 API 需配套更新服务端 API 与 worker；仅更新 EXE 不会部署服务端。
 
@@ -123,7 +149,7 @@ gh release edit desktop-v0.4.0 --draft=false --latest
 
 工作流先测试前端、浏览器交互和 Go，再构建并校验更新归档。普通 push/PR 只构建开发程序，不需要签名密钥。正式版本可推送与三个版本字段一致的 `desktop-v0.4.1` 标签，或在 `Windows desktop build` 手动选择 `publish`。发布任务先创建 draft、上传全部产物，最后公开 Release；已存在的 Release 不会被覆盖。若上传中断，检查并删除未公开的 draft 后重跑发布任务。
 
-仓库必须已配置 `MYGO_UPDATER_PRIVATE_KEY`，与 `desktop/mygo.json` 中现有公钥配对。不得重新生成公钥来解决签名失败，否则已安装旧版不能信任新包。私钥缺失时工作流会在构建前报错，密钥值不会打印。发布内容包含 `update-windows-amd64.json`、其引用的签名 tar.gz、EXE 和校验文件。版本分别位于 `desktop/mygo.json`、`desktop/main.go`、`frontend/package.json`；`scripts/release_config.mjs` 在构建前校验三者、标签和更新记录。
+仓库必须已配置 `MYGO_UPDATER_PRIVATE_KEY`，与 `desktop/mygo.json` 中现有公钥配对。不得重新生成公钥来解决签名失败，否则已安装旧版不能信任新包。私钥缺失时工作流会在构建前报错，密钥值不会打印。发布内容仅包含便携版与更新文件：`FineSub Review.exe`、`update-windows-amd64.json`、其引用的签名 tar.gz 和校验文件 `SHA256SUMS`（不含 NSIS 安装包）。版本分别位于 `desktop/mygo.json`、`desktop/main.go`、`frontend/package.json`；`scripts/release_config.mjs` 在构建前校验三者、标签和更新记录。
 
 已有按相同仓库、`desktop-v` 前缀和公钥构建的 0.4.0 发布版，可在新 Release 公开后点击“检查更新 → 下载并安装 → 立即重启”。启动缓存可能延迟自动发现 24 小时，手动检查绕过缓存。下载显示真实字节数；增量回退全量时进度重新开始。安装已原位完成，稍后重启仅延迟切换进程，不撤销安装。重启前仍检查审核草稿并保存当前路由。
 

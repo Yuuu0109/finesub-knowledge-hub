@@ -17,6 +17,8 @@ MAX_FILES = 2000
 PROFILES = {
     'legacy-preserve': {'name': '现有 Markdown · 保留分类', 'types': None},
     'finesub-code-v17': {'name': 'FineSub 本地 v17 校验规则', 'types': ['游戏', '梗', '事件', '人物']},
+    'finesub-0.10.0': {'name': 'FineSub 0.10.0 · schema 6', 'types': None},
+    'finesub-0.9.0': {'name': 'FineSub 0.9.0 · Nonoka X 0.10.0 内置规则', 'types': None},
     node_markdown.CURRENT_PROFILE: {'name': 'FineSub 0.6.0 · schema 6', 'types': None},
     node_markdown.PROFILE: {'name': 'FineSub 0.5.1 · schema 5', 'types': None},
 }
@@ -46,7 +48,7 @@ def knowledge_path(path):
     raise ValueError('请保留 streamer、common、style 或 translation 目录；单文件请在上传时选择所属分类')
 
 
-def unpack(filename, data):
+def unpack(filename, data, *, contribution=False):
     safe_path(filename)
     if len(data) > MAX_TOTAL:
         raise ValueError('上传内容超过 30 MB')
@@ -62,13 +64,22 @@ def unpack(filename, data):
                     path = safe_path(item.filename)
                     if stat.S_ISLNK(item.external_attr >> 16):
                         raise ValueError('压缩包不能包含符号链接')
-                    if item.is_dir() or any(p.startswith('.') or p == '__MACOSX' for p in path.split('/')):
+                    if item.is_dir():
+                        continue
+                    hidden = any(p.startswith('.') or p == '__MACOSX' for p in path.split('/'))
+                    if contribution and (hidden or not (path == 'finesub-review-profile.json'
+                                                       or path.lower().endswith(('.md', '.jsonl')))):
+                        raise ValueError('提交包仅接受公开的 Markdown、单份 JSONL 或团队版本声明，请重新打包')
+                    if hidden:
                         continue
                     if path.casefold() in seen:
                         raise ValueError(f'压缩包存在重名文件：{path}')
                     seen.add(path.casefold())
                     if item.file_size > MAX_FILE:
                         raise ValueError(f'单个文件超过 2 MB：{path}')
+                    if path == 'finesub-review-profile.json':
+                        result.append((path, z.read(item)))
+                        continue
                     if not path.lower().endswith(('.md', '.jsonl')):
                         result.append((path, None))
                         continue
@@ -91,6 +102,14 @@ def text_decode(data):
     return value
 
 
+def check_profile(files, target):
+    declarations = [node_markdown.validate_release_profile(json.loads(text_decode(data)))
+                    for path, data in files if path == 'finesub-review-profile.json' and data is not None]
+    if any(profile != target for profile in declarations):
+        raise ValueError('发布包声明版本与团队知识库不匹配，不自动迁移')
+    return declarations[0] if declarations else None
+
+
 def select_sources(files):
     """A current rendered projection supersedes the frozen Markdown archive."""
     rendered_roots = set()
@@ -111,7 +130,8 @@ def select_sources(files):
         if category_at is not None and 'rendered' not in parts and tuple(parts[:category_at]) in rendered_roots and path.lower().endswith('.md'):
             notices.append(f'已使用当前 rendered/ 投影，跳过历史档案：{path}')
             continue
-        selected.append((path, data))
+        if path != 'finesub-review-profile.json':
+            selected.append((path, data))
     return selected, notices
 
 
@@ -182,7 +202,7 @@ def validate(path, content, profile='legacy-preserve', baseline=None):
     if not content.strip():
         errors.append('内容为空')
     if profile in node_markdown.NODE_PROFILES and path.startswith('translation/'):
-        errors.append('FineSub 0.5.1 / 0.6.0 不再读取旧 translation 纠错文件；保留旧归档请使用 legacy-preserve，当前知识请人工整理到对应条目或 style')
+        errors.append('FineSub 节点格式不再读取旧 translation 纠错文件；保留旧归档请使用 legacy-preserve，当前知识请人工整理到对应条目或 style')
         return warnings, errors
     if path.startswith(tuple(category + '/' for category in node_markdown.CATEGORIES)):
         if len(path.split('/')) != 2 or not path.endswith('.md'):
@@ -195,7 +215,11 @@ def validate(path, content, profile='legacy-preserve', baseline=None):
         if profile in node_markdown.NODE_PROFILES or path.startswith('style/'):
             node_profile = profile if profile in node_markdown.NODE_PROFILES else node_markdown.PROFILE
             w, e = node_markdown.validate(content, path.split('/')[0], node_profile)
-            if not errors and profile in node_markdown.NODE_PROFILES and baseline is not None and path.startswith(('common/', 'streamer/')):
+            if profile in node_markdown.MODERN and not meta['summary']:
+                e.append('原生新建条目需要在标题与章节之间填写一行简介')
+            if profile in node_markdown.MODERN and node_compat.is_legacy_projection(content):
+                e.append('历史身份字段需先在原生引擎迁移，不能按新版节点直接发布')
+            if not errors and profile in (node_markdown.PROFILE, node_markdown.CURRENT_PROFILE) and baseline is not None and path.startswith(('common/', 'streamer/')):
                 _, old_errors = node_markdown.validate(baseline, path.split('/')[0], profile)
                 if old_errors or node_compat.is_legacy_projection(baseline):
                     return node_compat.validate(baseline, content, path.split('/')[0], profile)
@@ -261,6 +285,29 @@ def index_line(path, content, kind_hint=''):
     key = meta['title'] + (f' [{kind}]' if path.startswith('common/') and kind else '')
     names = '、'.join(node_markdown.native_names(content, meta['title']))
     return f'- {clean(key)} | {clean(names)} | {clean(meta["aliases"])} | {clean(node_markdown.subject_intro(content))}'
+
+
+def package_records(raw, profile):
+    """Accept exactly what the release worker can distribute to an isolated library."""
+    files = unpack('team.zip', raw)
+    if profile not in node_markdown.MODERN or check_profile(files, profile) != profile:
+        raise ValueError('需要带有完整引擎版本声明的团队包')
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        if sorted(z.namelist()) != sorted(p for p, _ in files):
+            raise ValueError('团队包不能包含额外的隐藏文件或目录')
+    kinds = index_types(files)
+    docs = {}
+    for path, data in files:
+        if path == 'finesub-review-profile.json':
+            continue
+        if data is None or not re.fullmatch(r'(common|streamer|style)/[^/]+\.md', path):
+            raise ValueError('包中存在不支持的文件')
+        if not path.endswith('/index.md'):
+            docs[path] = text_decode(data)
+    rebuilt, report = build_files(docs, profile, kind_hints=kinds)
+    if report['errors'] or {p: c.encode() for p, c in rebuilt.items()} != dict(files):
+        raise ValueError('正文或索引不匹配，请重新导出')
+    return {p: {'content': c, 'kind': kinds.get(p, '')} for p, c in docs.items()}
 
 
 def build_files(documents, profile, kind_hints=None, baselines=None):

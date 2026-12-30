@@ -4,8 +4,65 @@ export type User = {
   username: string;
   name: string;
   role: "admin" | "member";
+  is_super_admin?: boolean;
   active: boolean;
   passcode_member?: boolean;
+};
+export type TeamInfo = {
+  id: string;
+  slug: string;
+  name: string;
+  profile?: string;
+  latest_release?: string | null;
+  active?: boolean;
+  access_configured?: boolean;
+  admin_ids?: string[];
+  current?: boolean;
+};
+export type MergeSession = {
+  id: string;
+  team_id: string;
+  name: string;
+  base_release_id: string | null;
+  profile: string;
+  status: string;
+  stats: {
+    total_units: number;
+    buckets: Record<string, number>;
+    ai_status: Record<string, number>;
+    unit_status: Record<string, number>;
+  };
+  sources: {
+    id: string;
+    code: string;
+    label: string;
+    contributor_name: string;
+    source_kind: string;
+    trust_tier: string;
+    created_at: string;
+  }[];
+  created_at: string;
+  updated_at: string;
+};
+export type MergeUnit = {
+  id: string;
+  session_id: string;
+  cluster_key: string;
+  category: string;
+  target_path: string;
+  bucket: string;
+  unit_stamp: string;
+  conflicts: { section: string; kind: string; key: string; options?: { body: string; evidence_ids: string[] }[]; errors?: string[] }[];
+  candidates: { reasons: string[]; titles: string[]; sources: { code: string; label: string; raw_path: string }[] }[];
+  evidence_pool?: Record<string, { source_code: string; label: string; raw_path: string; line: number; section: string; text: string }>;
+  deterministic_draft?: string;
+  final_content?: string;
+  ai_status: string;
+  ai_proposal?: any;
+  ai_provider_meta?: { engine?: string; model?: string; latency_ms?: number };
+  absorb_paths?: string[];
+  status: string;
+  committed_revision_id?: string | null;
 };
 export type Entry = {
   id: string;
@@ -47,6 +104,7 @@ export type RecordItem = {
   stale: boolean;
 };
 export type Detail = {
+  quick_votes?: { part: string; choice: "ok" | "issue" | "unsure"; reason: string }[];
   entry: Entry & { content: string; current_revision: string };
   versions: Entry[];
   diff: string[];
@@ -91,7 +149,22 @@ export type Release = {
   status: string;
   created_at: string;
   count: number;
-  report: { warnings?: string[]; errors?: string[]; files?: number; native_import_requires_compat_tool?: boolean };
+  profile?: string;
+  parent_id?: string | null;
+  report: {
+    sha256?: string;
+    nonoka_ready?: boolean;
+    nonoka_bundle_sha256?: string;
+    nonoka_bundle_size?: number;
+    native?: { engine: string; schema: number; subjects: number; style_migrations: string[] };
+    verification?: string;
+    distribution?: string;
+    delta?: { path: string; operation: string; revision_id: string }[];
+    warnings?: string[];
+    errors?: string[];
+    files?: number;
+    native_import_requires_compat_tool?: boolean;
+  };
   rollback_of: string | null;
   current: boolean;
   job_id: string | null;
@@ -181,6 +254,19 @@ export const labels: Record<string, string> = {
   streamer: "主播档案",
   style: "翻译风格",
   translation: "翻译纠错",
+  pure_new: "新增",
+  additive_clean: "补充",
+  field_conflict: "内容冲突",
+  entity_ambiguity: "疑似重名",
+  unstructured_note: "待整理笔记",
+  not_needed: "无需模型",
+  leased: "本机处理中",
+  completed: "模型已完成",
+  committed: "已入审",
+  skipped: "已跳过",
+  collecting: "收集中",
+  analyzing: "待模型汇总",
+  partially_committed: "部分已入审",
 };
 export function date(value?: string) {
   return value

@@ -1,0 +1,228 @@
+import { call, on } from "mygo-runtime";
+import type { Release } from "./api";
+import { desktop, savedServer } from "./transport";
+
+export type LLMProviderId = "codex" | "agy" | "openai_compat" | "gemini" | "anthropic";
+
+export type LocalLLMConfigView = {
+  provider: LLMProviderId;
+  model: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  apiKeyMask: string;
+  apiKeyProvider?: LLMProviderId;
+  apiKeyBaseUrl?: string;
+  cliPath: string;
+  codexHome: string;
+  timeout: number;
+};
+
+export type LocalConfigView = {
+  nonokaDir: string;
+  defaultNonokaDir: string;
+  effectiveNonokaDir: string;
+  llm: LocalLLMConfigView;
+};
+
+export type LocalConfigInput = {
+  nonokaDir: string;
+  provider: LLMProviderId;
+  model: string;
+  baseUrl: string;
+  apiKey: string;
+  clearApiKey: boolean;
+  cliPath: string;
+  codexHome: string;
+  timeout: number;
+};
+
+export type LLMTestResult = {
+  ok: boolean;
+  detail: string;
+  cliPath?: string;
+};
+
+export type LLMModelOption = {
+  id: string;
+  name?: string;
+};
+
+export type NonokaSlotItem = {
+  name: string;
+  kind: string;
+  label: string;
+  releaseName: string;
+  profile: string;
+  subjects: number;
+  bundleSha256: string;
+  updatedAt: string;
+  active: boolean;
+};
+
+export type NonokaStatusView = {
+  nonokaDir: string;
+  slotsDir: string;
+  dirExists: boolean;
+  hasLiveDb: boolean;
+  active: string;
+  activeLabel: string;
+  previous: string;
+  hasUnsavedEdits: boolean;
+  glossaryFiles: number;
+  slots: NonokaSlotItem[];
+};
+
+export type NonokaApplyResult = {
+  active: string;
+  previous: string;
+  savedPreviousEdits: boolean;
+  backedUpPersonal: boolean;
+  bundleSha256?: string;
+  subjects?: number;
+  status: NonokaStatusView;
+};
+
+export type MergeRunnerState = {
+  running: boolean;
+  sessionId: string;
+  provider: string;
+  model: string;
+  currentPath: string;
+  completed: number;
+  repaired: number;
+  failed: number;
+  message: string;
+  error?: string;
+};
+
+export const providerNames: Record<LLMProviderId, string> = {
+  codex: "Codex（订阅）",
+  agy: "Antigravity（订阅）",
+  openai_compat: "OpenAI 兼容 API",
+  gemini: "Gemini API",
+  anthropic: "Anthropic API",
+};
+
+export function isCLIProvider(provider: string): boolean {
+  return provider === "codex" || provider === "agy";
+}
+
+export function formatLLMSummary(llm?: LocalLLMConfigView | null): string {
+  if (!llm) return "未配置本机模型";
+  const label = providerNames[llm.provider] || llm.provider;
+  const model = llm.model || (isCLIProvider(llm.provider) ? "默认模型" : llm.provider === "gemini" ? "gemini-2.5-flash" : "未填模型");
+  return `${label} · ${model}`;
+}
+
+export function openDesktopTools(tab: "llm" | "nonoka" = "llm"): void {
+  if (!desktop) return;
+  window.dispatchEvent(new CustomEvent("open-desktop-tools", { detail: { tab } }));
+}
+
+export function notifyDesktopLocalChanged(): void {
+  window.dispatchEvent(new Event("desktop-local-changed"));
+}
+
+export function getLocalConfig(): Promise<LocalConfigView> {
+  return call<LocalConfigView>("shell.GetLocalConfig");
+}
+
+export function saveLocalConfig(input: LocalConfigInput): Promise<LocalConfigView> {
+  return call<LocalConfigView>("shell.SaveLocalConfig", input);
+}
+
+export function testLLMConfig(input: LocalConfigInput): Promise<LLMTestResult> {
+  return call<LLMTestResult>("shell.TestLLMConfig", input);
+}
+
+export type LLMModelQuery = Pick<
+  LocalConfigInput,
+  "provider" | "baseUrl" | "apiKey" | "clearApiKey" | "cliPath" | "codexHome"
+>;
+
+export function listLLMModels(input: LLMModelQuery): Promise<LLMModelOption[]> {
+  return call<LLMModelOption[]>("shell.ListLLMModels", input);
+}
+
+export function getNonokaStatus(): Promise<NonokaStatusView> {
+  return call<NonokaStatusView>("shell.NonokaStatus");
+}
+
+export function pickNonokaDir(): Promise<LocalConfigView> {
+  return call<LocalConfigView>("shell.PickNonokaDir");
+}
+
+export type NonokaSourceOrigin = "current" | "file" | "folder";
+export type NonokaSourceSummary = {
+  id: string;
+  method: "native-sqlite-backup" | "rendered-fallback";
+  schema: number;
+  exported: number;
+  skippedSubjects: number;
+  skippedNodes: number;
+  skippedPrivateLines: number;
+  bytes: number;
+};
+
+export function extractNonokaSource(origin: NonokaSourceOrigin, includeLocal: boolean) {
+  return call<NonokaSourceSummary | null>("shell.ExtractNonokaSource", origin, includeLocal);
+}
+
+export function saveNonokaSource(id: string) {
+  return call<string>("shell.SaveNonokaSource", id);
+}
+
+export function discardNonokaSource(id: string) {
+  return call<void>("shell.DiscardNonokaSource", id);
+}
+
+export async function readNonokaSource(summary: NonokaSourceSummary): Promise<File> {
+  // MyGo marshals Go []byte as Base64. Only request the sanitized ZIP on explicit selection.
+  const encoded = await call<string>("shell.ReadNonokaSource", summary.id);
+  const raw = atob(encoded);
+  if (raw.length !== summary.bytes) throw new Error("提取包长度不一致，请重新提取");
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return new File([bytes], "知识库提取.zip", { type: "application/zip" });
+}
+
+export function applyNonokaRelease(releaseId: string, expectedSha256: string, slotName = ""): Promise<NonokaApplyResult> {
+  return call<NonokaApplyResult>("shell.ApplyNonokaRelease", savedServer(), releaseId, expectedSha256, slotName);
+}
+
+export function applyNonokaPackage(row: Release, team: { slug?: string; name?: string }): Promise<NonokaApplyResult> {
+  return call<NonokaApplyResult>("shell.ApplyNonokaPackage", savedServer(), {
+    releaseId: row.id,
+    releaseName: row.name,
+    profile: row.profile || "",
+    sha256: row.report.sha256,
+    subjects: row.count,
+    independent: row.report.distribution === "independent-package",
+    teamSlug: team.slug || "default",
+    teamName: team.name || "团队知识库",
+  });
+}
+
+export function switchNonokaSlot(slotName: string): Promise<NonokaApplyResult> {
+  return call<NonokaApplyResult>("shell.SwitchNonokaSlot", slotName);
+}
+
+export function rollbackNonokaSlot(): Promise<NonokaApplyResult> {
+  return call<NonokaApplyResult>("shell.RollbackNonokaSlot");
+}
+
+export function getMergeRunnerState(): Promise<MergeRunnerState> {
+  return call<MergeRunnerState>("shell.GetMergeRunnerState");
+}
+
+export function startMergeRunner(sessionId: string): Promise<MergeRunnerState> {
+  return call<MergeRunnerState>("shell.StartMergeRunner", savedServer(), sessionId);
+}
+
+export function stopMergeRunner(): Promise<MergeRunnerState> {
+  return call<MergeRunnerState>("shell.StopMergeRunner");
+}
+
+export function subscribeMergeProgress(handler: (state: MergeRunnerState) => void): () => void {
+  return on<MergeRunnerState>("desktop-merge-progress", handler);
+}

@@ -5,6 +5,8 @@ import Icon from "./components/Icon.vue";
 import { probeServer, savedServer, selectServer, scopedDraftKey } from "./transport";
 import { normalizeServer } from "./server";
 import DesktopUpdate from "./components/DesktopUpdate.vue";
+import DesktopLocalTools from "./components/DesktopLocalTools.vue";
+import FormValidation from "./components/FormValidation.vue";
 import WelcomePanel from "./components/WelcomePanel.vue";
 import WindowControls from "./components/WindowControls.vue";
 const address = ref(savedServer());
@@ -23,7 +25,7 @@ async function connect() {
     selectServer(value);
     const resumeKey = scopedDraftKey("finesub-update-route");
     const resume = localStorage.getItem(resumeKey);
-    if (resume && /^#\/(dashboard|entries|mine|review|imports|releases|streamer)([/?]|$)/.test(resume)) location.hash = resume;
+    if (resume && /^#\/(quick|contribute|dashboard|entries|mine|review|imports|releases|streamer|settings)([/?]|$)/.test(resume)) location.hash = resume;
     localStorage.removeItem(resumeKey);
     address.value = value;
     connected.value = true;
@@ -56,8 +58,9 @@ onMounted(async () => {
     <div class="desktop-bar-actions">
       <template v-if="connected">
         <span class="server-status"><span></span>已连接</span>
-        <button class="server-switch" type="button" :title="address" :disabled="updateBusy" @click="switchServer"><Icon name="settings" :size="14" />更换服务器</button>
+        <button class="server-switch" type="button" :title="address" :disabled="updateBusy" @click="switchServer"><Icon name="link" :size="14" />更换服务器</button>
       </template>
+      <DesktopLocalTools />
       <DesktopUpdate @busy="updateBusy = $event" />
     </div>
     <WindowControls :close-disabled="updateBusy" />
@@ -75,7 +78,7 @@ onMounted(async () => {
         <div class="entry-form-content">
           <span class="entry-symbol"><Icon name="link" :size="24" /></span>
           <h2>连接审核服务器</h2>
-          <form @submit.prevent="connect">
+          <form @input="error = ''" @submit.prevent="connect">
             <label for="server-address">服务器地址</label>
             <div class="entry-input">
               <Icon name="link" :size="18" /><input
@@ -90,7 +93,7 @@ onMounted(async () => {
                 spellcheck="false"
               />
             </div>
-            <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+            <FormValidation :error="error" />
             <button class="button primary full" :disabled="busy">
               <span v-if="busy" class="spinner"></span
               >{{ busy ? "正在连接…" : "连接"

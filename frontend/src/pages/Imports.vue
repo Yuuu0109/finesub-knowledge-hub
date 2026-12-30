@@ -4,6 +4,7 @@ import { api, post, date, labels, type Batch } from "../api";
 import { useApp } from "../context";
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
+import FormValidation from "../components/FormValidation.vue";
 import Diff from "../components/Diff.vue";
 import DownloadLink from "../components/DownloadLink.vue";
 import { toggleGroup } from "../workflow";
@@ -20,7 +21,6 @@ const batchName = ref(""),
   chosen = ref<string[]>([]),
   preview = ref<any>(null),
   dragging = ref(false),
-  confirmOpen = ref(false),
   batchPage = ref(1);
 const admin = computed(() => user.value?.role === "admin");
 const groupBlocked = computed(() => active.value?.items?.some(i => i.grouped && !!i.error));
@@ -86,16 +86,23 @@ async function upload() {
     busy.value = false;
   }
 }
-async function confirm() {
+async function confirm(autoApprove = false) {
   busy.value = true;
   try {
-    const result = await post("/imports/" + active.value!.id + "/confirm", {
-      item_ids: chosen.value,
-    });
-    confirmOpen.value = false;
+    const result = await post<{ created: number; approved?: number }>(
+      "/imports/" + active.value!.id + "/confirm",
+      {
+        item_ids: chosen.value,
+        auto_approve: autoApprove,
+      },
+    );
     await load();
     await refresh();
-    toast(`已生成 ${result.created} 个待裁决项`);
+    toast(
+      autoApprove
+        ? `已直接通过 ${result.approved ?? result.created} 项，可直接发布`
+        : `已生成 ${result.created} 个待审项`,
+    );
   } catch (e) {
     toast((e as Error).message, true);
   } finally {
@@ -204,8 +211,11 @@ onUnmounted(() => clearInterval(timer));
           }}</span>
         </div>
         <div v-if="active.status === 'confirmed'" class="import-next">
-          <span><Icon name="check" :size="18" />已生成审核项</span>
-          <button class="button primary small" @click="go('entries', '', 'batch_id=' + active.id + '&status=pending')">审核这一批 <Icon name="arrow" :size="15" /></button>
+          <span><Icon name="check" :size="18" />导入已完成</span>
+          <div class="tools">
+            <button class="button small" @click="go('entries', '', 'batch_id=' + active.id)">查看词条</button>
+            <button v-if="admin" class="button primary small" @click="go('releases')">去发布 <Icon name="arrow" :size="15" /></button>
+          </div>
         </div>
         <div
           v-if="['queued', 'processing'].includes(active.status)"
@@ -264,11 +274,17 @@ onUnmounted(() => clearInterval(timer));
               />选择全部有效项</label
             ><span class="muted">已选 {{ chosen.length }} 项</span
             ><button
+              class="button"
+              :disabled="!chosen.length || busy"
+              @click="confirm(false)"
+            >
+              导入待审
+            </button><button
               class="button primary"
               :disabled="!chosen.length || busy"
-              @click="confirmOpen = true"
+              @click="confirm(true)"
             >
-              确认导入
+              直接通过入库
             </button>
           </div>
           <div class="table-scroll">
@@ -357,6 +373,7 @@ onUnmounted(() => clearInterval(timer));
           maxlength="160"
           placeholder="批次名称"
       /></label>
+      <FormValidation />
       <div
         class="drop-zone"
         :class="{ dragging }"
@@ -425,26 +442,4 @@ onUnmounted(() => clearInterval(timer));
   <Modal v-if="preview" :title="preview.path" wide @close="preview = null"
     ><Diff :lines="preview.diff"
   /></Modal>
-  <Modal v-if="confirmOpen" title="确认导入" @close="confirmOpen = false"
-    ><p>
-      导入 {{ chosen.length }} 项
-    </p>
-    <ul class="confirmation-list">
-      <li
-        v-for="item in active?.items?.filter((i) => chosen.includes(i.id))"
-        :key="item.id"
-      >
-        {{ item.path
-        }}<span class="badge" :class="item.classification">{{
-          labels[item.classification]
-        }}</span>
-      </li>
-    </ul>
-    <div class="modal-actions">
-      <button class="button" @click="confirmOpen = false">返回预检</button
-      ><button class="button primary" :disabled="busy" @click="confirm">
-        确认导入
-      </button>
-    </div></Modal
-  >
 </template>

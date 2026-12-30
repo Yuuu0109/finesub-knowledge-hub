@@ -56,7 +56,7 @@ jobs:
         id: metadata
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          node --test scripts/release_config.test.mjs
+          node --test scripts/release_config.test.mjs scripts/package_desktop.test.mjs
           node scripts/release_config.mjs
       - name: Check release signing key
         if: env.SIGNED_RELEASE == 'true'
@@ -91,7 +91,14 @@ jobs:
       - name: Build the development executable
         if: env.SIGNED_RELEASE != 'true'
         working-directory: desktop
-        run: go build -trimpath -o finesub-review-desktop.exe .
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $shortSha = $env:SOURCE_SHA.Substring(0, 8)
+          $exe = "finesub-review-dev-$shortSha.exe"
+          go build -trimpath -o $exe .
+          "PORTABLE_EXE=desktop/$exe" >> $env:GITHUB_ENV
       - name: Install the mygo CLI
         if: env.SIGNED_RELEASE == 'true'
         run: go install github.com/egoist/mygo/cmd/mygo@v0.7.1
@@ -108,6 +115,19 @@ jobs:
       - name: Stage the release artifacts
         if: env.SIGNED_RELEASE == 'true'
         run: node scripts/package_desktop.mjs
+      - name: Verify staged portable-only release artifacts
+        if: env.SIGNED_RELEASE == 'true'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $releaseDir = "output/desktop-${{ steps.metadata.outputs.version }}"
+          node scripts/verify_desktop.mjs $releaseDir --portable-only
+          "PORTABLE_EXE=$releaseDir/FineSub Review.exe" >> $env:GITHUB_ENV
+      - name: Upload the portable Windows executable
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.PORTABLE_EXE }}
+          archive: false
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: env.SIGNED_RELEASE == 'true'
         with:

@@ -11,7 +11,7 @@ import httpx
 if os.getenv('REVIEW_ACCEPTANCE') != '1':
     raise SystemExit('Only run in the explicitly named acceptance deployment with REVIEW_ACCEPTANCE=1')
 
-from app.db import AccessGate, Session, User
+from app.db import AccessGate, DEFAULT_TEAM_ID, Session, TeamAdmin, User
 from app.security import hash_password
 
 suffix = secrets.token_hex(4)
@@ -22,8 +22,11 @@ with Session.begin() as db:
         gate.passphrase_hash = hash_password(password)
     else:
         db.add(AccessGate(id=1, passphrase_hash=hash_password(password)))
-    db.add_all([User(username=f'admin-{suffix}', name='验收管理员', role='admin', password=hash_password(password)),
+    admin_user = User(username=f'admin-{suffix}', name='验收管理员', role='admin', password=hash_password(password))
+    db.add_all([admin_user,
                 User(username=f'member-{suffix}', name='验收成员', role='member', password=hash_password(password))])
+    db.flush()
+    db.add(TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=admin_user.id))
 
 
 def auth(role):
@@ -75,5 +78,8 @@ result.raise_for_status()
 with zipfile.ZipFile(io.BytesIO(result.content)) as z:
     assert z.read('common/' + title + '.md').decode() == content
     assert title in z.read('common/index.md').decode()
-assert member.get('/api/releases/' + rid + '/download').status_code == 403
+member_package = member.get('/api/releases/' + rid + '/download')
+member_package.raise_for_status()
+assert member_package.content == result.content
+assert member.get('/api/releases/' + rid + '/download?archive=true').status_code == 403
 print(json.dumps({'docker_http_workflow': 'passed', 'database': 'PostgreSQL', 'worker': 'import+publish', 'member_decision': '403', 'member_opinion_changes_status': False}, ensure_ascii=False))

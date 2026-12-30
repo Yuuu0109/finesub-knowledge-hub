@@ -7,7 +7,7 @@ import time
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 
-from .db import AccessSession, LoginSession, Session, User
+from .db import AccessGate, AccessSession, DEFAULT_TEAM_ID, LoginSession, Session, Team, TeamAdmin, User
 
 
 def hash_password(password: str) -> str:
@@ -41,13 +41,47 @@ def db_session():
             raise
 
 
+def resolve_team(db, team_ref: str | None = None):
+    key = (team_ref or DEFAULT_TEAM_ID).strip() or DEFAULT_TEAM_ID
+    team = db.scalar(select(Team).where((Team.slug == key) | (Team.id == key)))
+    if not team or not team.active:
+        raise HTTPException(404, '团队不存在或已停用')
+    return team
+
+
+def team_passphrase_hash(db, team: Team) -> str:
+    if team.id == DEFAULT_TEAM_ID:
+        gate = db.get(AccessGate, 1)
+        return gate.passphrase_hash if gate else ''
+    return team.passphrase_hash or ''
+
+
+def can_manage_team(db, user: User | None, team_id: str) -> bool:
+    if not user or not user.active or user.role != 'admin' or not user.password:
+        return False
+    if getattr(user, 'is_super_admin', False):
+        return True
+    return db.scalar(select(TeamAdmin.id).where(
+        TeamAdmin.user_id == user.id, TeamAdmin.team_id == team_id)) is not None
+
+
 def access_session(request: Request, db):
     token = request.cookies.get('review_access', '')
     session = db.get(AccessSession, token_hash(token)) if token else None
     user = db.get(User, session.user_id) if session and session.expires > int(time.time()) else None
     if not user or not user.active or user.password or user.role != 'member':
         raise HTTPException(401, '请输入访问口令进入知识库')
+    team_id = session.team_id or DEFAULT_TEAM_ID
+    team = db.get(Team, team_id)
+    if not team or not team.active:
+        raise HTTPException(401, '当前团队已停用，请重新选择团队进入')
+    request.state.team_id = team.id
+    request.state.team = team
     return session, user
+
+
+def current_team_id(request: Request) -> str:
+    return getattr(request.state, 'team_id', DEFAULT_TEAM_ID)
 
 
 def current_user(request: Request, db=Depends(db_session, scope='function')):
@@ -55,7 +89,7 @@ def current_user(request: Request, db=Depends(db_session, scope='function')):
     token = request.cookies.get('review_session', '')
     login = db.get(LoginSession, token_hash(token)) if token else None
     user = db.get(User, login.user_id) if login and login.expires > int(time.time()) else None
-    if not user or not user.active or user.role != 'admin' or not user.password:
+    if not can_manage_team(db, user, access.team_id or DEFAULT_TEAM_ID):
         login, user = access, member
     if request.method not in ('GET', 'HEAD', 'OPTIONS'):
         if not hmac.compare_digest(request.headers.get('x-csrf-token', ''), login.csrf):
@@ -64,13 +98,20 @@ def current_user(request: Request, db=Depends(db_session, scope='function')):
     return user
 
 
-def admin(user=Depends(current_user, scope='function')):
-    if user.role != 'admin':
+def admin(request: Request, user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
+    if not can_manage_team(db, user, current_team_id(request)):
         raise HTTPException(403, '此操作仅限管理员')
     return user
 
 
+def super_admin(user=Depends(admin, scope='function')):
+    if not getattr(user, 'is_super_admin', False):
+        raise HTTPException(403, '此操作仅限超级管理员')
+    return user
+
+
 def user_view(user):
-    return {'id': user.id, 'username': user.username, 'name': user.name, 'role': user.role, 'active': user.active,
-            'passcode_member': not bool(user.password)}
+    return {'id': user.id, 'username': user.username, 'name': user.name, 'role': user.role,
+            'is_super_admin': bool(getattr(user, 'is_super_admin', False)),
+            'active': user.active, 'passcode_member': not bool(user.password)}
 

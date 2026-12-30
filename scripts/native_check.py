@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
-from app import compat
+from app import compat, native
 from app import node_markdown
 
 
@@ -158,10 +158,36 @@ def verify_archive(archive_path, profile):
             if profile != 'auto' and profile != declared_profile:
                 raise ValueError('指定规则与发布包的知识库版本不一致')
             profile = declared_profile
+        src = Path(sys.modules['finesub'].__file__).resolve().parent.parent
+        version = src.parent / 'VERSION'
+        actual = version.read_text(encoding='utf-8').strip() if version.is_file() else None
+        if (src.parent / 'UPSTREAM.json').is_file():
+            actual = native.identify(src)['profile'].removeprefix('finesub-')
         if profile == 'auto':
             modern = any(compat.is_node_markdown(p.read_text(encoding='utf-8')) for c in node_markdown.CATEGORIES for p in (root / c).glob('*.md') if p.name != 'index.md')
-            profile = node_markdown.profile_for_schema(SCHEMA_VERSION) if modern or (root / 'style').exists() else 'legacy-preserve'
+            profile = node_markdown.profile_for_schema(SCHEMA_VERSION, actual) if modern or (root / 'style').exists() else 'legacy-preserve'
         if profile in node_markdown.NODE_PROFILES:
+            required = node_markdown.NODE_PROFILES[profile]['schema']
+            if SCHEMA_VERSION != required:
+                raise ValueError(f'{profile} 要求 schema {required}，实际引擎为 {SCHEMA_VERSION}')
+            if not actual or node_markdown.profile_for_schema(SCHEMA_VERSION, actual) != profile:
+                raise ValueError('原生引擎版本未知或与发布包不匹配')
+        if profile in node_markdown.MODERN:
+            if declared_profile:
+                # Verify the actual release indexes and file inventory, as the local installer does.
+                with Path(archive_path).open('rb') as stream:
+                    records = compat.package_records(stream.read(compat.MAX_TOTAL + 1), profile)
+            else:
+                paths = [p for c in node_markdown.CATEGORIES for p in (root / c).glob('*.md')]
+                kinds = compat.index_types([(p.relative_to(root).as_posix(), p.read_bytes()) for p in paths])
+                docs = {p.relative_to(root).as_posix(): p.read_text(encoding='utf-8')
+                        for p in paths if p.name != 'index.md'}
+                _, validation = compat.build_files(docs, profile, kind_hints=kinds)
+                if validation['errors']:
+                    raise ValueError(str(validation['errors']))
+                records = {p: {'content': c, 'kind': kinds.get(p)} for p, c in docs.items()}
+            report = native.verify(profile, records, src=src)
+        elif profile in node_markdown.NODE_PROFILES:
             report = verify_nodes(root, profile)
         else:
             if (root / 'style').exists():
@@ -205,7 +231,9 @@ def main():
     try:
         report = verify_archive(args.archive, args.profile)
         version = args.finesub_src.resolve().parent / 'VERSION'
-        report['finesub_version'] = version.read_text(encoding='utf-8').strip() if version.exists() else 'not provided'
+        report['finesub_version'] = (report['profile'].removeprefix('finesub-')
+                                     if report.get('engine') == 'nonoka/finesub-knowledge'
+                                     else version.read_text(encoding='utf-8').strip() if version.exists() else 'not provided')
         print(json.dumps(report, ensure_ascii=False))
     except Exception as exc:
         raise SystemExit(f'Native FineSub verification failed: {exc}') from exc

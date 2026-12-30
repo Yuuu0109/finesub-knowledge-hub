@@ -4,21 +4,22 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-os.environ['REVIEW_DATA_DIR'] = str(ROOT / 'test-results' / 'db')
+os.environ['REVIEW_DATA_DIR'] = os.getenv('REVIEW_TEST_DATA_DIR', str(ROOT / 'test-results' / 'db'))
 test_url = os.environ.get('TEST_DATABASE_URL')
 if test_url:
     if not test_url.rsplit('/', 1)[-1].endswith('_test'):
         raise RuntimeError('Integration tests require a dedicated database ending in _test')
     os.environ['DATABASE_URL'] = test_url
 else:
-    os.environ['DATABASE_URL'] = f'sqlite:///{ROOT / "test-results" / "db" / "test.db"}'
+    os.environ['DATABASE_URL'] = f'sqlite:///{Path(os.environ["REVIEW_DATA_DIR"]) / "test.db"}'
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app import compat
-from app.db import AccessGate, AccessSession, Audit, Base, Batch, Entry, ImportItem, Job, LoginSession, Release, Review, Revision, Session, User, engine, init_db
+from app.db import (AccessGate, AccessSession, Audit, Base, Batch, DEFAULT_TEAM_ID, Entry, ImportItem, Job,
+                    LoginSession, Release, Review, Revision, Session, TeamAdmin, User, engine, init_db)
 from app.main import app
 from app.security import hash_password
 from app.worker import run_once
@@ -33,8 +34,11 @@ def isolated_database():
     init_db()
     with Session.begin() as db:
         db.add(AccessGate(id=1, passphrase_hash=hash_password(PASSPHRASE)))
-        db.add_all([User(username='admin', name='管理员', role='admin', password=hash_password(PASSWORD)),
+        admin = User(username='admin', name='管理员', role='admin', password=hash_password(PASSWORD))
+        db.add_all([admin,
                     User(username='member', name='审核成员', role='member', password=hash_password(PASSWORD))])
+        db.flush()
+        db.add(TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=admin.id))
     yield
 
 
@@ -120,7 +124,7 @@ def test_decision_audit_reason_is_truncated_to_500_characters():
         assert len(record.detail['reason']) == 500
 
 
-def test_member_cannot_import_edit_decide_publish_manage_or_download():
+def test_member_cannot_import_edit_decide_publish_manage_or_download_archive():
     a, m = client(), client('member')
     upload(a)
     entry = latest(a)
@@ -133,8 +137,42 @@ def test_member_cannot_import_edit_decide_publish_manage_or_download():
     assert m.post('/api/imports', data={'name': '越权'}, files={'files': ('a.md', b'# a')}).status_code == 403
     approve(a, entry)
     rid = publish(a, [entry])
-    assert m.get(f'/api/releases/{rid}/download').status_code == 403
+    assert m.get(f'/api/releases/{rid}/download?archive=true').status_code == 403
+    assert m.get(f'/api/releases/{rid}/rollback-preview').status_code == 403
     assert m.get('/api/audit').status_code == 403
+
+
+def test_member_can_download_only_the_verified_published_knowledge():
+    a, m = client(), client('member')
+    upload(a)
+    entry = latest(a)
+    approve(a, entry)
+    rid = publish(a, [entry], run=False)
+    path = f'/api/releases/{rid}/download'
+    assert m.get(path).status_code == 409
+    assert run_once()
+    assert TestClient(app).get(path).status_code == 401
+    release = m.get('/api/releases').json()[0]
+    assert release['report']['distribution'] == 'admin-export'
+    response = m.get(path)
+    assert response.status_code == 200
+    assert compat.digest(response.content) == release['report']['sha256']
+    assert response.content == a.get(path).content == m.get(path + '?archive=false').content
+    with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+        assert set(z.namelist()) == {'common/暖柑好.md', 'common/index.md', 'streamer/index.md'}
+        assert z.read('common/暖柑好.md').decode() == document()
+    for flag in ('true', '1', 'on', 'yes'):
+        assert m.get(path + '?archive=' + flag).status_code == 403
+    with zipfile.ZipFile(io.BytesIO(a.get(path + '?archive=true').content)) as archive:
+        assert 'sources.json' in archive.namelist()
+    member_id = m.get('/api/auth/me').json()['user']['id']
+    with Session.begin() as db:
+        events = db.scalars(select(Audit).where(Audit.target_id == rid, Audit.actor_id == member_id,
+                                                Audit.action == 'release.download')).all()
+        assert len(events) == 2 and all(event.detail['archive'] is False for event in events)
+        db.get(Release, rid).artifact = b'corrupted'
+    assert m.get(path).status_code == 409
+    assert a.get(path + '?archive=true').status_code == 200
 
 
 def test_csrf_and_unknown_roles_rejected():
@@ -194,6 +232,9 @@ def test_release_preserves_baseline_excludes_unapproved_and_rollback_is_new_vers
     approve(a, second)
     release2 = publish(a, [second])
     files = zip_files(a, release2)
+    member = client('member')
+    assert zip_files(member, release2) == files
+    assert zip_files(member, release1) == zip_files(a, release1)
     assert 'common/暖柑好.md' in files and 'common/新知识.md' in files
     assert 'common/未审知识.md' not in files
     assert '暖柑好' in files['common/index.md'] and '新知识' in files['common/index.md']
@@ -215,6 +256,7 @@ def test_queued_release_rechecks_approval_and_current_version():
     assert run_once()
     assert a.get('/api/releases').json()[0]['status'] == 'failed'
     assert a.get(f'/api/releases/{rid}/download').status_code == 409
+    assert client('member').get(f'/api/releases/{rid}/download').status_code == 409
 
 
 def test_delete_is_explicit_reviewed_and_not_repeated_after_publication():
@@ -292,10 +334,25 @@ def test_disabled_account_loses_existing_session():
     assert m.get('/api/entries').status_code == 401
 
 
-def test_actual_knowledge_round_trip_if_fixture_available():
-    root = Path(os.environ.get('REVIEW_KNOWLEDGE_TEST_ROOT', str(ROOT.parent / 'knowledge')))
-    if not root.exists():
-        pytest.skip('Local real-world knowledge fixture not available')
+def test_knowledge_round_trip_on_explicit_or_synthetic_fixture(tmp_path):
+    supplied = os.getenv('REVIEW_KNOWLEDGE_TEST_ROOT')
+    if supplied:
+        root = Path(supplied).resolve(strict=True)
+    else:
+        # Never discover a library next to the checkout. A fresh checkout can
+        # exercise the full multi-entry workflow without any outside content.
+        root = tmp_path / 'synthetic'
+        for category in ('common', 'streamer', 'translation'):
+            (root / category).mkdir(parents=True)
+        for number in range(48):
+            name = f'合成条目{number:02}'
+            category = 'streamer' if number % 5 == 0 else 'common'
+            text = document(name).replace('辛苦柑', f'合成别名{number:02}')
+            (root / category / (name + '.md')).write_text(text, encoding='utf-8')
+        (root / 'translation/common-mistake.md').write_text(
+            '# 常见翻译错误\n\n## 精选\n\n- M0001\n\n## 条目\n\n### M0001\n'
+            '- 原文片段: `X`\n- 错误译文: `甲`\n- 正确译文: `乙`\n- 说明: 自制演示\n- 记录时间: 2026-09\n',
+            encoding='utf-8')
     a = client()
     source = {p.relative_to(root).as_posix(): p.read_text(encoding='utf-8-sig') for p in root.rglob('*.md') if '.git' not in p.parts}
     batch = upload(a, source)
@@ -306,7 +363,6 @@ def test_actual_knowledge_round_trip_if_fixture_available():
         approve(a, entry)
     rid = publish(a, rows)
     exported = zip_files(a, rid)
-    (ROOT / 'test-results' / 'native-export.zip').write_bytes(a.get(f'/api/releases/{rid}/download').content)
     projection = root / 'rendered' if (root / 'rendered').is_dir() else root
     for category in ('common', 'streamer'):
         for file in (projection / category).glob('*.md'):
@@ -384,7 +440,8 @@ def test_schema_sync_adds_columns_missing_from_an_existing_database(tmp_path):
     # looked healthy until the first query failed with "no such column".
     legacy = tmp_path / 'legacy.db'
     raw = sqlite3.connect(legacy)
-    for statement in _legacy_ddl({'entries.assignee_id', 'revisions.group_id', 'releases.changes'}):
+    for statement in _legacy_ddl({'entries.assignee_id', 'revisions.group_id', 'releases.changes',
+                                  'revisions.origin', 'users.review_as_id'}):
         raw.execute(statement)
     raw.commit()
     raw.close()
@@ -397,8 +454,10 @@ def test_schema_sync_adds_columns_missing_from_an_existing_database(tmp_path):
         revisions = {column['name'] for column in inspect(connection).get_columns('revisions')}
         releases = {column['name'] for column in inspect(connection).get_columns('releases')}
         indexes = {index['name'] for index in inspect(connection).get_indexes('entries')}
+        users = {column['name'] for column in inspect(connection).get_columns('users')}
     assert {'published_revision', 'assignee_id'} <= entries
-    assert 'group_id' in revisions
+    assert 'review_as_id' in users
+    assert {'group_id', 'origin'} <= revisions
     # NOT NULL column whose only default is a Python-side empty container.
     assert 'changes' in releases
     assert 'ix_entries_assignee_id' in indexes

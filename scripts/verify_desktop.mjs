@@ -11,17 +11,22 @@
  *   5. the portable executable is a Windows x64 PE that embeds the frontend;
  *   6. SHA256SUMS lists the artifacts, with the right digests.
  *
- * Usage: node scripts/verify_desktop.mjs [folder]
+ * Usage: node scripts/verify_desktop.mjs [folder] [--portable-only] [--allow-previous-version]
  *        (default: desktop/build/windows-amd64)
  */
 import assert from "node:assert/strict";
+import { isInstallerArtifact, verifyPortableExecutable } from "./package_desktop.mjs";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const config = JSON.parse(await readFile(join(root, "desktop/mygo.json"), "utf8"));
-const folder = resolve(process.argv[2] || join(root, "desktop", "build", "windows-amd64"));
+const args = process.argv.slice(2);
+const positional = args.filter((arg) => !arg.startsWith("--"));
+const folder = resolve(positional[0] || join(root, "desktop", "build", "windows-amd64"));
+const allowPrevious = args.includes("--allow-previous-version");
+const portableOnly = args.includes("--portable-only");
 
 const publicKey = config.updates?.publicKey;
 assert.ok(publicKey, "mygo.json has no updates.publicKey");
@@ -30,7 +35,6 @@ const manifest = JSON.parse(await readFile(join(folder, "update-windows-amd64.js
 assert.match(manifest.version, /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/);
 
 // 1. The artifact is the version the source says it is.
-const allowPrevious = process.argv.includes("--allow-previous-version");
 if (!allowPrevious) {
   assert.equal(
     manifest.version,
@@ -72,34 +76,15 @@ assert.ok(!verify(null, tamperedDigest, key, signature), "A tampered archive sti
 // 5. The portable executable itself.
 const exeName = "FineSub Review.exe";
 const exe = await readFile(join(folder, exeName));
-assert.ok(exe.length >= 1024 * 1024, `${exeName} is only ${exe.length} bytes`);
-assert.equal(exe.subarray(0, 2).toString(), "MZ", `${exeName} is not a Windows executable`);
-const pe = exe.readUInt32LE(60);
-assert.ok(pe <= exe.length - 26, `${exeName} has a PE header outside the file`);
-assert.equal(exe.subarray(pe, pe + 4).toString(), "PE\0\0");
-assert.equal(exe.readUInt16LE(pe + 4), 0x8664, `${exeName} is not Windows x64`);
-assert.equal(exe.readUInt16LE(pe + 24), 0x20b, `${exeName} is not PE32+`);
-
-// The shell embeds its pages: it serves them itself through a mygo:// handler so
-// it can attach the CSP, and a portable copy must carry them inside the binary.
-//
-// The markers must be strings only the frontend brings. "FineSub" is NOT one of
-// them: it appears in main.go's appName const and in the window title, so it is
-// present even in a build with no pages at all — a check on it would never fail,
-// which is worse than no check. These two were verified against a build whose
-// ui/ held only .gitkeep:
-//   assets/  the directory Vite emits its output into
-//   index-   Vite's content-hashed entry name, e.g. assets/index-B8OPzfxW.js
-const frontendMarkers = ["assets/", "index-"];
-const missing = frontendMarkers.filter((marker) => !exe.includes(Buffer.from(marker, "utf8")));
-assert.equal(
-  missing.length,
-  0,
-  `${exeName} does not embed the frontend (missing ${missing.join(", ")}); run node scripts/embed_frontend.mjs before go build`,
-);
+verifyPortableExecutable(exe);
 
 // 6. SHA256SUMS covers the artifacts it lists, with the right digests.
-const sumsPath = join(folder, "..", "SHA256SUMS");
+let sumsPath = join(folder, "SHA256SUMS");
+try {
+  if (!(await stat(sumsPath)).isFile()) sumsPath = join(folder, "..", "SHA256SUMS");
+} catch {
+  sumsPath = join(folder, "..", "SHA256SUMS");
+}
 const sums = (await readFile(sumsPath, "utf8")).trim().split(/\r?\n/);
 const listed = new Map();
 for (const line of sums) {
@@ -127,6 +112,22 @@ for (const [name, expected] of listed) {
 }
 
 const artifacts = (await readdir(folder)).sort();
+if (portableOnly) {
+  const forbiddenFiles = artifacts.filter(isInstallerArtifact);
+  assert.deepEqual(
+    forbiddenFiles,
+    [],
+    `Portable-only release must not contain installers: ${forbiddenFiles.join(", ")}`,
+  );
+  const forbiddenSums = [...listed.keys()].filter(isInstallerArtifact);
+  assert.deepEqual(
+    forbiddenSums,
+    [],
+    `Portable-only SHA256SUMS must not list installers: ${forbiddenSums.join(", ")}`,
+  );
+  assert.ok(listed.has(exeName), `Portable-only SHA256SUMS must include ${exeName}`);
+  assert.ok(listed.has(archiveName), `Portable-only SHA256SUMS must include ${archiveName}`);
+}
 console.log(`verified ${manifest.version} from ${folder}`);
 console.log(`  archive   ${archiveName} (${(archive.length / 1048576).toFixed(1)} MiB, signature ok)`);
 console.log(`  portable  ${exeName} (${(exe.length / 1048576).toFixed(1)} MiB, Windows x64 PE, frontend embedded)`);

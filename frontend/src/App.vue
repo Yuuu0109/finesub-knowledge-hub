@@ -1,18 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, provide, ref } from "vue";
-import { api, post, setCsrf, type User, type Notice, date } from "./api";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref } from "vue";
+import { api, post, setCsrf, type User, type Notice, type TeamInfo, date } from "./api";
 import { request } from "./transport";
 import Icon from "./components/Icon.vue";
 import Brand from "./components/Brand.vue";
 import WelcomePanel from "./components/WelcomePanel.vue";
 import Modal from "./components/Modal.vue";
-import Dashboard from "./pages/Dashboard.vue";
-import Entries from "./pages/Entries.vue";
-import ReviewPage from "./pages/ReviewPage.vue";
-import Streamer from "./pages/Streamer.vue";
-import Imports from "./pages/Imports.vue";
-import Releases from "./pages/Releases.vue";
-import Settings from "./pages/Settings.vue";
+import FormValidation from "./components/FormValidation.vue";
+const Entries = defineAsyncComponent(() => import("./pages/Entries.vue"));
+const ReviewPage = defineAsyncComponent(() => import("./pages/ReviewPage.vue"));
+const Streamer = defineAsyncComponent(() => import("./pages/Streamer.vue"));
+const Releases = defineAsyncComponent(() => import("./pages/Releases.vue"));
+const Settings = defineAsyncComponent(() => import("./pages/Settings.vue"));
+const QuickReview = defineAsyncComponent(() => import("./pages/QuickReview.vue"));
+const Triage = defineAsyncComponent(() => import("./pages/Triage.vue"));
+const IngestHub = defineAsyncComponent(() => import("./pages/IngestHub.vue"));
 const user = ref<User | null>(null),
   people = ref<User[]>([]),
   settings = ref<any>({ name: "FineSub 知识库" }),
@@ -23,10 +25,13 @@ const loading = ref(true),
   username = ref(""),
   password = ref(""),
   passphrase = ref(""),
+  teams = ref<TeamInfo[]>([]),
+  multiTeam = ref(false),
+  selectedTeam = ref("default"),
   accessConfigured = ref(false),
   adminLoginOpen = ref(false),
   initialized = ref(true);
-const route = ref(location.hash.slice(2) || "dashboard"),
+const route = ref(location.hash.slice(2) || "quick"),
   sidebar = ref(false),
   noticeOpen = ref(false),
   globalSearch = ref(""),
@@ -36,18 +41,17 @@ const toastMessage = ref(""),
   toastError = ref(false);
 let toastTimer: ReturnType<typeof setTimeout>,
   poll: ReturnType<typeof setInterval>;
-const routePath = computed(() => route.value.split("?")[0] || "dashboard");
+const routePath = computed(() => route.value.split("?")[0] || "quick");
 const routeQuery = computed(() => route.value.split("?").slice(1).join("?"));
-const page = computed(() => routePath.value.split("/")[0] || "dashboard"),
+const page = computed(() => routePath.value.split("/")[0] || "quick"),
   selectedId = computed(() => routePath.value.split("/")[1] || "");
-const nav = [
-  { id: "dashboard", label: "工作台", icon: "grid" },
+const ingestPages = new Set(["ingest", "contribute", "merge", "imports"]);
+const nav = computed(() => [
+  { id: "quick", label: "待审核", icon: "check" },
+  { id: "contribute", label: "导入与汇总", icon: "upload" },
   { id: "entries", label: "知识库", icon: "book" },
-  { id: "streamer", label: "主播档案", icon: "users" },
-  { id: "mine", label: "我的审核", icon: "check" },
-  { id: "imports", label: "导入批次", icon: "upload" },
   { id: "releases", label: "发布版本", icon: "download" },
-];
+]);
 const title = computed(() =>
   page.value === "review"
     ? "词条审核"
@@ -55,7 +59,11 @@ const title = computed(() =>
       ? "管理设置"
       : page.value === "account"
         ? "账号设置"
-        : nav.find((n) => n.id === page.value)?.label || "工作台",
+        : ingestPages.has(page.value)
+          ? "导入与汇总"
+          : page.value === "streamer"
+            ? "知识库"
+            : nav.value.find((n) => n.id === page.value)?.label || "待审核",
 );
 const unread = computed(() => notices.value.filter((n) => !n.read).length);
 function toast(message: string, error = false) {
@@ -69,7 +77,7 @@ function go(target: string, id?: string, query?: string) {
   sidebar.value = false;
 }
 function hashChanged() {
-  route.value = location.hash.slice(2) || "dashboard";
+  route.value = location.hash.slice(2) || "quick";
 }
 function closeSidebar(event: KeyboardEvent) {
   if (event.key === "Escape") sidebar.value = false;
@@ -99,7 +107,10 @@ async function enter() {
   loginBusy.value = true;
   loginError.value = "";
   try {
-    const result = await post("/auth/enter", { passphrase: passphrase.value });
+    const result = await post("/auth/enter", {
+      passphrase: passphrase.value,
+      team: selectedTeam.value || "default",
+    });
     user.value = result.user;
     setCsrf(result.csrf);
     passphrase.value = "";
@@ -133,6 +144,7 @@ async function signIn() {
     setCsrf(result.csrf);
     password.value = "";
     adminLoginOpen.value = false;
+    go("quick");
     await refresh();
   } catch (e) {
     loginError.value = (e as Error).message;
@@ -153,7 +165,7 @@ async function signOut() {
       setCsrf("");
       notices.value = [];
     }
-    go("dashboard");
+    go("quick");
   } catch (e) {
     toast((e as Error).message, true);
   }
@@ -167,7 +179,7 @@ async function expired() {
     const body = await result.json();
     user.value = body.user;
     setCsrf(body.csrf);
-    go("dashboard");
+    go("quick");
     await refresh();
   } catch {
     user.value = null;
@@ -191,7 +203,12 @@ onMounted(async () => {
     const b = await api("/bootstrap");
     initialized.value = b.initialized;
     accessConfigured.value = b.access_configured;
-    if (b.access_configured) {
+    multiTeam.value = !!b.multi_team;
+    teams.value = b.teams || [];
+    if (teams.value.length && !teams.value.some((t) => t.slug === selectedTeam.value)) {
+      selectedTeam.value = teams.value[0].slug;
+    }
+    if (b.access_configured || teams.value.some((t) => t.access_configured)) {
       try {
         const result = await api("/auth/me");
         user.value = result.user;
@@ -230,7 +247,15 @@ onUnmounted(() => {
         <div class="entry-form-content">
           <span class="entry-symbol"><Icon name="key" :size="24" /></span>
           <h2>进入知识库</h2>
-          <form v-if="accessConfigured" @submit.prevent="enter">
+          <form v-if="accessConfigured || teams.some((t) => t.access_configured)" @input="loginError = ''" @submit.prevent="enter">
+            <template v-if="multiTeam">
+              <label for="access-team">团队知识库</label>
+              <select id="access-team" v-model="selectedTeam" :disabled="loginBusy">
+                <option v-for="t in teams" :key="t.slug" :value="t.slug">
+                  {{ t.name }}
+                </option>
+              </select>
+            </template>
             <label for="access-passphrase">访问口令</label>
             <div class="entry-input">
               <Icon name="key" :size="18" /><input
@@ -245,9 +270,7 @@ onUnmounted(() => {
                 :disabled="loginBusy"
               />
             </div>
-            <p v-if="loginError" class="form-error" role="alert">
-              {{ loginError }}
-            </p>
+            <FormValidation :error="loginError" />
             <button class="button primary full" :disabled="loginBusy">
               <span v-if="loginBusy" class="spinner"></span>
               {{ loginBusy ? "正在进入…" : "进入知识库"
@@ -266,8 +289,8 @@ onUnmounted(() => {
     <aside id="app-navigation" class="sidebar" :class="{ expanded: sidebar }">
       <button
         class="brand-home"
-        aria-label="FineSub 工作台"
-        @click="go('dashboard')"
+        aria-label="待审核"
+        @click="go('quick')"
       >
         <Brand />
       </button>
@@ -285,10 +308,16 @@ onUnmounted(() => {
           :key="item.id"
           :class="{
             active:
-              page === item.id || (page === 'review' && item.id === 'entries'),
+              page === item.id ||
+              (item.id === 'quick' && page === 'dashboard') ||
+              (item.id === 'contribute' && ingestPages.has(page)) ||
+              (item.id === 'entries' && ['review', 'mine', 'streamer'].includes(page)),
           }"
           :aria-current="
-            page === item.id || (page === 'review' && item.id === 'entries')
+            page === item.id ||
+            (item.id === 'quick' && page === 'dashboard') ||
+            (item.id === 'contribute' && ingestPages.has(page)) ||
+            (item.id === 'entries' && ['review', 'mine', 'streamer'].includes(page))
               ? 'page'
               : undefined
           "
@@ -381,7 +410,14 @@ onUnmounted(() => {
         class="page"
         :class="{ 'review-layout': page === 'review' }"
       >
-        <Dashboard v-if="page === 'dashboard'" /><Entries
+        <Triage v-if="(page === 'quick' || page === 'dashboard') && user.role === 'admin'" />
+        <QuickReview v-else-if="page === 'quick' || page === 'dashboard'" />
+        <IngestHub
+          v-else-if="ingestPages.has(page)"
+          :tab="page === 'merge' ? 'merge' : page === 'imports' ? 'imports' : 'contribute'"
+          :batch-id="page === 'imports' ? selectedId : ''"
+        />
+        <Entries
           v-else-if="page === 'entries' || page === 'mine'"
           :key="route"
           :mine="page === 'mine'"
@@ -397,9 +433,6 @@ onUnmounted(() => {
           v-else-if="page === 'streamer'"
           :key="selectedId"
           :entry-id="selectedId"
-        /><Imports
-          v-else-if="page === 'imports'"
-          :batch-id="selectedId"
         /><Releases v-else-if="page === 'releases'" /><Settings
           v-else-if="
             (page === 'settings' && user.role === 'admin') || page === 'account'
@@ -410,12 +443,12 @@ onUnmounted(() => {
         <div v-else class="empty-state">
           <Icon name="file" :size="36" />
           <h2>页面不存在</h2>
-          <button class="button" @click="go('dashboard')">返回工作台</button>
+          <button class="button" @click="go('quick')">返回待审核</button>
         </div>
       </main>
     </div>
     <Modal v-if="adminLoginOpen" title="管理员登录" @close="closeAdminLogin">
-      <form v-if="initialized" @submit.prevent="signIn">
+      <form v-if="initialized" @input="loginError = ''" @submit.prevent="signIn">
         <label
           >管理员账号<input
             v-model="username"
@@ -434,9 +467,7 @@ onUnmounted(() => {
             maxlength="256"
             placeholder="输入管理员密码"
         /></label>
-        <p v-if="loginError" class="form-error" role="alert">
-          {{ loginError }}
-        </p>
+        <FormValidation :error="loginError" />
         <div class="modal-actions">
           <button
             type="button"
