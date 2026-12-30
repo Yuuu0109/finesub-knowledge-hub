@@ -79,6 +79,11 @@ thead th { background: var(--surface-2); color: var(--ink-3); font-size: 11px; f
 .welcome-paper i:last-of-type { width: 55%; }
 .welcome-paper > span { position: absolute; bottom: 24px; right: -18px; width: 48px; height: 48px; display: grid; place-items: center; border: 4px solid var(--sidebar-bg); border-radius: 50%; background: var(--brand-500); color: #fffefa; transform: rotate(5deg); }
 .desktop-connected { --app-top: 42px; }
+.desktop-connected .entry-server { margin: -4px 0 12px; overflow-wrap: anywhere; }
+.account-login .login-roles { margin-bottom: 18px; border-bottom: 1px solid var(--line-1); }
+.account-login label[for] { margin-bottom: 8px; }
+.account-login > select, .account-login .entry-input { width: 100%; margin-bottom: 18px; }
+.account-login .remember-device { cursor: pointer; }
 .desktop-bar { height: 42px; padding-left: 20px; gap: 16px; background: var(--sidebar-bg); user-select: none; }
 .desktop-caption { display: inline-flex; gap: 6px; align-items: center; color: var(--ink-2); font-size: 12px; font-weight: 600; letter-spacing: .02em; margin-right: auto; }
 .desktop-caption > span { color: var(--ink-3); font-weight: 400; }

@@ -58,6 +58,8 @@ try {
     window.replacements = [];
     window.modelQueries = [];
     window.extractCalls = [];
+    window.localCalls = [];
+    window.sessionCalls = [];
     const sessions = ['1', '2'].map(id => ({
       id, name: '汇总测试' + id, sources: [], status: 'collecting', updated_at: '2026-12-29T00:00:00Z',
       profile: 'finesub-0.9.0', stats: { total_units: 0, buckets: {} },
@@ -147,6 +149,10 @@ try {
             parts.push({ chunk: toBase64(JSON.stringify(body)) });
             parts.end();
           };
+          if (window.scenario.offline) {
+            answer(503, 'Offline', { detail: '审核服务暂时不可用' });
+            return;
+          }
           if (path === '/api/bootstrap') {
             // Held until the test releases it, so the update check is observed
             // while the shell is still connecting.
@@ -156,8 +162,23 @@ try {
             return;
           }
           const user = { id: 'test-admin', name: '美香', username: 'mika', role: 'admin', is_super_admin: true };
-          if (path === '/api/auth/enter') { window.signedIn = true; answer(200, 'OK', { user, csrf: 'fixture' }); return; }
+          const member = { id: 'test-member', name: '测试署名', role: 'member', is_super_admin: false };
+          if (path === '/api/auth/enter') {
+            window.signedIn = true;
+            answer(200, 'OK', { user: member, csrf: 'member' });
+            return;
+          }
           if (window.signedIn) {
+            if (path === '/api/auth/login') {
+              if (window.scenario.rejectAdmin) answer(401, 'Unauthorized', { detail: '管理员账号或密码错误' });
+              else answer(200, 'OK', { user, csrf: 'fixture' });
+              return;
+            }
+            if (path === '/api/auth/leave') {
+              window.signedIn = false;
+              answer(200, 'OK', { ok: true });
+              return;
+            }
             if (path === '/api/releases/legacy-1/download') {
               const name = request.url.endsWith('?archive=true') ? 'audit.zip' : 'knowledge.zip';
               parts.push({ status: 200, statusText: 'OK', url: request.url,
@@ -177,8 +198,8 @@ try {
             }
             const data = {
               '/api/users': [user], '/api/notices': [], '/api/settings': { name: 'FineSub 知识库' }, '/api/teams': [],
-              '/api/auth/me': { user, csrf: 'fixture' },
-              '/api/auth/logout': { user: { ...user, role: 'member', is_super_admin: false }, csrf: 'member' },
+              '/api/auth/me': { user: member, csrf: 'member' },
+              '/api/auth/logout': { user: member, csrf: 'member' },
               '/api/quick/cards': { items: [], done: 0, total: 0 },
               '/api/releases': window.releases, '/api/releases/candidates': [],
               '/api/releases/native-2/rollback-preview': { parent_id: 'legacy-1', compensating: true, items: [] },
@@ -196,6 +217,34 @@ try {
             if (path in data) { answer(200, 'OK', data[path]); return; }
           }
           answer(401, 'Unauthorized', { detail: '请先输入访问口令' });
+          return;
+        }
+        if (['shell.RestoreReviewSession', 'shell.RememberDevice', 'shell.ForgetReviewSession'].includes(method)) {
+          window.sessionCalls.push([method, ...args]);
+          if (method === 'shell.RestoreReviewSession') {
+            const state = sessionStorage.getItem('mock-member');
+            window.signedIn = state === 'valid';
+            if (state) window.connectionFinished = true;
+            return !!state;
+          }
+          if (method === 'shell.ForgetReviewSession' && args[1]) return;
+          if (method === 'shell.RememberDevice' && args[1]) sessionStorage.setItem('mock-member', 'valid');
+          else sessionStorage.removeItem('mock-member');
+          return;
+        }
+        if (method.includes('LocalKnowledge') || method === 'shell.SaveLocalMerge') {
+          window.localCalls.push([method, ...JSON.parse(JSON.stringify(args))]);
+          if (method === 'shell.PreviewLocalKnowledge') {
+            if (window.scenario.cancelPick) return null;
+            return { id: 'plan', base: args[0] ? '基础库' : '', source: '补充.zip', target: 'D:\\knowledge',
+              subjects: 3, added: 1, identical: 1, skippedPrivate: 0, conflicts: args[0] ? ['common/山海.md'] : [] };
+          }
+          if (method === 'shell.LocalKnowledgeConflict') return {
+            base: { path: args[1], body: '原始正文', kind: '作品' },
+            incoming: { path: args[1], body: '新正文', kind: '用语' },
+          };
+          if (method === 'shell.ApplyLocalKnowledge') return { status: await window.mygo.call('shell.NonokaStatus') };
+          if (method === 'shell.SaveLocalMerge') return 'D:\\merged.zip';
           return;
         }
         if (method === 'shell.Version') return version;
@@ -317,6 +366,50 @@ try {
   }
 
   await page.goto(`http://127.0.0.1:${server.address().port}`);
+  const nav = page.getByRole('navigation', { name: '主导航' });
+  await page.getByRole('heading', { name: '知识库工具' }).waitFor();
+  assert.deepEqual(await nav.getByRole('button').allTextContents(), ['本地知识库']);
+  assert.equal(await page.locator('.login-screen, dialog[open], .global-search, .user-card').count(), 0);
+  await page.evaluate(() => { location.hash = '#/entries'; });
+  await page.keyboard.press('Control+k');
+  assert.equal(await page.getByRole('textbox', { name: '搜索知识库' }).count(), 0);
+  await click('本地知识库');
+  await page.screenshot({ path: join(evidence, 'local-home.png') });
+  await click('存放位置');
+  await page.locator('dialog[open] .location[open] .mono-path').filter({ hasText: 'AppData' }).waitFor();
+  await click('关闭弹窗');
+  await click('提取知识库');
+  await page.getByRole('dialog', { name: '提取知识库' }).getByRole('button', { name: '取消' }).click();
+  await click('替换知识库');
+  await page.evaluate(() => { window.scenario.cancelPick = true; });
+  await click('选择并预览');
+  assert.equal(await page.getByRole('button', { name: '确认替换' }).count(), 0);
+  await page.evaluate(() => { window.scenario.cancelPick = false; });
+  await click('选择并预览');
+  await click('确认替换');
+  assert.deepEqual(await page.evaluate(() => window.localCalls.at(-1)), ['shell.ApplyLocalKnowledge', 'plan', {}]);
+  await click('合并知识库');
+  await page.getByLabel('包含仅自己可见的内容').check();
+  await click('选择并预览');
+  assert.deepEqual(await page.evaluate(() => window.localCalls.find(c => c[0] === 'shell.PreviewLocalKnowledge' && c[1])), [
+    'shell.PreviewLocalKnowledge', 'current', 'file', true,
+  ]);
+  await see('原始正文');
+  await see('新正文');
+  assert.ok(await page.getByRole('button', { name: '合并并应用' }).isDisabled());
+  assert.ok(await page.getByRole('button', { name: '另存为 ZIP' }).isDisabled());
+  await page.setViewportSize({ width: 900, height: 640 });
+  await click('采用导入库');
+  await page.screenshot({ path: join(evidence, 'local-merge.png') });
+  await click('另存为 ZIP');
+  await see('已保存到 D:\\merged.zip');
+  assert.deepEqual(await page.evaluate(() => window.localCalls.at(-1)), ['shell.SaveLocalMerge', 'plan', { 'common/山海.md': 'incoming' }]);
+  await click('完成');
+  assert.deepEqual(await page.evaluate(() => window.localCalls.at(-1)), ['shell.DiscardLocalKnowledge', 'plan']);
+  assert.deepEqual(await page.evaluate(() => window.requests), []);
+  assert.deepEqual(await page.evaluate(() => window.sessionCalls), [['shell.RestoreReviewSession', serverAddress]]);
+  checks.push('默认本地首页，云端路由和搜索受限，提取、替换与合并另存均无需审核服务，冲突须明确选择');
+  await page.setViewportSize({ width: 1200, height: 900 });
   await click('本机配置');
   const local = page.getByRole('dialog', { name: '本机配置' });
   const model = local.getByRole('combobox', { name: '模型名称' });
@@ -450,7 +543,7 @@ try {
   const origin = extract.getByLabel('从哪里提取');
   const localOnly = extract.getByLabel('包含仅自己可见的内容');
   const beforeExtract = await page.evaluate(() => window.requests.length);
-  await click('提取知识库');
+  await local.getByRole('button', { name: '提取知识库' }).click();
   assert.equal(await origin.inputValue(), 'current');
   assert.equal(await localOnly.isChecked(), false);
   assert.doesNotMatch(await extract.innerText(), /SQLite|knowledge\.sqlite|rendered|字段/);
@@ -507,19 +600,24 @@ try {
   await click('关闭');
   assert.equal(await page.locator('dialog[open]').count(), 0);
 
+  await click('登录');
+  const login = page.getByRole('dialog', { name: '登录', exact: true });
+  const submitLogin = login.getByRole('button', { name: '登录', exact: true });
   await gated('finishConnect');
   await page.getByLabel('访问口令', { exact: true }).waitFor();
   const passphrase = page.getByLabel('访问口令', { exact: true });
-  await click('进入知识库');
+  assert.ok(await login.getByLabel('记住此设备（30 天）').isChecked());
+  await submitLogin.click();
   await validation(passphrase, '请输入访问口令');
   await passphrase.press('Enter');
   await validation(passphrase, '请输入访问口令');
   assert.ok(!await page.evaluate(() => window.requests.includes('/api/auth/enter')));
-  await page.locator('.login-form').screenshot({ path: join(evidence, 'login-validation.png') });
+  await login.screenshot({ path: join(evidence, 'login-validation.png') });
   await passphrase.fill('test-passphrase');
   assert.equal(await passphrase.getAttribute('aria-invalid'), null);
   assert.equal(await page.locator('.form-validation:visible').count(), 0);
   await passphrase.fill('');
+  await click('取消');
   checks.push('登录必填提示使用中文且不重复，修正后清空，错误输入不提交，LLM 地址和折叠超时项共用提示');
   // Connecting mounts the app; it must not re-run the check or forget its result.
   assert.equal(await page.evaluate(() => window.counts.startup), 1, 'the launch check must run once');
@@ -617,9 +715,27 @@ try {
   await see('已安装 · 重启生效');
   assert.equal(await page.evaluate(() => window.counts.install), 2, 'reopening must not install again');
   await click('稍后重启');
-  await page.evaluate(() => { location.hash = '#/quick'; });
-  await page.getByLabel('访问口令', { exact: true }).fill('test-passphrase');
-  await click('进入知识库');
+  await click('本地知识库');
+  await click('登录');
+  await login.getByRole('button', { name: '管理员', exact: true }).click();
+  assert.ok(await login.getByLabel('记住此设备（成员 30 天，管理员 12 小时）').isChecked());
+  await login.screenshot({ path: join(evidence, 'admin-login.png') });
+  await passphrase.fill('test-passphrase');
+  await login.getByLabel('管理员账号').fill('mika');
+  await login.getByLabel('密码', { exact: true }).fill('invalid');
+  await page.evaluate(() => { window.scenario.rejectAdmin = true; });
+  await submitLogin.click();
+  await alert('管理员账号或密码错误');
+  assert.equal(await passphrase.count(), 0);
+  await page.evaluate(() => { window.scenario.rejectAdmin = false; });
+  await page.getByRole('dialog').getByLabel('密码', { exact: true }).fill('test-password');
+  await page.getByRole('dialog').getByRole('button', { name: '登录', exact: true }).click();
+  await page.getByRole('button', { name: '管理设置' }).waitFor();
+  assert.equal(await page.evaluate(() => window.requests.filter(p => p === '/api/auth/enter').length), 1);
+  assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.RememberDevice', serverAddress, true]);
+  assert.deepEqual((await nav.getByRole('button').allTextContents()).slice(0, 2), ['本地知识库', '待审核']);
+  await nav.getByRole('button', { name: '待审核' }).click();
+  checks.push('同一弹窗完成口令和管理员登录，重试管理员密码复用成员身份，待审核下移至第二项');
   await page.getByRole('heading', { name: '待审核', exact: true }).waitFor();
   await page.screenshot({ path: join(evidence, 'dashboard.png'), fullPage: true });
   await page.keyboard.press('Control+k');
@@ -880,6 +996,60 @@ try {
     }
   }
   checks.push('普通成员可在当前版本和历史发布下载及替换，审核归档、发布和回退仍隐藏，窄屏无横向溢出');
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await click('本地知识库');
+  await page.reload();
+  await see('测试署名');
+  assert.ok(await page.evaluate(() => window.requests.includes('/api/auth/me') && !window.requests.includes('/api/auth/enter')));
+  await click('退出知识库');
+  await page.getByRole('button', { name: '登录', exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.ForgetReviewSession', serverAddress, false]);
+  await click('登录');
+  await passphrase.fill('test-passphrase');
+  await login.getByLabel('记住此设备（30 天）').uncheck();
+  await submitLogin.click();
+  await see('测试署名');
+  assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.RememberDevice', serverAddress, false]);
+  await page.reload();
+  await page.getByRole('heading', { name: '知识库工具' }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.requests), []);
+  await page.evaluate(() => sessionStorage.setItem('mock-member', 'revoked'));
+  await page.reload();
+  await see('登录已失效，请重新登录');
+  assert.equal(await page.locator('dialog[open], .user-card').count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.requests), ['/api/bootstrap', '/api/auth/me']);
+  assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.ForgetReviewSession', serverAddress, false]);
+  checks.push('恢复时沿用原署名，成员退出、取消记住和会话撤销后均回到本地首页');
+  await page.evaluate(() => sessionStorage.setItem('mock-member', 'valid'));
+  await page.reload();
+  await click('管理员登录');
+  const adminLogin = page.getByRole('dialog', { name: '管理员登录' });
+  await adminLogin.getByLabel('管理员账号').fill('mika');
+  await adminLogin.getByLabel('密码', { exact: true }).fill('test-password');
+  await adminLogin.getByRole('button', { name: '登录', exact: true }).click();
+  await page.getByRole('button', { name: '管理设置' }).waitFor();
+  await page.evaluate(() => { window.scenario.offline = true; });
+  await click('退出管理员登录');
+  await see('已在本机退出管理员，联网后可恢复成员身份');
+  assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.ForgetReviewSession', serverAddress, true]);
+  assert.equal(await page.locator('.user-card, .global-search').count(), 0);
+  await page.reload();
+  await see('测试署名');
+  assert.equal(await page.getByRole('button', { name: '管理设置' }).count(), 0);
+  await page.evaluate(() => { window.scenario.offline = true; });
+  await click('退出知识库');
+  await see('已在本机退出，服务器暂时无法确认退出状态');
+  assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.ForgetReviewSession', serverAddress, false]);
+  await page.reload();
+  await page.getByRole('heading', { name: '知识库工具' }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.requests), []);
+  checks.push('离线退出管理员后只恢复原成员，离线退出成员后重启不再请求审核服务器');
+  await page.evaluate(() => { window.scenario.offline = true; });
+  await click('登录');
+  await alert('审核服务暂时不可用');
+  await click('取消');
+  await page.getByRole('heading', { name: '知识库工具' }).waitFor();
+  assert.equal(await page.locator('.global-search, .login-screen, dialog[open]').count(), 0);
   await page.setViewportSize({ width: 900, height: 640 });
   await page.evaluate(() => sessionStorage.setItem('finesub-review.server-setup', '1'));
   await page.reload();

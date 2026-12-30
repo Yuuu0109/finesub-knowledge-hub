@@ -16,7 +16,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -186,12 +185,8 @@ func withSecurityHeaders(files http.Handler) http.Handler {
 //   - readable response headers: the page reads content-disposition.
 //   - a timeout, so a stalled server cannot hold a request forever.
 func newReviewClient() (*http.Client, error) {
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		return nil, err
-	}
 	return &http.Client{
-		Jar:     jar,
+		Jar:     newReviewJar(),
 		Timeout: 120 * time.Second,
 		Transport: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
@@ -207,7 +202,8 @@ func newReviewClient() (*http.Client, error) {
 
 // shellService is bound to pages as "shell".
 type shellService struct {
-	client *http.Client
+	client    *http.Client
+	localPlan *localKnowledgePlan // protected by nonokaMu
 }
 
 // OpenExternal opens an http or https URL with the system browser. A scheme
@@ -717,4 +713,3 @@ func frontendDir(override string) string {
 	}
 	return ""
 }
-

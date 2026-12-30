@@ -4,6 +4,7 @@ import Modal from "./Modal.vue";
 import Icon from "./Icon.vue";
 import LLMModelInput from "./LLMModelInput.vue";
 import NonokaExtract from "./NonokaExtract.vue";
+import NonokaSlots from "./NonokaSlots.vue";
 import FormValidation from "./FormValidation.vue";
 import {
   getLocalConfig,
@@ -11,8 +12,6 @@ import {
   testLLMConfig,
   getNonokaStatus,
   pickNonokaDir,
-  switchNonokaSlot,
-  rollbackNonokaSlot,
   notifyDesktopLocalChanged,
   isCLIProvider,
   providerNames,
@@ -22,10 +21,10 @@ import {
   type LocalConfigView,
   type NonokaStatusView,
 } from "../desktopLocal";
-import { date } from "../api";
 
 const open = ref(false);
 const tab = ref<"llm" | "nonoka">("llm");
+const showLocation = ref(false);
 const busy = ref(false);
 const testing = ref(false);
 const switchingSlot = ref("");
@@ -154,6 +153,7 @@ async function openDialog(initialTab: "llm" | "nonoka" = "llm") {
   drafts.clear();
   cfg.value = null;
   tab.value = initialTab;
+  showLocation.value = initialTab === "nonoka";
   error.value = "";
   notice.value = "";
   testResult.value = null;
@@ -219,40 +219,6 @@ async function chooseNonokaDir() {
 async function restoreDefaultDir() {
   nonokaDir.value = "";
   await save();
-}
-
-async function switchTo(slotName: string) {
-  switchingSlot.value = slotName;
-  error.value = "";
-  notice.value = "";
-  try {
-    const res = await switchNonokaSlot(slotName);
-    nonoka.value = res.status;
-    notice.value = res.savedPreviousEdits
-      ? `已切换至 ${res.status.activeLabel || res.active}（原改动已自动保存）`
-      : `已切换至 ${res.status.activeLabel || res.active}`;
-    notifyDesktopLocalChanged();
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    switchingSlot.value = "";
-  }
-}
-
-async function rollbackSlot() {
-  switchingSlot.value = "__rollback__";
-  error.value = "";
-  notice.value = "";
-  try {
-    const res = await rollbackNonokaSlot();
-    nonoka.value = res.status;
-    notice.value = `已切回 ${res.status.activeLabel || res.active}`;
-    notifyDesktopLocalChanged();
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    switchingSlot.value = "";
-  }
 }
 
 function handleOpenEvent(event: Event) {
@@ -434,7 +400,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
             </div>
             <NonokaExtract small :current="nonoka?.hasLiveDb" :disabled="busy || !!switchingSlot" />
           </div>
-          <details class="location">
+          <details class="location" :open="showLocation">
             <summary>存放位置</summary>
             <code class="mono-path">{{ nonoka?.nonokaDir || cfg?.effectiveNonokaDir || "—" }}</code>
             <div class="tools">
@@ -453,48 +419,13 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
             </div>
           </details>
 
-          <div class="slot-section">
-            <div class="slot-head">
-              <h3>已保存的知识库</h3>
-              <button
-                v-if="nonoka?.previous"
-                type="button"
-                class="text-button"
-                :disabled="busy || !!switchingSlot"
-                @click="rollbackSlot"
-              >
-                {{ switchingSlot === "__rollback__" ? "切换中…" : "切回上一个" }}
-              </button>
-            </div>
-
-            <div v-if="nonoka?.slots.length" class="slot-list">
-              <div v-for="slot in nonoka.slots" :key="slot.name" class="slot-row">
-                <div class="slot-info">
-                  <div class="slot-title">
-                    <strong>{{ slot.label }}</strong>
-                    <span v-if="slot.active" class="tag current">使用中</span>
-                  </div>
-                  <div class="slot-meta muted small-text">
-                    <span v-if="slot.releaseName">{{ slot.releaseName }}</span>
-                    <span v-if="slot.subjects" class="mono-num">{{ slot.subjects }} 词条</span>
-                    <span v-if="slot.updatedAt">{{ date(slot.updatedAt) }}</span>
-                  </div>
-                </div>
-                <button
-                  v-if="!slot.active"
-                  type="button"
-                  class="button small"
-                  :disabled="busy || !!switchingSlot"
-                  @click="switchTo(slot.name)"
-                >
-                  {{ switchingSlot === slot.name ? "切换中…" : "切换" }}
-                </button>
-              </div>
-            </div>
-            <p v-else class="empty-small slot-empty">
-              暂无已保存的知识库
-            </p>
-          </div>
+          <NonokaSlots
+            v-model="nonoka"
+            v-model:switching="switchingSlot"
+            :busy="busy"
+            @error="error = $event"
+            @notice="notice = $event"
+          />
         </div>
       </div>
     </Modal>
@@ -570,8 +501,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
   max-width: 180px;
 }
 .mono-input,
-.mono-path,
-.mono-num {
+.mono-path {
   font-family: var(--font-mono);
 }
 .mono-path {
@@ -625,56 +555,5 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-}
-.slot-section {
-  display: grid;
-  gap: 10px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line-1);
-}
-.slot-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.slot-head h3 {
-  font-size: var(--text-sm);
-}
-.slot-list {
-  display: grid;
-}
-.slot-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 0;
-  border-top: 1px solid var(--line-1);
-}
-.slot-row:first-child {
-  border-top: 0;
-  padding-top: 2px;
-}
-.slot-info {
-  min-width: 0;
-  display: grid;
-  gap: 4px;
-}
-.slot-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: var(--text-sm);
-}
-.slot-meta {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.slot-empty {
-  padding: 8px 0;
 }
 </style>

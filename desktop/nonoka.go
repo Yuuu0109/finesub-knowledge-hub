@@ -763,6 +763,10 @@ func buildNonokaStatus(nonokaDir, slotsDir string) (NonokaStatusView, error) {
 }
 
 func applyNonokaBundleBytes(nonokaDir, slotsDir string, raw []byte, expectedSHA256, slotName string) (NonokaApplyResult, error) {
+	return applyNonokaBundle(nonokaDir, slotsDir, raw, expectedSHA256, slotName, "")
+}
+
+func applyNonokaBundle(nonokaDir, slotsDir string, raw []byte, expectedSHA256, slotName, expectedInventory string) (NonokaApplyResult, error) {
 	manifest, files, err := verifyNonokaBundle(raw, expectedSHA256)
 	if err != nil {
 		return NonokaApplyResult{}, err
@@ -793,6 +797,22 @@ func applyNonokaBundleBytes(nonokaDir, slotsDir string, raw []byte, expectedSHA2
 	if err := checkNonokaIdle(nonokaDir); err != nil {
 		return NonokaApplyResult{}, err
 	}
+	if expectedInventory != "" {
+		current, err := inventoryKnowledge(nonokaDir)
+		if err != nil || current != expectedInventory {
+			return NonokaApplyResult{}, errors.New("当前知识库已变化，请重新预览")
+		}
+		// A standalone Markdown export has no database for the slot backup.
+		if _, err := os.Stat(filepath.Join(nonokaDir, "knowledge.sqlite")); errors.Is(err, os.ErrNotExist) {
+			entries, err := os.ReadDir(filepath.Join(nonokaDir, "rendered"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return NonokaApplyResult{}, err
+			}
+			if len(entries) != 0 {
+				return NonokaApplyResult{}, errors.New("目标仅有 rendered 文件夹，无法自动备份，请更换存放位置")
+			}
+		}
+	}
 	st, err := readNonokaState(slotsDir)
 	if err != nil {
 		return NonokaApplyResult{}, err
@@ -821,6 +841,8 @@ func applyNonokaBundleBytes(nonokaDir, slotsDir string, raw []byte, expectedSHA2
 	kind := "team"
 	if strings.HasPrefix(chosenSlot, "merged-") {
 		kind = "merged"
+	} else if strings.HasPrefix(chosenSlot, "local-") {
+		kind = "local"
 	}
 	st.Slots[chosenSlot] = NonokaSlotRecord{
 		Kind:         kind,

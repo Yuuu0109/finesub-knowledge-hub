@@ -27,9 +27,9 @@ const (
 )
 
 type sourceDocument struct {
-	Path string
-	Body string
-	Kind string
+	Path string `json:"path"`
+	Body string `json:"body"`
+	Kind string `json:"kind"`
 }
 
 type sourceDocuments struct {
@@ -37,6 +37,7 @@ type sourceDocuments struct {
 	Documents       []sourceDocument
 	SkippedSubjects int
 	SkippedNodes    int
+	releaseZIP      []byte // preserve existing release indices and profile when installing unchanged
 }
 
 // Only counts and a per-extraction handle are returned to the page on preview.
@@ -73,50 +74,65 @@ func checkSourcePath(path string) error {
 }
 
 func readNonokaSource(appDir, path string, includeLocal bool) (sourceDocuments, error) {
-	var docs sourceDocuments
+	db, rendered, err := locateNonokaSource(path)
+	if err != nil {
+		return sourceDocuments{}, err
+	}
+	if rendered != "" {
+		return readRenderedSource(rendered)
+	}
+	return extractDatabase(appDir, db, includeLocal)
+}
+
+func locateNonokaSource(path string) (database, rendered string, err error) {
 	if err := checkSourcePath(path); err != nil {
-		return docs, err
+		return "", "", err
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return docs, errors.New("未找到知识库，请重新选择文件或文件夹")
+		return "", "", errors.New("未找到知识库，请重新选择文件或文件夹")
 	}
 	if info.IsDir() {
 		if strings.EqualFold(filepath.Base(path), "rendered") {
-			return readRenderedSource(path)
+			return "", path, nil
 		}
 		db := filepath.Join(path, "knowledge.sqlite")
 		if err := isRegularEntry(db); err != nil {
-			return docs, err
+			return "", "", err
 		}
 		info, err = os.Stat(db)
 		if errors.Is(err, os.ErrNotExist) {
-			return readRenderedSource(filepath.Join(path, "rendered"))
+			return "", filepath.Join(path, "rendered"), nil
 		}
 		if err != nil {
-			return docs, err
+			return "", "", err
 		}
 		path = db
 	}
 	// Never substitute stale rendered files for a broken or unreadable database.
 	if !info.Mode().IsRegular() {
-		return docs, errors.New("请选择有效的知识库文件")
+		return "", "", errors.New("请选择有效的知识库文件")
 	}
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		if err := isRegularEntry(path + suffix); err != nil {
-			return docs, err
+			return "", "", err
 		}
 	}
 	db, err := os.Open(path)
 	if err != nil {
-		return docs, err
+		return "", "", err
 	}
 	header := make([]byte, len(sqliteHeaderMagic))
 	_, err = io.ReadFull(db, header)
 	db.Close()
 	if err != nil || string(header) != sqliteHeaderMagic {
-		return docs, errors.New("无法识别这个知识库文件，请检查文件是否完整")
+		return "", "", errors.New("无法识别这个知识库文件，请检查文件是否完整")
 	}
+	return path, "", nil
+}
+
+func extractDatabase(appDir, path string, includeLocal bool) (sourceDocuments, error) {
+	var docs sourceDocuments
 	tmp, err := os.MkdirTemp("", "finesub-source-")
 	if err != nil {
 		return docs, err
@@ -189,26 +205,34 @@ func readRenderedSource(root string) (sourceDocuments, error) {
 			if total > sourceMaxBytes || len(docs.Documents) >= sourceMaxFiles {
 				return docs, errors.New("提取内容超过汇总上限，请分批选择文件")
 			}
-			body := strings.TrimPrefix(string(raw), "\ufeff")
-			if strings.EqualFold(name, "index.md") {
-				if category == "common" {
-					for _, line := range strings.Split(body, "\n") {
-						if m := sourceIndexLine.FindStringSubmatch(line); m != nil {
-							kinds[m[1]+".md"] = m[2]
-						}
-					}
-				}
-				continue
-			}
-			docs.Documents = append(docs.Documents, sourceDocument{Path: category + "/" + name, Body: body})
+			docs.addMarkdown(category, name, raw, kinds)
 		}
 	}
+	docs.setKinds(kinds)
+	return docs, nil
+}
+
+func (docs *sourceDocuments) addMarkdown(category, name string, raw []byte, kinds map[string]string) {
+	body := strings.TrimPrefix(string(raw), "\ufeff")
+	if !strings.EqualFold(name, "index.md") {
+		docs.Documents = append(docs.Documents, sourceDocument{Path: category + "/" + name, Body: body})
+		return
+	}
+	if category == "common" {
+		for _, line := range strings.Split(body, "\n") {
+			if m := sourceIndexLine.FindStringSubmatch(line); m != nil {
+				kinds[m[1]+".md"] = m[2]
+			}
+		}
+	}
+}
+
+func (docs *sourceDocuments) setKinds(kinds map[string]string) {
 	for i, doc := range docs.Documents {
 		if name, ok := strings.CutPrefix(doc.Path, "common/"); ok {
 			docs.Documents[i].Kind = kinds[name]
 		}
 	}
-	return docs, nil
 }
 
 var (
@@ -330,7 +354,7 @@ func packageNonokaSource(docs sourceDocuments, includeLocal bool) (*nonokaSource
 	return &nonokaSourcePackage{summary: info, raw: buf.Bytes()}, nil
 }
 
-func chooseSource(origin string) (string, error) {
+func chooseSource(origin, title string) (string, error) {
 	current := effectiveNonokaDir()
 	opts := mygo.OpenDialogOptions{DefaultPath: current}
 	switch origin {
@@ -339,11 +363,17 @@ func chooseSource(origin string) (string, error) {
 	case "file":
 		opts.Title = "选择知识库文件"
 		opts.Filters = []mygo.FileFilter{{Name: "知识库文件", Extensions: []string{"sqlite", "sqlite3", "db"}}}
+		if title != "" {
+			opts.Filters[0].Extensions = append(opts.Filters[0].Extensions, "zip")
+		}
 	case "folder":
 		opts.Title = "选择知识库文件夹（knowledge 或 rendered）"
 		opts.Directory = true
 	default:
 		return "", errors.New("未知的提取来源")
+	}
+	if title != "" {
+		opts.Title = title
 	}
 	if info, err := os.Stat(current); err != nil || !info.IsDir() {
 		opts.DefaultPath = ""
@@ -357,7 +387,7 @@ func chooseSource(origin string) (string, error) {
 
 // ExtractNonokaSource never accepts a filesystem path from the WebView.
 func (s *shellService) ExtractNonokaSource(origin string, includeLocal bool) (*NonokaSourceSummary, error) {
-	path, err := chooseSource(origin)
+	path, err := chooseSource(origin, "")
 	if err != nil || path == "" {
 		return nil, err
 	}

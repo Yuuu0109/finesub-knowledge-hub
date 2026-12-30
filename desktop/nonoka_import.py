@@ -258,7 +258,19 @@ def extract(resources, info):
 
 def build(resources, info):
     root = load_engine(resources)
-    rev = stage(root, info)
+    if info.get('operation') == 'snapshot':
+        # Replace from the full database, including local visibility and history.
+        snapshot_database(Path(info['source']), root)
+        from finesub.llm.knowledge.node.repo import KnowledgeRepo
+        repo = KnowledgeRepo.open(root, auto_import=False)
+        try:
+            info['subjects'] = len(repo.subjects())
+            repo.refresh_rendered()
+            rev = repo.rev
+        finally:
+            KnowledgeRepo.forget(root)
+    else:
+        rev = stage(root, info)
     db = root / 'knowledge.sqlite'
     conn = sqlite3.connect(db)
     try:
@@ -272,7 +284,8 @@ def build(resources, info):
                 'engine': 'nonoka/finesub-knowledge', 'commit': COMMIT, 'schema': 6,
                 'subjects': info['subjects'], 'native_rev': rev, 'files': {},
                 'team': {'slug': info['teamSlug'], 'name': info['teamName']},
-                'release': {'id': info['releaseId'], 'name': info['releaseName'], 'sha256': info['sha256']}}
+                'release': {} if 'source' in info else
+                           {'id': info['releaseId'], 'name': info['releaseName'], 'sha256': info['sha256']}}
     with zipfile.ZipFile('nonoka.zip', 'x', compression=zipfile.ZIP_DEFLATED) as output:
         for path in [db, *(root / 'rendered').rglob('*')]:
             if path.is_file():
