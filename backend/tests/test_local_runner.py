@@ -210,6 +210,36 @@ def test_codex_cli_exposes_no_host_tools_or_implicit_skills(tmp_path, monkeypatc
         assert marker not in requests[0]
 
 
+@pytest.mark.skipif(os.name != 'nt' or not os.getenv('REVIEW_TEST_CODEX_CLI'),
+                    reason='Requires Windows MXC and an explicit Codex CLI executable')
+def test_codex_windows_sandbox_denies_reads_outside_merge_workspace(tmp_path):
+    """Check the shared permissions at the OS boundary without a model or real login."""
+    login = tmp_path / 'login'
+    login.mkdir()
+    work, env = local_runner._codex_merge_environment(tmp_path, str(login))
+    (work / 'inside.txt').write_bytes(b'inside-marker')
+    (login / 'outside.txt').write_bytes(b'outside-marker')
+
+    # Reuse the exact -c overrides from exec, including the default profile.
+    args = local_runner._codex_merge_args('')
+    sandbox = [os.environ['REVIEW_TEST_CODEX_CLI'], 'sandbox']
+    for i, arg in enumerate(args):
+        if arg == '-c':
+            sandbox.extend(args[i:i + 2])
+    # Only this probe launches a command. MXC requires these two Windows
+    # variables to start it, while production disables shell tools entirely.
+    env['SYSTEMDRIVE'] = os.environ['SYSTEMDRIVE']
+    sandbox.extend(['-c', 'shell_environment_policy.set.SYSTEMROOT=' + json.dumps(env['SYSTEMROOT'])])
+
+    # Read both files in one process so a sandbox startup failure cannot pass.
+    cmd = [env['COMSPEC'], '/d', '/c', 'type', 'inside.txt', r'..\login\outside.txt']
+    control = subprocess.run(cmd, cwd=work, env=env, capture_output=True, timeout=30)
+    assert control.returncode == 0 and control.stdout == b'inside-markeroutside-marker'
+    result = subprocess.run([*sandbox, '--', *cmd], cwd=work, env=env, capture_output=True, timeout=30)
+    assert result.returncode == 1 and result.stdout == b'inside-marker', result.stderr
+    assert b'outside-marker' not in result.stderr
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='Windows Job Object and inherited pipe handles')
 def test_cli_timeout_terminates_child_before_draining_its_pipes(tmp_path):
     child = """import time
