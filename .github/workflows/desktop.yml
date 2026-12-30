@@ -88,6 +88,8 @@ jobs:
       - name: Go tests
         working-directory: desktop
         run: go test -v ./...
+      - name: Install the mygo CLI
+        run: go install github.com/egoist/mygo/cmd/mygo@v0.7.1
       - name: Build the development executable
         if: env.SIGNED_RELEASE != 'true'
         working-directory: desktop
@@ -95,13 +97,11 @@ jobs:
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          mygo build -debug -skip-build-command
           $shortSha = $env:SOURCE_SHA.Substring(0, 8)
           $exe = "finesub-review-dev-$shortSha.exe"
-          go build -trimpath -o $exe .
+          Copy-Item -LiteralPath 'build/windows-amd64/FineSub Review.exe' -Destination $exe
           "PORTABLE_EXE=desktop/$exe" >> $env:GITHUB_ENV
-      - name: Install the mygo CLI
-        if: env.SIGNED_RELEASE == 'true'
-        run: go install github.com/egoist/mygo/cmd/mygo@v0.7.1
       - name: Build the signed release
         if: env.SIGNED_RELEASE == 'true'
         working-directory: desktop
@@ -122,6 +122,22 @@ jobs:
           $releaseDir = "output/desktop-${{ steps.metadata.outputs.version }}"
           node scripts/verify_desktop.mjs $releaseDir --portable-only
           "PORTABLE_EXE=$releaseDir/FineSub Review.exe" >> $env:GITHUB_ENV
+      - name: Verify Windows GUI subsystem and application icon
+        run: |
+          $exe = (Get-Item -LiteralPath $env:PORTABLE_EXE).FullName
+          $stream = [System.IO.File]::OpenRead($exe)
+          try {
+            $headers = [System.Reflection.PortableExecutable.PEHeaders]::new($stream)
+            if ($headers.PEHeader.Subsystem -ne 'WindowsGui') {
+              throw "Expected a Windows GUI executable: $exe"
+            }
+          } finally {
+            $stream.Dispose()
+          }
+          # MyGo loads icon group 1 for the window and taskbar.
+          $icon = [System.Drawing.Icon]::ExtractIcon($exe, -1, 32)
+          if ($null -eq $icon) { throw "Missing application icon resource 1: $exe" }
+          $icon.Dispose()
       - name: Upload the portable Windows executable
         uses: actions/upload-artifact@v7
         with:
