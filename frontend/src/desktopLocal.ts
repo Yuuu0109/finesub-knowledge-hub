@@ -1,6 +1,6 @@
 import { call, on } from "mygo-runtime";
 import type { Release } from "./api";
-import { DEFAULT_SERVER } from "./server";
+import { confirmedTeamServer } from "./server";
 
 export type LLMProviderId = "codex" | "agy" | "openai_compat" | "gemini" | "anthropic";
 
@@ -274,7 +274,7 @@ export async function readNonokaSource(summary: NonokaSourceSummary): Promise<Fi
 }
 
 export function applyNonokaRelease(releaseId: string, expectedSha256: string, slotName = ""): Promise<NonokaApplyResult> {
-  return call<NonokaApplyResult>("shell.ApplyNonokaRelease", DEFAULT_SERVER, releaseId, expectedSha256, slotName);
+  return call<NonokaApplyResult>("shell.ApplyNonokaRelease", confirmedTeamServer(), releaseId, expectedSha256, slotName);
 }
 
 function nonokaPackageInput(row: Release) {
@@ -289,11 +289,11 @@ function nonokaPackageInput(row: Release) {
 }
 
 export function previewTeamMerge(row: Release, includeLocal: boolean) {
-  return call<LocalKnowledgePreview>("shell.PreviewTeamMerge", DEFAULT_SERVER, nonokaPackageInput(row), includeLocal);
+  return call<LocalKnowledgePreview>("shell.PreviewTeamMerge", confirmedTeamServer(), nonokaPackageInput(row), includeLocal);
 }
 
 export function applyNonokaPackage(row: Release, team: { slug?: string; name?: string }): Promise<NonokaApplyResult> {
-  return call<NonokaApplyResult>("shell.ApplyNonokaPackage", DEFAULT_SERVER, {
+  return call<NonokaApplyResult>("shell.ApplyNonokaPackage", confirmedTeamServer(), {
     ...nonokaPackageInput(row),
     teamSlug: team.slug || "default",
     teamName: team.name || "团队知识库",
@@ -336,7 +336,7 @@ export function getMergeRunnerState(): Promise<MergeRunnerState> {
 }
 
 export function startMergeRunner(sessionId: string): Promise<MergeRunnerState> {
-  return call<MergeRunnerState>("shell.StartMergeRunner", DEFAULT_SERVER, sessionId);
+  return call<MergeRunnerState>("shell.StartMergeRunner", confirmedTeamServer(), sessionId);
 }
 
 export function stopMergeRunner(): Promise<MergeRunnerState> {

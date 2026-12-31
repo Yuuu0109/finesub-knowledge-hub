@@ -1,17 +1,17 @@
 import { call } from "mygo-runtime";
 import { fetch as goFetch } from "@mygo-plugins/fetch";
-import { apiUrl, DEFAULT_SERVER } from "./server.ts";
+import { apiUrl, confirmedTeamServer, DEFAULT_SERVER } from "./server.ts";
 
 export function restoreReviewSession(): Promise<{ adminUsername: string } | null> {
-  return call("shell.RestoreReviewSession", DEFAULT_SERVER);
+  return call("shell.RestoreReviewSession", confirmedTeamServer());
 }
 
 export function saveReviewSession(adminUsername: string): Promise<void> {
-  return call("shell.SaveReviewSession", DEFAULT_SERVER, adminUsername);
+  return call("shell.SaveReviewSession", confirmedTeamServer(), adminUsername);
 }
 
 export function forgetReviewSession(adminOnly: boolean): Promise<void> {
-  return call("shell.ForgetReviewSession", DEFAULT_SERVER, adminOnly);
+  return call("shell.ForgetReviewSession", confirmedTeamServer(), adminOnly);
 }
 
 export function scopedDraftKey(key: string): string {
@@ -34,6 +34,7 @@ export function saveDesktopDownload(name: string, bytes: Uint8Array): Promise<st
 }
 
 export async function request(path: string, options: RequestInit = {}): Promise<Response> {
+  confirmedTeamServer();
   try {
     return await goFetch(apiUrl(path), {
       ...options,
