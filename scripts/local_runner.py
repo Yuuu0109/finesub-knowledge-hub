@@ -59,7 +59,8 @@ SYSTEM_INSTRUCTIONS = """你是 FineSub 知识库语义汇总助手。
 
 任务目标：
 1. 若存在疑似跨名同体候选，判断是否为同一实体（verdict: same_entity | distinct | uncertain），推荐规范主名与应收入别名的旧名。
-2. 对字段或术语分歧：若事实兼容可综合出简洁短句；若事实互斥（如生日、译名矛盾）禁止私自拍板，必须产出 conflict_choice 列出所有选项及各自证据编号供人工勾选。
+2. 逐项处理 conflicts 中的简介、字段和术语分歧。事实互补可综合，来源明确更正旧值时可采纳更正。用 set_intro 或 update_row 改写原字段，保持章节、标签或源词不变。evidence_ids 须覆盖该分歧的每个候选，conflict_note 写明依据。
+   证据不足或仍有矛盾时用 conflict_choice，照抄该分歧的 section、key 和全部原文选项及各自的证据编号。不得凭置信度、票数或来源顺序猜测。
 3. 对非标散文笔记：提炼为符合 FineSub schema 6 的结构化行（[标记] 正文 或 四列术语 源词 | 定名 | 别名 | 说明），绝不编造输入中不存在的事实或源词。
 4. 严禁输出 delete_entry；严禁删除总库基线已有事实；每条操作必须附带真实存在于 evidence_pool 中的 evidence_ids。
 
@@ -76,10 +77,10 @@ SYSTEM_INSTRUCTIONS = """你是 FineSub 知识库语义汇总助手。
       "op": "append_row | update_row | set_intro",
       "section": "章节名",
       "body": "[标签] 值 或 源词 | 定名 | 别名 | 说明",
-      "match_key": "update_row时可选的匹配关键字",
-      "evidence_ids": ["S1:L4"],
+      "match_key": "update_row 时填写原字段名或源词",
+      "evidence_ids": ["B:L4", "S1:L4"],
       "synthesis": "ai_merged",
-      "conflict_note": "可选简短说明"
+      "conflict_note": "解决分歧时必填，说明哪些事实互补或哪里明确更正了旧值"
     },
     {
       "op": "conflict_choice",
@@ -657,6 +658,11 @@ def run_local_merge(
         raise ValueError('启用模型前请用 --model-scope 指定允许提供的资料范围')
     if provider is None and model_scope is not None:
         raise ValueError('使用 --model-scope 时需要明确指定 --provider')
+    source_db = personal_source / 'knowledge.sqlite' if personal_source.is_dir() else personal_source
+    protected = [team_bundle, source_db, *(Path(str(source_db) + suffix) for suffix in ('-wal', '-shm', '-journal'))]
+    if (out_bundle.resolve() in {p.resolve() for p in protected}
+            or out_bundle.exists() and any(p.is_file() and out_bundle.samefile(p) for p in protected)):
+        raise ValueError('合并输出不能覆盖原始知识库或团队包')
     manifest, raw_team = nonoka_slots.verify_nonoka_bundle(team_bundle, expected_team_sha256)
     if model_scope == 'shareable' and (manifest.get('release') or {}).get('merged_local'):
         raise ValueError('团队基准包含本地融合资料，请改用团队发布包或停用模型')
@@ -679,10 +685,17 @@ def run_local_merge(
     with tempfile.TemporaryDirectory(prefix='finesub-local-merge-') as tmp:
         personal_zip = Path(tmp) / 'personal-extract.zip'
         model_paths = set() if model_scope == 'shareable' else None
-        nonoka_slots.cmd_extract_source(personal_source, personal_zip, finesub_src=finesub_src,
-                                        include_local=True, label='本机个人知识库', model_paths=model_paths)
-        parsed_personal, _ = merge_engine.parse_source_upload(
-            personal_zip.name, personal_zip.read_bytes(), profile=profile, src=finesub_src)
+        personal_snapshot = {}
+        nonoka_slots.cmd_extract_source(
+            personal_source, personal_zip, finesub_src=finesub_src, include_local=True,
+            label='本机个人知识库', model_paths=model_paths, personal_snapshot=personal_snapshot)
+        if personal_snapshot and personal_snapshot['profile'] != profile:
+            raise ValueError('个人知识库引擎与团队版本不匹配')
+        if personal_snapshot and not personal_snapshot['has_sources']:
+            parsed_personal = []
+        else:
+            parsed_personal, _ = merge_engine.parse_source_upload(
+                personal_zip.name, personal_zip.read_bytes(), profile=profile, src=finesub_src)
         source_docs = [{
             'source_id': 'personal', 'source_code': 'S1', 'label': '本机个人知识库',
             'trust_tier': 'member_library', 'category': d['category'], 'raw_path': d['raw_path'],
@@ -739,7 +752,7 @@ def run_local_merge(
                                     break
                             if applied.get('entity_verdict'):
                                 content = None  # Keep the published copy until a human resolves the ambiguity.
-                            if applied['unresolved_choices'] or unit['conflicts']:
+                            if applied['unresolved_choices']:
                                 pending_review(target_path, '存在待确认的分歧')
                             break
                         repair_errors = applied['validation_errors']
@@ -769,13 +782,17 @@ def run_local_merge(
             else:
                 pending_review(target_path, '未通过知识库校验')
 
-        # 4. Compile fused knowledge base via pinned native engine into a clean Nonoka bundle
+        # 4. The personal snapshot owns the history. The team contributes text
+        # only. Do not rewrite purely personal entries through the editor.
+        if personal_snapshot:
+            unchanged = {u['target_path'] for u in units if u['bucket'] == 'pure_new'}
+            personal_snapshot['sources'] = {d['raw_path']: d['raw_path'] in unchanged for d in source_docs}
         bundle_bytes, native_report = native.build_nonoka_bundle(
             profile, merged_docs,
             team_meta={**team_meta, 'name': f"{team_meta.get('name', team_slug)}（本地融合）"},
             release_meta={**(manifest.get('release') or {}), 'merged_local': True,
                           'unresolved_merge': bool(ai_summary['unresolved_conflicts'])},
-            src=finesub_src,
+            src=finesub_src, personal_snapshot=personal_snapshot or None,
         )
         out_bundle.parent.mkdir(parents=True, exist_ok=True)
         out_bundle.write_bytes(bundle_bytes)
@@ -797,7 +814,8 @@ def run_local_merge(
             'subjects': native_report['subjects'],
             'team_base_count': len(baseline_docs),
             'personal_source_count': len(source_docs),
-            'merged_total_count': len(merged_docs),
+            'merged_total_count': native_report['subjects'],
+            'preserved_personal_history': native_report.get('inherited_from') == 'personal',
             'ai': ai_summary,
             'slot_applied': slot_result,
         }
