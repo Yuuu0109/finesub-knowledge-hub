@@ -39,8 +39,12 @@ func savedEditorCandidate(t *testing.T) string {
 func TestLocalEditorSavedIndependentOfWorkingLock(t *testing.T) {
 	lib, work, st := savedEditorFixture(t)
 	original := st.Slots[lib.slotName]
+	resolvedWork, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		t.Fatal(err)
+	}
 	active, err := resolveEditorLibrary(st.Active)
-	if err != nil || active.dir != work || active.savedLive != "" || active.key("db") == lib.key("db") {
+	if err != nil || active.dir != resolvedWork || active.savedLive != "" || active.key("db") == lib.key("db") {
 		t.Fatal("active slot must use the working library with its own draft key", err)
 	}
 	stateFile := filepath.Join(lib.slots, nonokaStateFile)
@@ -70,6 +74,9 @@ func TestLocalEditorSavedIndependentOfWorkingLock(t *testing.T) {
 		t.Fatal("slot extensions were lost", err)
 	}
 	got := after.Slots[lib.slotName]
+	if got.Path != original.Path || got.BasePath != original.BasePath {
+		t.Fatal("saving a registered copy changed its stored paths")
+	}
 	if got.Inventory == original.Inventory || got.InventoryVersion != nonokaInventoryVersion || got.DirtySavedAt == "" || got.BundleSHA256 != original.BundleSHA256 {
 		t.Fatal("missing save metadata")
 	}

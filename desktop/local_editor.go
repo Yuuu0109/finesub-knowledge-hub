@@ -76,8 +76,11 @@ func resolveEditorLibrary(slotName string) (localEditorLibrary, error) {
 	if err := checkStorageRoot(lib.slots); err != nil {
 		return lib, err
 	}
+	// The slot manager records paths using the configured spelling. On Windows
+	// EvalSymlinks also expands 8.3 names. Use that form only for overlap checks.
+	resolvedSlots := lib.slots
 	if slots, err := filepath.EvalSymlinks(lib.slots); err == nil {
-		lib.slots = slots
+		resolvedSlots = slots
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return lib, err
 	}
@@ -123,7 +126,7 @@ func resolveEditorLibrary(slotName string) (localEditorLibrary, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return lib, err
 	}
-	if storagePathsOverlap(work, lib.slots) {
+	if storagePathsOverlap(work, lib.slots) || storagePathsOverlap(work, resolvedSlots) {
 		return lib, errors.New("请切换到正在使用的知识库，不能直接编辑备份")
 	}
 	for _, other := range st.Slots {
@@ -158,17 +161,22 @@ func (lib *localEditorLibrary) resolveSaved(st NonokaSlotsState, rec NonokaSlotR
 	if err := checkSourcePath(root); err != nil {
 		return err
 	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
 	for owner, other := range st.Slots {
 		if owner == lib.slotName {
 			continue
 		}
 		for _, p := range []string{other.Path, other.BasePath} {
+			resolvedPath := p
 			if filepath.IsAbs(p) && !strings.HasPrefix(p, `\\`) {
 				if resolved, err := filepath.EvalSymlinks(p); err == nil {
-					p = resolved
+					resolvedPath = resolved
 				}
 			}
-			if storagePathsOverlap(root, p) {
+			if storagePathsOverlap(root, p) || storagePathsOverlap(resolvedRoot, resolvedPath) {
 				return errors.New("知识库与其他副本的位置重叠")
 			}
 		}
