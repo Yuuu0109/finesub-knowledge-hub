@@ -114,7 +114,10 @@ node scripts/package_desktop.mjs
 
 - GitHub 仓库为 [Yuuu0109/finesub-knowledge-hub](https://github.com/Yuuu0109/finesub-knowledge-hub)。旧版内置 `Yuuu0109/finesub-review-desktop`。保留 GitHub 的改名跳转，**不要在原地址创建新仓库**。同时保留 `desktop-v` 标签前缀、原公钥、`finesub-review` 归档前缀和 `com.finesub.review` 应用标识。
 - MyGo 逐文件替换并从原路径重启。签名完整包包含新版主程序 `FineSub Knowledge Hub.exe` 和三个同目录启动程序，覆盖 `FineSub Review.exe`、`FineSub.Review.exe` 和 `FineSub.Knowledge.Hub.exe`。带点的名称来自 GitHub 附件下载。保留这些文件，原快捷方式仍有效。自行重命名的便携程序请先恢复标准文件名并放入单独可写的文件夹。
-- 新下载只需一个便携程序。升级过程继续使用旧配置目录 `FineSub Review`、WebView2 存储和会话保护参数。请保留旧目录，以便继续使用本机配置和 Nonoka 槽位。登录状态和本机草稿仍按服务器隔离，客户端不会在内置服务器上复用其他服务器的会话或草稿。
+- 新下载只需一个便携程序。启动时若发现旧版 `FineSub Review` 目录，客户端会将它在原位置改名为 `FineSub Knowledge Hub`。没有旧目录时直接使用新目录。迁移成功后不保留旧目录。
+  - `%APPDATA%\FineSub Knowledge Hub` 保存本机配置、加密登录记录和知识库副本。升级时同步修正已保存知识库的路径，不移动 Nonoka X 的工作库。会话保护参数保持不变。
+  - `%LOCALAPPDATA%\FineSub Knowledge Hub` 保存 WebView2 数据和审核草稿。登录状态和本机草稿仍按服务器隔离。
+  - 请先退出旧版。若同一位置同时存在新旧目录，客户端会停止启动并提示核对，不会覆盖或合并两个目录。若有文件被占用，请关闭占用程序后重试。
 - 只有使用同一升级协议及公钥的旧版可原位升级。早期 Tauri 版和未内嵌更新源的开发版需手动下载。桌面更新不会替你迁移数据库或修改真实知识库。
 
 ## 正式发布与验收

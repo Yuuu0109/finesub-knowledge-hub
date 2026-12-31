@@ -133,7 +133,7 @@ func defaultNonokaSlotsDir() string {
 		return nonokaSlotsDirOv
 	}
 	if appdata := os.Getenv("APPDATA"); appdata != "" {
-		return filepath.Join(appdata, "FineSub Review", "nonoka-slots")
+		return filepath.Join(appdata, profileName, "nonoka-slots")
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".local", "share", "finesub-review", "nonoka-slots")

@@ -38,7 +38,7 @@ python scripts/nonoka_slots.py --nonoka-dir $personal apply-bundle --bundle .\me
 python scripts/nonoka_slots.py --nonoka-dir $personal status
 ```
 
-Windows 继续使用 `%APPDATA%\FineSub Review\nonoka-slots`，无需因项目改名搬动旧槽位。桌面与 CLI 共用 `slots-state.json`，状态查询不会重写旧摘要。下一次保存时先复核旧版 Go 或 Python 摘要，确认文件相符后记录 `inventory_version=1`。实际修改仍走原有保存和回滚流程。
+Windows 默认使用 `%APPDATA%\FineSub Knowledge Hub\nonoka-slots`。只有旧版 `FineSub Review` 目录时，CLI 暂时沿用旧目录，首次启动新版桌面端会自动迁移并修正槽位路径。桌面与 CLI 共用 `slots-state.json`，状态查询不会重写旧摘要。下一次保存时先复核旧版 Go 或 Python 摘要，确认文件相符后记录 `inventory_version=1`。实际修改仍走原有保存和回滚流程。
 
 ## 旧版 0.5.1 / 0.6.0 定点修订
 

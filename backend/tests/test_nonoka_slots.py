@@ -24,6 +24,28 @@ def _has_nonoka_fixture():
     return (NONOKA_SRC.parent / 'UPSTREAM.json').is_file() and (NONOKA_SRC.parent / 'adapter').is_dir()
 
 
+def test_default_slots_dir_follows_desktop_migration(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
+    import nonoka_slots as slots
+
+    monkeypatch.setenv('APPDATA', str(tmp_path))
+    old = tmp_path / 'FineSub Review'
+    new = tmp_path / 'FineSub Knowledge Hub'
+    assert slots.default_slots_dir() == new / 'nonoka-slots'
+    assert not new.exists() and not old.exists()
+
+    old.mkdir()
+    assert slots.default_slots_dir() == old / 'nonoka-slots'
+    assert not new.exists()
+    old.rename(new)
+    assert slots.default_slots_dir() == new / 'nonoka-slots'
+    old.mkdir()
+    assert slots.default_slots_dir() == new / 'nonoka-slots'
+
+    monkeypatch.delenv('APPDATA')
+    assert slots.default_slots_dir() == Path.home() / '.local' / 'share' / 'finesub-review' / 'nonoka-slots'
+
+
 def _run_slots(nonoka_dir, slots_dir, *args, ok=True):
     proc = subprocess.run(
         [sys.executable, '-B', '-X', 'utf8', str(ROOT / 'scripts' / 'nonoka_slots.py'),

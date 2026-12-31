@@ -335,7 +335,7 @@ try {
         if (method === 'shell.NonokaStatus' && window.scenario.failNonoka) throw new Error('知识库状态读取失败');
         if (method === 'shell.NonokaStatus') return {
           nonokaDir: 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
-          slotsDir: 'C:\\Users\\Test\\AppData\\Roaming\\FineSub Review\\nonoka-slots',
+          slotsDir: 'C:\\Users\\Test\\AppData\\Roaming\\FineSub Knowledge Hub\\nonoka-slots',
           dirExists: true, hasLiveDb: true, active: 'team-default', activeLabel: '美香字幕组', previous: 'personal',
           hasUnsavedEdits: false, glossaryFiles: 2,
           slots: [

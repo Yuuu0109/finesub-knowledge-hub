@@ -41,10 +41,14 @@ def default_nonoka_knowledge_dir() -> Path:
 
 
 def default_slots_dir() -> Path:
-    # The desktop updater retains this directory across the Knowledge Hub rename.
     appdata = os.getenv('APPDATA')
     if appdata:
-        return Path(appdata) / 'FineSub Review' / 'nonoka-slots'
+        profile = Path(appdata) / 'FineSub Knowledge Hub'
+        legacy = Path(appdata) / 'FineSub Review'
+        # Let the desktop move the whole profile before creating a second one.
+        if legacy.is_dir() and not profile.exists():
+            return legacy / 'nonoka-slots'
+        return profile / 'nonoka-slots'
     return Path.home() / '.local' / 'share' / 'finesub-review' / 'nonoka-slots'
 
 

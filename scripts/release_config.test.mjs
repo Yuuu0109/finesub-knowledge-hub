@@ -19,7 +19,7 @@ test('reject missing and empty release notes', () => {
   assert.throws(() => releaseMetadata(config, pkg, source, '## 0.4.1 — date\n\n## 0.4.0 — date\n- old'));
 });
 
-test('Knowledge Hub keeps the installed Review update channel and profile', async () => {
+test('Knowledge Hub keeps the Review update channel and migrates before using the Windows profile', async () => {
   const { readFile } = await import('node:fs/promises');
   const read = name => readFile(new URL('../desktop/' + name, import.meta.url), 'utf8');
   const current = JSON.parse(await read('mygo.json'));
@@ -31,6 +31,7 @@ test('Knowledge Hub keeps the installed Review update channel and profile', asyn
   assert.equal(current.updates.tagPrefix, 'desktop-v');
   assert.equal(current.updates.deltas, 0);
   const main = await read('main.go');
-  assert.match(main, /profileName\s*=\s*"FineSub Review"/);
-  assert.match(main, /mygo\.App\.SetName\(profileName\)/);
+  assert.match(main, /appName\s*=\s*"FineSub Knowledge Hub"/);
+  assert.match(main, /prepareDesktopProfile\(\)[\s\S]*mygo\.App\.SetName\(profileName\)/);
+  assert.match(await read('profile_windows.go'), /profileName\s*=\s*appName/);
 });
