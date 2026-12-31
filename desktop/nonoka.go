@@ -134,6 +134,7 @@ type NonokaStatusView struct {
 
 // NonokaApplyResult reports the outcome of applying a release bundle or switching slots.
 type NonokaApplyResult struct {
+	Learning           *LearningSummary `json:"learning,omitempty"`
 	Active             string           `json:"active"`
 	Previous           string           `json:"previous"`
 	SavedPreviousEdits bool             `json:"savedPreviousEdits"`

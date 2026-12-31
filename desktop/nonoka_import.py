@@ -439,6 +439,10 @@ def build(resources, info):
             KnowledgeRepo.forget(root)
     else:
         rev = stage(root, info)
+    package_database(root, info, rev)
+
+
+def package_database(root, info, rev):
     db = root / 'knowledge.sqlite'
     finish_database(db)
     manifest = {'format': 'finesub-review-nonoka-bundle-1', 'profile': 'finesub-0.9.0',
@@ -462,6 +466,11 @@ if __name__ == '__main__':
         request = json.load(sys.stdin)
         if request.get('operation') in ('editor_list', 'editor_read', 'editor_save'):
             editor(Path(sys.argv[1]), request)
+        elif request.get('operation') in ('merge_snapshot', 'merge_plan', 'merge_apply'):
+            # Only the application's private staging directory contains executable modules.
+            sys.path.insert(0, str(Path.cwd()))
+            from local_merge import run
+            run(Path(sys.argv[1]), request)
         elif request.get('operation') == 'extract':
             try:
                 extract(Path(sys.argv[1]), request)

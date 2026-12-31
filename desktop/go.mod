@@ -2,7 +2,10 @@ module finesub-knowledge-hub
 
 go 1.27.3
 
+replace finesub-knowledge-hub/mergeassets => ../backend
+
 require (
+	finesub-knowledge-hub/mergeassets v0.0.0
 	github.com/egoist/mygo v0.7.1
 	golang.org/x/sys v0.50.0
 )
