@@ -440,9 +440,11 @@ def cmd_apply_bundle(nonoka_dir: Path, slots_dir: Path, bundle_path: Path, expec
         copy_knowledge_payload(base_dir, live_dir)
         copy_knowledge_payload(live_dir, nonoka_dir)
         inv = inventory_knowledge(nonoka_dir)
+        local_label = state['slots'].get(chosen_slot, {}).get('local_label')
         state.setdefault('slots', {})[chosen_slot] = {
             'kind': 'merged' if chosen_slot.startswith('merged-') else 'team',
             'label': (manifest.get('team') or {}).get('name') or chosen_slot,
+            **({'local_label': local_label} if local_label else {}),
             'path': str(live_dir),
             'base_path': str(base_dir),
             'bundle_sha256': manifest['bundle_sha256'],

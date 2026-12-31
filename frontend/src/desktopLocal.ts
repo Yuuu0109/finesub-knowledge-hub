@@ -259,6 +259,10 @@ export function getNonokaStorage() {
   return call<{ slotsDir: string; totalBytes: number; slots: NonokaStorageItem[] }>("shell.NonokaStorage");
 }
 
+export function renameNonokaCopy(slot: NonokaStorageItem, label: string) {
+  return call<void>("shell.RenameNonokaCopy", slot.name, slot.label, label);
+}
+
 export function removeNonokaCopies(slots: NonokaStorageItem[], quick: boolean) {
   const items = slots.map(({ name, revision }) => ({ name, revision }));
   return call<{ removed: number; freedBytes: number; warning: string }>("shell.RemoveNonokaCopies", { items, quick });

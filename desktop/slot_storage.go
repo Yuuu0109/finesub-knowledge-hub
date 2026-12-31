@@ -93,13 +93,10 @@ func scanNonokaStorage(nonokaDir, slotsDir string, st NonokaSlotsState) (NonokaS
 
 	for name, rec := range st.Slots {
 		item := NonokaStorageItem{
-			Name: name, Label: rec.Label, Kind: rec.Kind, UpdatedAt: rec.UpdatedAt,
+			Name: name, Label: rec.displayLabel(name), Kind: rec.Kind, UpdatedAt: rec.UpdatedAt,
 			Active: name == st.Active, Previous: name == st.Previous, Modified: rec.DirtySavedAt != "",
 		}
 		item.ReleaseName, _ = rec.Release["name"].(string)
-		if item.Label == "" {
-			item.Label = name
-		}
 		saved, _ := time.Parse(time.RFC3339, rec.DirtySavedAt)
 		updated, _ := time.Parse(time.RFC3339, rec.UpdatedAt)
 		if saved.After(updated) {

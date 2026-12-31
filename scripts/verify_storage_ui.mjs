@@ -17,7 +17,7 @@ export async function verifyStorageUI(page, evidence) {
   await page.evaluate(async () => {
     const original = window.mygo.call;
     const status = await original('shell.NonokaStatus');
-    const probe = window.copyProbe = { original, calls: [], switches: [], scans: 0 };
+    const probe = window.copyProbe = { original, calls: [], switches: [], renames: [], scans: 0 };
     const copy = (name, label, size, options = {}) => ({
       name, label, kind: 'team', releaseName: '', updatedAt: '2026-12-29T00:00:00Z',
       reason: '', revision: name + '-1', active: false, previous: false, modified: false,
@@ -45,6 +45,17 @@ export async function verifyStorageUI(page, evidence) {
         probe.switches.push(name);
         slots = slots.map(slot => ({ ...slot, previous: slot.active, active: slot.name === name }));
         return { active: name, status: currentStatus(), savedPreviousEdits: true };
+      }
+      if (method === 'shell.RenameNonokaCopy') {
+        const [name, currentLabel, label] = args;
+        probe.renames.push(args);
+        if (!slots.some(slot => slot.name === name && slot.label === currentLabel)) throw new Error('副本已变化');
+        if (probe.rejectRename) {
+          probe.rejectRename = false;
+          throw new Error('未能保存副本名称');
+        }
+        slots = slots.map(slot => slot.name === name ? { ...slot, label } : slot);
+        return;
       }
       if (method === 'shell.NonokaStorage') {
         probe.scans++;
@@ -91,6 +102,7 @@ export async function verifyStorageUI(page, evidence) {
 
     await button(home, '管理副本').click();
     await row('个人知识库').waitFor();
+    assert.equal(await panel.getByText('上一个', { exact: true }).count(), 0);
     const total = panel.locator('.storage-total strong');
     assert.equal(await total.innerText(), '36 MB');
     assert.match(await row('本机修订版').innerText(), /原始版 4 MB · 本地版 4 MB/);
@@ -136,12 +148,48 @@ export async function verifyStorageUI(page, evidence) {
     assert.equal(await total.innerText(), '30 MB');
     assert.match(await panel.getByRole('status').innerText(), /释放 6 MB/);
     assert.ok(await quick.isDisabled());
+
+    const rename = dialog('重命名副本');
+    const field = rename.getByRole('textbox', { name: '本机显示名称' });
+    const save = button(rename, '保存');
+    const renameActive = button(panel, '重命名 美香字幕组');
+    await renameActive.click();
+    assert.equal(await field.inputValue(), '美香字幕组');
+    await field.fill('取消这次修改');
+    await button(rename, '取消').click();
+    await renameActive.click();
+    assert.equal(await field.inputValue(), '美香字幕组');
+    await field.fill('   ');
+    await field.press('Enter');
+    assert.ok(await rename.isVisible());
+    assert.deepEqual(await page.evaluate(() => window.copyProbe.renames), []);
+    await field.fill('工作字幕库');
+    await rename.screenshot({ path: join(evidence, 'copies-rename.png') });
+    await field.press('Enter');
+    await row('工作字幕库').getByText('使用中').waitFor();
     await button(panel, '关闭弹窗').click();
+    await home.getByRole('heading', { name: '工作字幕库' }).waitFor();
     assert.equal(await home.getByText('旧版团队库', { exact: true }).count(), 0);
 
     await button(page, '本机配置').click();
     await settings.getByRole('tab', { name: 'Nonoka 知识库' }).click();
+    await slotRow(settings, '工作字幕库').getByText('使用中').waitFor();
     await button(settings, '管理副本').click();
+    await button(panel, '重命名 个人知识库').click();
+    assert.equal(await field.inputValue(), '个人知识库');
+    await field.fill('我的备份');
+    await page.evaluate(() => { window.copyProbe.rejectRename = true; });
+    await save.click();
+    await rename.getByRole('alert').filter({ hasText: '未能保存副本名称' }).waitFor();
+    assert.equal(await field.inputValue(), '我的备份');
+    await save.click();
+    await row('我的备份').waitFor();
+    assert.ok(await selected('我的备份').isDisabled());
+    assert.deepEqual(await page.evaluate(() => window.copyProbe.renames), [
+      ['team-default', '美香字幕组', '工作字幕库'],
+      ['personal', '个人知识库', '我的备份'],
+      ['personal', '个人知识库', '我的备份'],
+    ]);
     const confirm = dialog('确认删除副本');
     await selected('本机导入库').check();
     await selected('合并结果').check();
@@ -180,8 +228,10 @@ export async function verifyStorageUI(page, evidence) {
     await panel.getByText('暂无本地副本').waitFor();
     assert.equal(await total.innerText(), '0 B');
     await button(panel, '关闭弹窗').click();
+    await slotRow(settings, '我的备份').waitFor();
     assert.equal(await settings.getByText('本机修订版', { exact: true }).count(), 0);
     await button(settings, '关闭弹窗').click();
+    await slotRow(home, '我的备份').waitFor();
     assert.equal(await page.evaluate(() => window.requests.length), requests);
   } finally {
     await page.setViewportSize(viewport);
@@ -192,5 +242,5 @@ export async function verifyStorageUI(page, evidence) {
   }
   await button(home, '刷新本地知识库').click();
   await slotRow(home, '美香字幕组').getByText('v1.0').waitFor();
-  return '首页与配置逐项切换、自动保存提示、本地副本空间、保护项、一键清理、单项和多选删除、取消及过期重试';
+  return '首页与配置逐项切换、自动保存提示、副本改名与回显、本地副本空间、保护项、一键清理、单项和多选删除、取消及过期重试';
 }

@@ -61,6 +61,7 @@ type NonokaBundleManifest struct {
 type NonokaSlotRecord struct {
 	Kind             string         `json:"kind"`
 	Label            string         `json:"label"`
+	LocalLabel       string         `json:"local_label,omitempty"`
 	Path             string         `json:"path"`
 	BasePath         string         `json:"base_path,omitempty"`
 	BundleSHA256     string         `json:"bundle_sha256,omitempty"`
@@ -72,6 +73,16 @@ type NonokaSlotRecord struct {
 	InventoryVersion int            `json:"inventory_version,omitempty"`
 	UpdatedAt        string         `json:"updated_at"`
 	DirtySavedAt     string         `json:"dirty_saved_at,omitempty"`
+}
+
+func (rec NonokaSlotRecord) displayLabel(name string) string {
+	if rec.LocalLabel != "" {
+		return rec.LocalLabel
+	}
+	if rec.Label != "" {
+		return rec.Label
+	}
+	return name
 }
 
 // NonokaSlotsState matches scripts/nonoka_slots.py slots-state.json.
@@ -489,6 +500,10 @@ func readNonokaState(slotsDir string) (NonokaSlotsState, error) {
 		}
 		return NonokaSlotsState{}, err
 	}
+	return decodeNonokaState(raw)
+}
+
+func decodeNonokaState(raw []byte) (NonokaSlotsState, error) {
 	var st NonokaSlotsState
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return NonokaSlotsState{}, fmt.Errorf("已保存的知识库列表损坏：%w", err)
@@ -806,10 +821,7 @@ func buildNonokaStatus(nonokaDir, slotsDir string) (NonokaStatusView, error) {
 	for _, name := range names {
 		rec := st.Slots[name]
 		relName, _ := rec.Release["name"].(string)
-		label := rec.Label
-		if label == "" {
-			label = name
-		}
+		label := rec.displayLabel(name)
 		if name == st.Active {
 			activeLabel = label
 		}
@@ -924,6 +936,7 @@ func applyNonokaBundle(nonokaDir, slotsDir string, raw []byte, expectedSHA256, s
 	st.Slots[chosenSlot] = NonokaSlotRecord{
 		Kind:         kind,
 		Label:        label,
+		LocalLabel:   st.Slots[chosenSlot].LocalLabel,
 		Path:         liveDir,
 		BasePath:     baseDir,
 		BundleSHA256: manifest.BundleSHA256,

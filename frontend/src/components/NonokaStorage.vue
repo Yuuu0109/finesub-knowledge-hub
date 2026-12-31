@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { date } from "../api";
-import { getNonokaStorage, removeNonokaCopies, type NonokaStorageItem } from "../desktopLocal";
+import { getNonokaStorage, removeNonokaCopies, renameNonokaCopy, type NonokaStorageItem } from "../desktopLocal";
+import FormValidation from "./FormValidation.vue";
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
 
@@ -9,6 +10,7 @@ const emit = defineEmits<{ close: []; changed: [] }>();
 const storage = ref<Awaited<ReturnType<typeof getNonokaStorage>>>();
 const selected = ref<string[]>([]);
 const plan = ref<{ items: NonokaStorageItem[]; quick: boolean }>();
+const editing = ref<{ slot: NonokaStorageItem; label: string; error: string }>();
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
@@ -44,18 +46,42 @@ function size(bytes: number) {
 async function refresh() {
   if (busy.value) return;
   busy.value = true;
-  selected.value = [];
   notice.value = error.value = "";
+  await reload();
+}
+onMounted(refresh);
+
+async function reload() {
+  selected.value = [];
   try {
     storage.value = await getNonokaStorage();
   } catch (e) {
     storage.value = undefined;
-    error.value = e instanceof Error ? e.message : String(e);
+    error.value = [error.value, e instanceof Error ? e.message : String(e)].filter(Boolean).join("。");
   } finally {
     busy.value = false;
   }
 }
-onMounted(refresh);
+
+async function saveName() {
+  if (!editing.value || busy.value) return;
+  const draft = editing.value;
+  const label = draft.label.trim();
+  if (!label || label === draft.slot.label) return;
+  busy.value = true;
+  notice.value = error.value = draft.error = "";
+  try {
+    await renameNonokaCopy(draft.slot, label);
+  } catch (e) {
+    draft.error = e instanceof Error ? e.message : String(e);
+    busy.value = false;
+    return;
+  }
+  editing.value = undefined;
+  notice.value = "已更新本机显示名称";
+  emit("changed");
+  await reload();
+}
 
 async function remove() {
   if (!plan.value || busy.value) return;
@@ -72,15 +98,7 @@ async function remove() {
   }
   // A rejected confirmation may also mean the active or previous slot changed.
   emit("changed");
-  selected.value = [];
-  try {
-    storage.value = await getNonokaStorage();
-  } catch (e) {
-    storage.value = undefined;
-    error.value = [error.value, e instanceof Error ? e.message : String(e)].filter(Boolean).join("。");
-  } finally {
-    busy.value = false;
-  }
+  await reload();
 }
 </script>
 
@@ -139,8 +157,11 @@ async function remove() {
             <div class="info">
               <div class="copy-title">
                 <strong>{{ slot.label }}</strong>
+                <button type="button" class="icon-button rename-button" title="重命名" :aria-label="'重命名 ' + slot.label"
+                  :disabled="busy" @click="editing = { slot, label: slot.label, error: '' }">
+                  <Icon name="edit" :size="14" />
+                </button>
                 <span v-if="slot.active" class="tag current">使用中</span>
-                <span v-else-if="slot.previous" class="tag">上一个</span>
                 <span v-if="slot.canClean" class="badge approved">可清理</span>
                 <span v-else-if="slot.reason && (slot.incomplete || (!slot.active && slot.kind !== 'personal'))"
                   :class="slot.modified ? 'badge pending' : 'muted'">{{ slot.reason }}</span>
@@ -171,6 +192,22 @@ async function remove() {
             @click="plan = { items: chosen, quick: false }">删除所选</button>
         </div>
       </div>
+    </Modal>
+    <Modal v-if="editing" class="message-dialog" title="重命名副本" :busy="busy" @close="editing = undefined">
+      <form @submit.prevent="saveName">
+        <label>本机显示名称
+          <input v-model="editing.label" required autofocus autocomplete="off" :disabled="busy"
+            pattern=".*\S.*" data-format-hint="请输入本机显示名称"
+            @focus="($event.target as HTMLInputElement).select()" @input="editing.error = ''" />
+        </label>
+        <FormValidation :error="editing.error" />
+        <div class="modal-actions">
+          <button type="button" class="button" :disabled="busy" @click="editing = undefined">取消</button>
+          <button type="submit" class="button primary" :disabled="busy || editing.label.trim() === editing.slot.label">
+            {{ busy ? "保存中…" : "保存" }}
+          </button>
+        </div>
+      </form>
     </Modal>
     <Modal v-if="plan" :title="plan.quick ? '确认清理副本' : '确认删除副本'" @close="plan = undefined">
       <div class="removal">
@@ -235,6 +272,7 @@ async function remove() {
 .info, .copy-size { display: grid; gap: 3px; overflow-wrap: anywhere; }
 .copy-size { text-align: right; }
 .copy-row strong, .removal strong { font-size: var(--text-base); color: var(--ink-1); }
+.rename-button { width: 26px; height: 26px; margin-inline: -4px; }
 .protect { gap: 4px; justify-content: center; font-size: var(--text-xs); }
 .storage-foot { gap: 12px; }
 .location { flex: 1; min-width: 92px; }
