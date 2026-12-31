@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { api, post, date, labels, type Detail } from "../api";
 import { useApp } from "../context";
 import Icon from "../components/Icon.vue";
+import MessageDialog from "../components/MessageDialog.vue";
 import FormValidation from "../components/FormValidation.vue";
 import Markdown from "../components/Markdown.vue";
 import Diff from "../components/Diff.vue";
@@ -32,6 +33,7 @@ const decisionReason = ref(""),
   editSource = ref(""),
   deleteEntry = ref(false);
 
+const confirmDiscard = ref(false);
 const admin = computed(() => user.value?.role === "admin");
 const isCurrent = computed(
   () => detail.value?.entry.id === detail.value?.entry.current_revision,
@@ -107,7 +109,8 @@ function backToQueue() {
 }
 
 function discardEdit() {
-  if (!detail.value || !window.confirm("丢弃未保存的正文修改？")) return;
+  confirmDiscard.value = false;
+  if (!detail.value) return;
   restoring = true;
   editContent.value = detail.value.entry.content;
   editSource.value = detail.value.entry.source;
@@ -409,7 +412,7 @@ onUnmounted(() => {
           <FormValidation />
           <div class="heading-actions">
             <button class="button primary" :disabled="busy || editStale || !editDirty">保存新版本</button>
-            <button type="button" class="button" :disabled="busy" @click="discardEdit">丢弃</button>
+            <button type="button" class="button" :disabled="busy" @click="confirmDiscard = true">丢弃</button>
           </div>
         </form>
       </section>
@@ -523,6 +526,15 @@ onUnmounted(() => {
         </section>
       </aside>
     </div>
+    <MessageDialog
+      v-if="confirmDiscard"
+      icon="edit"
+      title="丢弃未保存的修改？"
+      message="正文和来源将恢复到当前版本，草稿将被清除。"
+      confirm-label="确认丢弃"
+      @close="confirmDiscard = false"
+      @confirm="discardEdit"
+    />
   </template>
   <div v-else-if="!loading" class="empty-state">
     <Icon name="file" :size="36" />

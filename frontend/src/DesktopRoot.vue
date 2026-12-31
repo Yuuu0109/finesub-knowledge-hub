@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { onMounted, onUnmounted, ref } from "vue";
+import { call } from "mygo-runtime";
 import App from "./App.vue";
 import Icon from "./components/Icon.vue";
 import { customServer, probeServer, selectServer, scopedDraftKey } from "./transport";
@@ -7,12 +8,15 @@ import { DEFAULT_SERVER, normalizeServer, redactDefaultServer } from "./server";
 import DesktopUpdate from "./components/DesktopUpdate.vue";
 import DesktopLocalTools from "./components/DesktopLocalTools.vue";
 import FormValidation from "./components/FormValidation.vue";
+import MessageDialog from "./components/MessageDialog.vue";
 import WelcomePanel from "./components/WelcomePanel.vue";
 import WindowControls from "./components/WindowControls.vue";
 const currentCustomServer = customServer();
 const address = ref(currentCustomServer);
 const updater = ref<InstanceType<typeof DesktopUpdate>>();
 const updateBusy = ref(false);
+const confirmServer = ref(false);
+const notice = ref<"blocked" | "link">();
 const serverSetupKey = "finesub-review.server-setup";
 const setup = ref(!!sessionStorage.getItem(serverSetupKey));
 const signedIn = ref(false);
@@ -44,15 +48,31 @@ async function connect(event: SubmitEvent) {
   }
 }
 function switchServer() {
-  if (window.confirm("前往服务器设置？请先保存当前编辑内容。")) {
-    sessionStorage.setItem(serverSetupKey, "true");
-    location.reload();
+  confirmServer.value = false;
+  if (!window.dispatchEvent(new Event("desktop-before-update", { cancelable: true }))) {
+    notice.value = "blocked";
+    return;
   }
+  sessionStorage.setItem(serverSetupKey, "true");
+  location.reload();
 }
 function backHome() {
   location.hash = "/local";
   setup.value = false;
 }
+function openExternal(event: MouseEvent) {
+  if (event.defaultPrevented || !(event.target instanceof Element)) return;
+  const link = event.target.closest<HTMLAnchorElement>("a[href]");
+  if (!link) return;
+  const url = new URL(link.href);
+  if (url.origin === location.origin) return;
+  event.preventDefault();
+  if (["https:", "http:"].includes(url.protocol)) {
+    void call("shell.OpenExternal", url.href).catch(() => { notice.value = "link"; });
+  }
+}
+onMounted(() => document.addEventListener("click", openExternal));
+onUnmounted(() => document.removeEventListener("click", openExternal));
 </script>
 <template>
   <div class="desktop-bar" :class="{ 'with-sidebar': !setup }">
@@ -61,13 +81,36 @@ function backHome() {
       <span v-if="!setup && signedIn" class="server-status"><span></span>已连接</span>
       <DesktopLocalTools
         :can-switch-server="!setup && !updateBusy"
-        @switch-server="switchServer"
+        @switch-server="confirmServer = true"
         @check-update="updater?.openDialog()"
       />
       <DesktopUpdate ref="updater" @busy="updateBusy = $event" />
     </div>
-    <WindowControls :close-disabled="updateBusy" />
+    <WindowControls :close-disabled="updateBusy" @close-blocked="notice = 'blocked'" />
   </div>
+  <MessageDialog
+    v-if="confirmServer"
+    icon="link"
+    title="前往服务器设置？"
+    message="请先保存当前编辑内容。"
+    confirm-label="前往设置"
+    @close="confirmServer = false"
+    @confirm="switchServer"
+  />
+  <MessageDialog
+    v-if="notice === 'blocked'"
+    icon="shield"
+    title="暂时无法离开"
+    message="操作未完成或草稿未能保存，请稍后重试。"
+    @close="notice = undefined"
+  />
+  <MessageDialog
+    v-if="notice === 'link'"
+    icon="link"
+    title="无法打开链接"
+    message="请复制链接地址，在浏览器中打开。"
+    @close="notice = undefined"
+  />
   <div v-if="!setup" class="desktop-connected">
     <App @signed-in="signedIn = $event" />
   </div>

@@ -2343,6 +2343,23 @@ blockquote {
 .modal.wide {
   width: min(1040px, calc(100vw - 32px));
 }
+.modal.message-dialog {
+  width: min(400px, calc(100vw - 32px));
+}
+.message-dialog .modal-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.message-dialog .modal-header h2 svg {
+  flex-shrink: 0;
+  color: var(--brand-600);
+}
+.message-dialog .modal-body > p {
+  color: var(--ink-2);
+  font-size: var(--text-base);
+  line-height: 1.65;
+}
 .modal::backdrop {
   background: #302a254d;
   backdrop-filter: blur(3px);

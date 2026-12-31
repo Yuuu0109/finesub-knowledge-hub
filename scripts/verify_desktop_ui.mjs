@@ -278,7 +278,10 @@ try {
           window.replacements.push([method, ...args]);
           return { status: await window.mygo.call('shell.NonokaStatus'), subjects: 20 };
         }
-        if (method === 'shell.OpenExternal') return;
+        if (method === 'shell.OpenExternal') {
+          if (window.scenario.linkFailure) throw new Error('模拟打开外链失败');
+          return;
+        }
         if (method === 'shell.ListLLMModels') {
           const { provider, apiKey, baseUrl } = args[0];
           window.modelQueries.push({ provider, hasKey: !!apiKey, baseUrl });
@@ -430,11 +433,11 @@ try {
   await windowButton('最大化').waitFor();
   await checkIcon(windowButton('最大化'), 'square', 16);
   await page.evaluate(() => window.addEventListener('desktop-before-update', e => e.preventDefault(), { once: true }));
-  let closeAlert;
-  page.once('dialog', async dialog => { closeAlert = dialog.message(); await dialog.dismiss(); });
+  const blocked = page.getByRole('dialog', { name: '暂时无法离开' });
   await windowButton('关闭').click();
-  assert.equal(closeAlert, '操作未完成或草稿未能保存');
+  await blocked.getByText('操作未完成或草稿未能保存，请稍后重试。').waitFor();
   assert.equal(await page.evaluate(() => window.counts.close), 0);
+  await blocked.getByRole('button', { name: '知道了' }).click();
   await windowButton('关闭').click();
   assert.equal(await page.evaluate(() => window.counts.close), 1);
   checks.push('窗口按钮保留点击区，模拟最小化、最大化与还原，草稿拦截关闭后可重试');
@@ -756,6 +759,12 @@ try {
   checks.push('启动时后台检查、连接前后保留同一更新状态、不自动下载');
 
   await page.locator('.update-version b').filter({ hasText: `v${newer}` }).waitFor();
+  await page.evaluate(() => { window.scenario.linkFailure = true; });
+  await page.getByRole('link', { name: '发布页' }).click();
+  const linkFailure = page.getByRole('dialog', { name: '无法打开链接' });
+  await linkFailure.getByRole('button', { name: '知道了' }).click();
+  await page.evaluate(() => { window.scenario.linkFailure = false; });
+  checks.push('外链打开失败使用应用内提示，关闭提示后保留原更新弹窗');
   await click('下载并安装');
   await page.waitForFunction(() => typeof window.finishInstall === 'function');
   await see('正在下载');
@@ -1220,15 +1229,34 @@ try {
   await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   assert.equal(await page.locator('.global-search, .login-screen, dialog[open]').count(), 0);
   await page.setViewportSize({ width: 900, height: 640 });
+  const serverConfirm = page.getByRole('dialog', { name: '前往服务器设置？' });
+  const proceed = serverConfirm.getByRole('button', { name: '前往设置' });
+  const cancelServer = serverConfirm.getByRole('button', { name: '取消' });
   async function openServerSettings() {
     await click('本机配置');
-    page.once('dialog', dialog => dialog.accept());
-    await Promise.all([page.waitForEvent('load'), switchServer.click()]);
+    await switchServer.click();
+    await Promise.all([page.waitForEvent('load'), proceed.click()]);
   }
   await click('本机配置');
-  page.once('dialog', dialog => dialog.dismiss());
+  await model.fill('未保存的设置');
   await switchServer.click();
-  assert.ok(await local.isVisible());
+  await serverConfirm.getByText('请先保存当前编辑内容。').waitFor();
+  await checkIcon(serverConfirm.getByRole('heading'), 'link');
+  assert.ok(await cancelServer.evaluate(el => el === document.activeElement));
+  await serverConfirm.screenshot({ path: join(evidence, 'server-confirm.png') });
+  await cancelServer.click();
+  assert.ok(await switchServer.evaluate(el => el === document.activeElement));
+  await switchServer.click();
+  await page.keyboard.press('Escape');
+  await serverConfirm.waitFor({ state: 'hidden' });
+  assert.equal(await model.inputValue(), '未保存的设置');
+  await page.evaluate(() => window.addEventListener('desktop-before-update', e => e.preventDefault(), { once: true }));
+  await switchServer.click();
+  await proceed.click();
+  await blocked.getByRole('button', { name: '知道了' }).click();
+  assert.equal(await model.inputValue(), '未保存的设置');
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('finesub-review.server-setup')), null);
+  checks.push('更换服务器默认聚焦取消，取消和 Esc 保留本机配置，草稿保存受阻时不跳转');
   await click('关闭弹窗');
   await openServerSettings();
   const serverInput = page.getByLabel('服务器地址', { exact: true });
@@ -1282,6 +1310,10 @@ try {
   const actions = local.locator('.local-actions');
   assert.ok(await actions.evaluate(el => el.scrollWidth <= el.clientWidth));
   await local.screenshot({ path: join(evidence, 'server-tools-mobile.png') });
+  await switchServer.click();
+  assert.ok(await serverConfirm.evaluate(el => el.getBoundingClientRect().width <= innerWidth && el.scrollWidth <= el.clientWidth));
+  assert.ok(await defaultHidden());
+  await serverConfirm.getByRole('button', { name: '关闭弹窗' }).click();
   await click('关闭弹窗');
   await page.setViewportSize({ width: 1200, height: 900 });
   await openServerSettings();

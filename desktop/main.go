@@ -111,7 +111,7 @@ func main() {
 		window := mygo.NewWindow(windowOptions())
 		// The page is an app, not a browser: a navigation away from the app's
 		// own pages is refused. Links to the outside are opened by the system
-		// browser from main.ts, which cancels the click before it becomes a
+		// browser from DesktopRoot.vue, which cancels the click before it becomes a
 		// navigation.
 		window.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
 			if !allowedNavigation(e.URL) {

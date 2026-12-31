@@ -11,6 +11,7 @@ type Controls = {
 };
 
 const props = defineProps<{ closeDisabled?: boolean }>();
+const emit = defineEmits<{ closeBlocked: [] }>();
 const controls = ref<Controls | null>(null);
 const maximized = ref(false);
 
@@ -56,7 +57,7 @@ async function toggle() {
 async function close() {
   if (props.closeDisabled) return;
   if (!window.dispatchEvent(new Event("desktop-before-update", { cancelable: true }))) {
-    window.alert("操作未完成或草稿未能保存");
+    emit("closeBlocked");
     return;
   }
   try {
