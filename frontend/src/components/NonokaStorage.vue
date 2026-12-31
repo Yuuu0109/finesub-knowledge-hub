@@ -48,13 +48,9 @@ const groups = computed(() => [
   { title: "已保护", size: (storage.value?.totalBytes ?? 0) - sum(eligible.value), style: "keep" },
 ]);
 
-function details(slot: NonokaStorageItem, full = false) {
-  const updated = slot.updatedAt && date(slot.updatedAt);
-  const version = slot.kind === "team" && slot.releaseName !== slot.label && slot.releaseName;
-  const fields = full
-    ? [types[slot.kind], slot.releaseName, updated, !slot.incomplete && slot.files + " 个文件"]
-    : [types[slot.kind], updated, version];
-  return fields.filter(Boolean).join(" · ");
+function confirmationDetails(slot: NonokaStorageItem) {
+  return [types[slot.kind], slot.releaseName, slot.updatedAt && date(slot.updatedAt), !slot.incomplete && slot.files + " 个文件"]
+    .filter(Boolean).join(" · ");
 }
 
 function size(bytes: number) {
@@ -190,7 +186,7 @@ async function remove() {
                 <span v-else-if="slot.reason && (slot.incomplete || (!slot.active && slot.kind !== 'personal'))"
                   :class="slot.modified ? 'badge pending' : 'muted'">{{ slot.reason }}</span>
               </div>
-              <div class="copy-meta small-text muted" :title="details(slot)">{{ details(slot) }}</div>
+              <div class="copy-meta small-text muted">保存时间：{{ date(slot.updatedAt) }}</div>
             </div>
             <strong class="copy-size">{{ slot.incomplete ? "未知" : size(slot.bytes) }}</strong>
             <button v-if="slot.canDelete" type="button" class="button small" :disabled="busy"
@@ -232,7 +228,7 @@ async function remove() {
           <li v-for="slot in plan.items" :key="slot.name">
             <div class="info">
               <strong>{{ slot.displayName }}</strong>
-              <div class="small-text muted">{{ details(slot, true) }}</div>
+              <div class="small-text muted">{{ confirmationDetails(slot) }}</div>
             </div>
             <span>{{ size(slot.bytes) }}</span>
           </li>

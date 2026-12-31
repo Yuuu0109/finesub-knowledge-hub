@@ -29,7 +29,7 @@ export async function verifyStorageUI(page, evidence) {
       copy('personal', '个人知识库', 1, { kind: 'personal', canDelete: false, reason: '个人知识库备份', liveBytes: 1048576, baseBytes: 0 }),
       copy('team-old', '旧版团队库', 4, { previous: true, canClean: true }),
       copy('team-extra', '旧版术语库', 2, { canClean: true }),
-      copy('team-edited', '本机修订版', 8, { modified: true, reason: '含本地改动' }),
+      copy('team-edited', '本机修订版', 8, { modified: true, reason: '含本地改动', releaseName: '知识库 · 2026-12-29 02:30' }),
       copy('local-import', '本机导入库', 3, { kind: 'local' }),
       copy('merged-local', '合并结果', 12, { kind: 'merged' }),
     ];
@@ -110,9 +110,10 @@ export async function verifyStorageUI(page, evidence) {
     assert.equal(await total.innerText(), '36 MB');
     await panel.getByText('7 个知识库', { exact: true }).waitFor();
     assert.equal(await row('本机修订版').locator('.copy-size').innerText(), '8 MB');
-    assert.match(await row('个人知识库').locator('.copy-meta').innerText(), /^个人库 · \d+\/\d+ \d+:\d+$/);
-    assert.match(await row('美香字幕组').locator('.copy-meta').innerText(), /^团队库 · .+ · v2\.0$/);
-    assert.doesNotMatch(await panel.locator('.copy-list').innerText(), /个文件|原始版|本地版/);
+    const savedTimes = await panel.locator('.copy-meta').allInnerTexts();
+    assert.equal(savedTimes.length, 7);
+    for (const text of savedTimes) assert.match(text, /^保存时间：\d+\/\d+ \d+:\d+$/);
+    assert.doesNotMatch(await panel.locator('.copy-list').innerText(), /个文件|原始版|本地版|知识库 · 2026|v2\.0/);
     for (const label of ['美香字幕组', '个人知识库']) {
       assert.equal(await button(row(label), '删除').count(), 0);
       assert.ok(await selected(label).isDisabled());
