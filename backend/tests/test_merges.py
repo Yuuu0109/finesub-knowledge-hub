@@ -193,6 +193,117 @@ def test_legacy_ready_draft_with_a_negative_entity_verdict_needs_review():
     assert not a.get('/api/entries').json()['items']
 
 
+def _field_conflict_session(a):
+    upload(a, {'common/蓝舟.md': '# 蓝舟\n一艘船。\n## 档案\n- [颜色] 深蓝色\n'})
+    original = latest(a)
+    approve(a, original)
+    publish(a, [original])
+    url, units = _indexed_session(a, {
+        'common/蓝舟.md': '# 蓝舟\n一艘船。\n## 档案\n- [颜色] 蓝色\n',
+        'common/白云.md': '# 白云\n天空。\n## 档案\n- [颜色] 白色\n',
+    })
+    draft = next(u for u in units if u['bucket'] == 'field_conflict')
+    clean = next(u for u in units if u['bucket'] == 'pure_new')
+    return url, original, draft, clean
+
+
+def test_model_can_resolve_a_field_with_a_reason_and_all_sources():
+    a = client()
+    url, _, draft, _ = _field_conflict_session(a)
+    conflict, = draft['conflicts']
+    evidence = [option['evidence_ids'][0] for option in conflict['options']]
+    result = a.post(f'{url}/units/{draft["id"]}/proposal', json={'unit_stamp': draft['unit_stamp'], 'proposal': {
+        'operations': [{'op': 'update_row', 'section': '档案', 'body': '[颜色] 蓝色',
+                        'conflict_note': '采用最新版的标准称呼', 'evidence_ids': evidence}]}})
+    assert result.is_success and result.json()['accepted'], result.text
+    unit = result.json()['unit']
+    assert unit['status'] == 'ready' and unit['can_auto_approve'] and not unit['needs_manual_review']
+    response = a.post(url + '/commit', json={'unit_ids': [draft['id']], 'auto_approve': True})
+    assert response.is_success and response.json()['approved'] == 1, response.text
+    assert [r['path'] for r in a.get('/api/releases/candidates').json()] == ['common/蓝舟.md']
+
+
+def test_model_choice_must_be_confirmed_by_edit_before_commit():
+    a, member = client(), client('member')
+    url, original, draft, clean = _field_conflict_session(a)
+    path = f'{url}/units/{draft["id"]}'
+    result = a.post(path + '/proposal', json={'unit_stamp': draft['unit_stamp'], 'proposal': {
+        'reviewed_by': 'forged', 'operations': [{'op': 'conflict_choice', **draft['conflicts'][0]}]}})
+    assert result.is_success, result.text
+    unit = result.json()['unit']
+    assert unit['status'] == 'open' and unit['ai_proposal']['unresolved_choices']
+    assert a.patch(path + '/resolve', json={'action': 'ready'}).status_code == 409
+    assert unit['needs_manual_review'] and not unit['can_auto_approve']
+    # Mixed selections must not silently omit the stale item and commit the rest.
+    payload = {'unit_ids': [draft['id'], clean['id']], 'auto_approve': True}
+    assert member.post(url + '/commit', json=payload).status_code == 403
+    assert member.patch(path + '/resolve', json={'action': 'edit', 'content': unit['final_content']}).status_code == 403
+    assert a.post(url + '/commit', json=payload).status_code == 409
+    assert [e['id'] for e in a.get('/api/entries').json()['items']] == [original['id']]
+    # Even a legacy "ready" row cannot skip the human choice.
+    with Session.begin() as db:
+        db.get(MergeUnit, draft['id']).status = 'ready'
+    for direct in (True, False):
+        assert a.post(url + '/commit', json={**payload, 'auto_approve': direct}).status_code == 409
+    # A legacy server could retain the conflicting draft but record no choices.
+    with Session.begin() as db:
+        db.get(MergeUnit, draft['id']).ai_proposal_json = {'operations': [], 'unresolved_choices': []}
+    assert a.post(url + '/commit', json=payload).status_code == 409
+    content = unit['final_content'].replace('深蓝色', '蓝色')
+    resolved = a.patch(path + '/resolve', json={'action': 'edit', 'content': content})
+    assert resolved.is_success, resolved.text
+    reviewed = resolved.json()
+    assert reviewed['ai_proposal']['reviewed_by'] not in (None, 'forged')
+    assert reviewed['can_auto_approve'] and not reviewed['needs_manual_review']
+    color = next(row for row in reviewed['line_provenance'] if row['body'] == '[颜色] 蓝色')
+    assert color['synthesis'] == 'manual'
+    assert {reviewed['evidence_pool'][key]['text'] for key in color['evidence_ids']} == {'[颜色] 蓝色'}
+    assert a.post(url + '/commit', json=payload).json()['approved'] == 2
+
+
+def test_manual_edit_while_waiting_for_model_protects_human_choice_from_late_result():
+    a = client()
+    url, units = _indexed_session(a, {
+        'common/海松.md': '# 海松\n角色\n## 档案\n- [爱好] 音乐\n',
+        'common/海-松.md': '# 海-松\n作品\n## 档案\n- [地点] 北京\n',
+    })
+    unit, = units
+    path = f'{url}/units/{unit["id"]}'
+    assert a.patch(path + '/resolve', json={'action': 'ready'}).status_code == 409
+    assert a.post(url + '/tasks/lease', json={'runner_id': 'late'}).json()['leased']
+    corrected = unit['final_content'].replace('北京', '上海')
+    assert corrected != unit['final_content']
+    saved = a.patch(path + '/resolve', json={'action': 'edit', 'content': corrected})
+    assert saved.is_success and saved.json()['can_auto_approve'], saved.text
+    late = a.post(path + '/proposal', json={
+        'unit_stamp': unit['unit_stamp'], 'runner_id': 'late',
+        'proposal': {'entity_decision': {'verdict': 'distinct'}, 'operations': []}})
+    assert late.status_code == 409
+    assert a.get(url + '/units').json()['items'][0]['final_content'] == corrected
+    assert a.post(url + '/commit', json={}).json()['created'] == 1
+
+
+def test_failed_model_result_needs_a_valid_edit_even_if_runner_supplies_a_reviewer():
+    a = client()
+    assert a.put('/api/settings', json={'name': '核对', 'profile': 'finesub-0.6.0'}).is_success
+    url, units = _indexed_session(a, {'streamer/蓝舟.md': '# 蓝舟\n主播。\n## 档案\n- [本名] 蓝舟\n'})
+    draft, = units
+    path = f'{url}/units/{draft["id"]}'
+    result = a.post(path + '/proposal', json={'unit_stamp': draft['unit_stamp'], 'proposal': {
+        'reviewed_by': 'forged', 'conflicts_checked': True, 'operations': [
+            {'op': 'append_row', 'section': '频道用语', 'body': '[口头禅] 非四列',
+             'evidence_ids': [next(iter(draft['evidence_pool']))]}]}})
+    assert result.is_success and not result.json()['accepted'], result.text
+    unit = result.json()['unit']
+    assert unit['status'] == 'open' and unit['ai_status'] == 'failed'
+    assert unit['needs_manual_review'] and not unit['can_auto_approve']
+    assert not unit['ai_proposal']['reviewed_by']
+    assert a.patch(path + '/resolve', json={'action': 'ready'}).status_code == 409
+    assert a.post(url + '/commit', json={'auto_approve': True}).status_code == 422
+    assert a.patch(path + '/resolve', json={'action': 'edit', 'content': draft['final_content']}).is_success
+    assert a.post(url + '/commit', json={'auto_approve': True}).json()['approved'] == 1
+
+
 def test_runner_lease_zero_trust_proposal_and_quick_review_guardrails():
     admin_c, member_c = client(), client('member')
     _seed_baseline(admin_c)

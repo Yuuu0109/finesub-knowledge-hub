@@ -17,7 +17,7 @@ import re
 import unicodedata
 import zipfile
 
-from . import compat, delta, materials, native, node_markdown
+from . import compat, delta, native, node_markdown
 
 PUNCT_RE = re.compile(r'[\s!！?？·・._\-—~～()（）「」『』《》【】\[\]:：;；,，、/／\\"\'`]+')
 ALLOWED_AI_OPS = frozenset({'append_row', 'update_row', 'set_intro', 'conflict_choice'})
@@ -107,6 +107,8 @@ def _sanitize_title(raw: str) -> str:
 
 def _parse_table_bytes(filename: str, data: bytes, default_category: str) -> list[dict]:
     """Parse CSV/TSV spreadsheet rows into structured candidate documents with row provenance."""
+    from . import materials
+
     text = compat.text_decode(data)
     dialect = 'excel-tab' if filename.lower().endswith('.tsv') or '\t' in text.splitlines()[0] else 'excel'
     reader = csv.reader(io.StringIO(text), dialect=dialect)
@@ -965,18 +967,71 @@ def reviewed_provenance(content, provenance, choices, *, category=None, profile=
     intro, rows = _extract_rows_with_lines(content, view=view, category=category)
     visible = {(r['section'], r['body']) for r in rows} | {('简介', intro)}
     kept = {(p['section'], p['body']): p for p in provenance if (p['section'], p['body']) in visible}
-    evidence = defaultdict(list)
+    alternatives = defaultdict(list)
     for choice in choices:
-        if choice.get('kind') == 'absorption':
-            evidence[choice['section'], choice['key']].extend(
-                eid for option in choice['options'] for eid in option['evidence_ids'])
-    for row in rows:
-        ids = evidence.get((row['section'], row['key']))
+        if choice.get('kind') in ('intro', 'label', 'field', 'term', 'absorption'):
+            alternatives[choice['section'], exact_key(choice['key'])].extend(choice['options'])
+    intro_row = {'section': '简介', 'key': '简介', 'body': intro}
+    for row in [intro_row, *rows]:
+        options = alternatives.get((row['section'], exact_key(row['key'])), [])
+        # Selecting one original value should cite only that value. A fresh
+        # manual synthesis keeps the competing quotes for later inspection.
+        selected = [o for o in options if o['body'] == row['body']]
+        ids = [e for o in selected or options for e in o['evidence_ids']]
         if ids:
             kept[row['section'], row['body']] = {
                 'section': row['section'], 'body': row['body'], 'synthesis': 'manual',
                 'evidence_ids': list(dict.fromkeys(ids))}
     return list(kept.values())
+
+
+def _checked_conflict_choice(op, conflicts, evidence_pool):
+    """A manual choice may annotate the original alternatives, never replace or reorder their evidence."""
+    options = op.get('options')
+    if not isinstance(options, list) or not options:
+        raise ValueError('conflict_choice 缺少有效 options')
+    section, key = op.get('section'), op.get('key')
+    matches = [c for c in conflicts if c['section'] == section and c['key'] == key]
+    if len(matches) != 1:
+        raise ValueError('conflict_choice 必须指向当前词条的一项分歧')
+    conflict = matches[0]
+    remaining = {o['body']: o['evidence_ids'] for o in conflict['options']}
+    for option in options:
+        body = option.get('body') if isinstance(option, dict) else None
+        ids = option.get('evidence_ids') if isinstance(option, dict) else None
+        allowed = remaining.pop(body, []) if isinstance(body, str) else []
+        if not isinstance(ids, list) or not ids or any(
+                not isinstance(e, str) or e not in evidence_pool or e not in allowed for e in ids):
+            raise ValueError('conflict_choice 每个选项必须引用该选项原文对应的 evidence_ids')
+    if remaining:
+        raise ValueError('conflict_choice 需要列出这项分歧的所有选项')
+    return {**conflict, 'requires_human_choice': True, 'summary': str(op.get('summary') or '')}
+
+
+def _covers_conflict(op, conflict, evidence_pool):
+    """Check evidence for each distinct value, not just a count of sources or model confidence."""
+    note = op.get('conflict_note')
+    if not isinstance(note, str) or not note.strip():
+        return False
+    cited = set(op['evidence_ids'])
+    options = conflict['options']
+    if not options or any(not cited.intersection(o['evidence_ids']) for o in options):
+        return False
+    body = op['body'].strip()
+    alternatives = [o['body'] for o in options]
+    if body in alternatives:
+        return True
+    # A synthesis can rephrase prose or combine facts, but should not invent
+    # a third number, field value or translation in place of the cited values.
+    quotes = '\n'.join(evidence_pool[e]['text'] for e in cited)
+    if set(re.findall(r'\d+', body)) - set(re.findall(r'\d+', quotes)):
+        return False
+    if conflict['kind'] == 'term':
+        return _term_parts(body)[1] in {_term_parts(b)[1] for b in alternatives}
+    if conflict['kind'] in ('label', 'field'):
+        values = [re.sub(r'^(?:\[[^\]]+\]|[^:：]+[:：])\s*', '', b) for b in alternatives]
+        return all(v and v in body for v in values)
+    return conflict['kind'] == 'intro'
 
 
 def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content: str | None = None, *,
@@ -1052,74 +1107,118 @@ def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content
         section_rows[r['section']].append(r['body'])
 
     provenance = [dict(row) for row in unit.get('line_provenance') or []]
+    # Keep every original disagreement pending until an edit to that specific
+    # field covers its alternatives. Format errors are rechecked at the end.
+    conflicts = [c for c in unit.get('conflicts', []) if c['kind'] != 'validation']
+    pending_fields = {(c['section'], c['kind'], exact_key(c['key'])) for c in conflicts}
+    original_ids = {(p['section'], p['body']): set(p['evidence_ids']) for p in provenance}
+    for eid, evidence in evidence_pool.items():
+        if evidence.get('section') == '简介':
+            original_ids.setdefault(('简介', evidence['text']), set()).add(eid)
+    manual = {}
+    edits = {}
+    appended_fields = set()
     unresolved_choices: list[dict] = []
+
+    def track_edit(field, previous, op):
+        if field[2] and field in edits:
+            raise ValueError('同一字段请合并为一条改写操作')
+        related = original_ids.get((field[0], previous))
+        if field not in pending_fields and related and not related.intersection(op['evidence_ids']):
+            raise ValueError('改写无分歧的内容时必须引用对应原文的 evidence_ids')
+        edits[field] = op
 
     for idx, op in enumerate(ops):
         if not isinstance(op, dict):
             raise ValueError(f'第 {idx + 1} 条操作必须是对象')
         kind = op.get('op')
-        if kind == 'delete_entry' or kind not in ALLOWED_AI_OPS:
+        if not isinstance(kind, str) or kind not in ALLOWED_AI_OPS:
             raise ValueError(f'不允许的提案操作：{kind}（AI 禁止生成删除词条指令）')
 
         if kind == 'conflict_choice':
-            options = op.get('options') or []
-            if not isinstance(options, list) or not options:
-                raise ValueError(f'conflict_choice 缺少有效 options（第 {idx + 1} 条）')
-            for opt in options:
-                ev = opt.get('evidence_ids') if isinstance(opt, dict) else None
-                if not ev or not isinstance(ev, list) or any(e not in evidence_pool for e in ev):
-                    raise ValueError(f'conflict_choice 选项引用了不存在的 evidence_ids（第 {idx + 1} 条）')
-            unresolved_choices.append({
-                'section': str(op.get('section') or '待核对'),
-                'key': str(op.get('key') or ''),
-                'summary': str(op.get('summary') or ''),
-                'requires_human_choice': True,
-                'options': options,
-            })
+            choice = _checked_conflict_choice(op, conflicts, evidence_pool)
+            manual[choice['section'], choice['key']] = choice
             continue
 
         ev_ids = op.get('evidence_ids')
-        if not isinstance(ev_ids, list) or not ev_ids:
+        if not isinstance(ev_ids, list) or not ev_ids or not all(isinstance(e, str) for e in ev_ids):
             raise ValueError(f'第 {idx + 1} 条操作缺少 evidence_ids 溯源编号')
         missing = [e for e in ev_ids if e not in evidence_pool]
         if missing:
             raise ValueError(f'第 {idx + 1} 条操作引用了不存在的证据编号：{", ".join(missing)}')
 
+        body = op.get('body')
+        if not isinstance(body, str) or not body.strip() or len(body.strip().splitlines()) != 1:
+            raise ValueError(f'第 {idx + 1} 条操作需要一行非空正文')
+        body = body.strip()
         if kind == 'set_intro':
-            body = str(op.get('body') or '').strip()
-            if not body:
-                raise ValueError(f'set_intro 内容不能为空（第 {idx + 1} 条）')
+            section = '简介'
+            track_edit((section, 'intro', '简介'), intro, op)
             intro = body
-            provenance.append({'section': '简介', 'body': body, 'evidence_ids': ev_ids, 'synthesis': 'ai_merged'})
         elif kind in ('append_row', 'update_row'):
             section = str(op.get('section') or '').strip()
-            body = str(op.get('body') or '').strip()
-            if not section or section == '元数据' or not body:
+            if not section or len(section.splitlines()) != 1 or section == '元数据':
                 raise ValueError(f'第 {idx + 1} 条操作缺少有效 section/body 或试图改写元数据')
             if section not in section_order:
                 section_order.append(section)
+            new_kind, new_key = keys.get((section, body), delta.key(section, body)[1:])
             if kind == 'update_row':
                 match_key_str = str(op.get('match_key') or '').strip()
-                new_kind, new_key = keys.get((section, body), delta.key(section, body)[1:])
                 matches = []
+                hints = []
                 for i, existing_body in enumerate(section_rows[section]):
                     ekind, ekey = keys.get((section, existing_body), delta.key(section, existing_body)[1:])
-                    if (match_key_str and match_key_str in existing_body) or (
-                            new_kind == ekind and new_key and exact_key(new_key) == exact_key(ekey)):
+                    if new_kind == ekind and new_key and exact_key(new_key) == exact_key(ekey):
                         matches.append(i)
+                    if match_key_str and match_key_str in existing_body:
+                        hints.append(i)
+                # Another row can mention the field in a correction note.
+                # Prefer the parsed label or term over incidental substrings.
+                if matches and match_key_str and exact_key(match_key_str) != exact_key(new_key):
+                    if not set(matches).intersection(hints):
+                        raise ValueError('match_key 与改写字段不一致')
+                if not matches:
+                    matches = hints
                 if len(matches) > 1:
                     raise ValueError('建议同时命中多行，请明确指定要修改的内容')
                 if matches:
+                    previous = section_rows[section][matches[0]]
+                    old_kind, old_key = keys.get((section, previous), delta.key(section, previous)[1:])
+                    if old_kind != new_kind or exact_key(old_key) != exact_key(new_key):
+                        raise ValueError('update_row 必须保留原标签或源词，不能覆盖其他字段')
+                    track_edit((section, old_kind, exact_key(old_key)), previous, op)
                     section_rows[section][matches[0]] = body
+                    provenance = [p for p in provenance if (p['section'], p['body']) != (section, previous)]
                 elif body not in section_rows[section]:
                     section_rows[section].append(body)
             elif body not in section_rows[section]:
+                appended_fields.add((section, new_kind, exact_key(new_key)))
                 section_rows[section].append(body)
-            provenance.append({
-                'section': section, 'body': body, 'evidence_ids': ev_ids,
-                'synthesis': str(op.get('synthesis') or 'ai_merged'),
-                'conflict_note': str(op.get('conflict_note') or ''),
-            })
+        provenance.append({
+            'section': section, 'body': body, 'evidence_ids': ev_ids,
+            'synthesis': str(op.get('synthesis') or 'ai_merged'),
+            'conflict_note': str(op.get('conflict_note') or ''),
+        })
+
+    for conflict in conflicts:
+        section, key = conflict['section'], conflict['key']
+        if (section, key) in manual:
+            unresolved_choices.append(manual[section, key])
+            continue
+        field = section, conflict['kind'], exact_key(key)
+        edit = edits.get(field)
+        if field not in appended_fields and edit and _covers_conflict(edit, conflict, evidence_pool):
+            continue
+        if (not edit and conflict['kind'] == 'intro'
+                and any(path in (baseline_docs or {}) for path in absorb_paths)):
+            # Absorption already joins published introductions. Keep incoming
+            # introductions too, with their original citations, before that pass.
+            options = conflict['options']
+            intro = ' '.join(o['body'] for o in options)
+            provenance.append({'section': '简介', 'body': intro, 'synthesis': 'direct',
+                               'evidence_ids': [e for o in options for e in o['evidence_ids']]})
+            continue
+        unresolved_choices.append({**conflict, 'requires_human_choice': True})
 
     rendered = _render_document(title, intro, section_rows, section_order)
     if absorb_paths or target_path != unit['target_path']:

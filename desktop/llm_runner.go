@@ -29,7 +29,8 @@ const mergeSystemInstructions = `你是 FineSub 知识库语义汇总助手。
 
 任务目标：
 1. 若存在疑似跨名同体候选，判断是否为同一实体（verdict: same_entity | distinct | uncertain），推荐规范主名与应收入别名的旧名。
-2. 对字段或术语分歧：若事实兼容可综合出简洁短句；若事实互斥（如生日、译名矛盾）禁止私自拍板，必须产出 conflict_choice 列出所有选项及各自证据编号供人工勾选。
+2. 逐项处理 conflicts 中的简介、字段和术语分歧。事实互补可综合，来源明确更正旧值时可采纳更正。用 set_intro 或 update_row 改写原字段，保持章节、标签或源词不变。evidence_ids 须覆盖该分歧的每个候选，conflict_note 写明依据。
+   证据不足或仍有矛盾时用 conflict_choice，照抄该分歧的 section、key 和全部原文选项及各自的证据编号。不得凭置信度、票数或来源顺序猜测。
 3. 对非标散文笔记：提炼为符合 FineSub schema 6 的结构化行（[标记] 正文 或 四列术语 源词 | 定名 | 别名 | 说明），绝不编造输入中不存在的事实或源词。
 4. 严禁输出 delete_entry；严禁删除总库基线已有事实；每条操作必须附带真实存在于 evidence_pool 中的 evidence_ids。
 
@@ -46,10 +47,10 @@ const mergeSystemInstructions = `你是 FineSub 知识库语义汇总助手。
       "op": "append_row | update_row | set_intro",
       "section": "章节名",
       "body": "[标签] 值 或 源词 | 定名 | 别名 | 说明",
-      "match_key": "update_row时可选的匹配关键字",
-      "evidence_ids": ["S1:L4"],
+      "match_key": "update_row 时填写原字段名或源词",
+      "evidence_ids": ["B:L4", "S1:L4"],
       "synthesis": "ai_merged",
-      "conflict_note": "可选简短说明"
+      "conflict_note": "解决分歧时必填，说明哪些事实互补或哪里明确更正了旧值"
     },
     {
       "op": "conflict_choice",

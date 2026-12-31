@@ -14,7 +14,7 @@ from . import compat, delta, native, node_markdown
 from .db import DEFAULT_TEAM_ID, Entry, QuickVote, Release, Review, Revision, User
 from .security import admin, current_team_id, current_user, db_session
 from .services import (approve_together, audit, compatibility_baseline, current_revisions, decide, get_team, new_revision,
-                       prepare_release, publication_candidates, require, require_in_team, revision_view, snapshot,
+                       prepare_release, require, require_in_team, revision_view, snapshot,
                        workspace_lock)
 
 router = APIRouter(prefix='/api/quick')
@@ -357,13 +357,11 @@ def bulk(body: Bulk, request: Request, user=manager, db=session):
                               user, require_native=not body.allow_risks)
     release_id = None
     if body.publish:
-        candidates = publication_candidates(db, team_id)
-        eligible_ids = [c['id'] for c in candidates if not c['blockers']]
-        if not eligible_ids:
-            raise HTTPException(409, '已通过但当前无可发布变更（请检查关联变更组或发布阻断项）')
+        # Keep the publication bound to the exact selection checked above.
+        # prepare_release rejects incomplete groups in the same transaction.
         default_name = f"知识库 · {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}"
         release = prepare_release(db, user, body.release_name.strip() or default_name, body.release_notes,
-                                  revision_ids=eligible_ids, team_id=team_id)
+                                  revision_ids=[i['id'] for i in items], team_id=team_id)
         release_id = release.id
     audit(db, user, 'quick.bulk', team_id=team_id, detail=report, ids=[i['id'] for i in items],
           allow_risks=body.allow_risks, release_id=release_id)

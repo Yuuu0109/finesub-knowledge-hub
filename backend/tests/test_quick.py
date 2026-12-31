@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from app import delta, native
 from app.db import Audit, QuickVote, Revision, Session
-from test_workflow import client, document, isolated_database, latest, publish, upload
+from test_workflow import client, document, isolated_database, latest, publish, upload, zip_files
 import pytest
 
 
@@ -206,6 +206,10 @@ def test_streamlined_bulk_allow_risks_and_publish():
     assert run_once()
     releases = a.get('/api/releases').json()
     assert releases[0]['id'] == body['release_id'] and releases[0]['status'] == 'ready'
+    package = zip_files(a, body['release_id'])
+    assert 'common/词条甲.md' in package and 'common/词条乙.md' in package
+    assert 'common/直通词条.md' not in package
+    assert [c['path'] for c in a.get('/api/releases/candidates').json()] == ['common/直通词条.md']
 
     # 3. Optional empty reason on single decision endpoint works cleanly.
     upload(a, {'common/词条丙.md': document('词条丙')})
@@ -217,3 +221,25 @@ def test_streamlined_bulk_allow_risks_and_publish():
     })
     assert dec.status_code == 200, dec.text
     assert dec.json()['status'] == 'approved'
+
+
+def test_bulk_publish_rejects_partial_groups_without_approving_or_publishing_other_items():
+    from app.worker import run_once
+
+    a = client()
+    upload(a, {f'common/{t}.md': document(t) for t in ('联动甲', '联动乙', '独立丙')})
+    with Session.begin() as db:
+        for rev in db.scalars(select(Revision).where(Revision.title.in_(['联动甲', '联动乙']))):
+            rev.group_id = 'atomic'
+    rows = {row['title']: target(row) for row in a.get('/api/quick/queue').json()['items']}
+    payload = {'allow_risks': True, 'publish': True}
+    partial = a.post('/api/quick/bulk', json={**payload, 'items': [rows['联动甲'], rows['独立丙']]})
+    assert partial.status_code == 409 and '关联变更组' in partial.text
+    assert a.get('/api/quick/queue').json()['total'] == 3
+    assert a.get('/api/releases').json() == []
+    complete = a.post('/api/quick/bulk', json={**payload, 'items': [rows['联动甲'], rows['联动乙']]})
+    assert complete.is_success, complete.text
+    assert run_once()
+    package = zip_files(a, complete.json()['release_id'])
+    assert 'common/联动甲.md' in package and 'common/联动乙.md' in package
+    assert 'common/独立丙.md' not in package
