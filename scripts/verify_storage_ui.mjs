@@ -25,7 +25,7 @@ export async function verifyStorageUI(page, evidence) {
       liveBytes: size * 524288, baseBytes: size * 524288, ...options,
     });
     let slots = [
-      copy('team-default', '美香字幕组', 6, { active: true, canDelete: false, reason: '使用中' }),
+      copy('team-default', '美香字幕组', 6, { active: true, canDelete: false, reason: '使用中', releaseName: 'v2.0' }),
       copy('personal', '个人知识库', 1, { kind: 'personal', canDelete: false, reason: '个人知识库备份', liveBytes: 1048576, baseBytes: 0 }),
       copy('team-old', '旧版团队库', 4, { previous: true, canClean: true }),
       copy('team-extra', '旧版术语库', 2, { canClean: true }),
@@ -109,14 +109,17 @@ export async function verifyStorageUI(page, evidence) {
     const total = panel.locator('.storage-total strong');
     assert.equal(await total.innerText(), '36 MB');
     await panel.getByText('7 个知识库', { exact: true }).waitFor();
-    assert.match(await row('本机修订版').innerText(), /原始版 4 MB · 本地版 4 MB/);
+    assert.equal(await row('本机修订版').locator('.copy-size').innerText(), '8 MB');
+    assert.match(await row('个人知识库').locator('.copy-meta').innerText(), /^个人库 · \d+\/\d+ \d+:\d+$/);
+    assert.match(await row('美香字幕组').locator('.copy-meta').innerText(), /^团队库 · .+ · v2\.0$/);
+    assert.doesNotMatch(await panel.locator('.copy-list').innerText(), /个文件|原始版|本地版/);
     for (const label of ['美香字幕组', '个人知识库']) {
       assert.equal(await button(row(label), '删除').count(), 0);
       assert.ok(await selected(label).isDisabled());
     }
     const sort = panel.getByLabel('知识库排序');
     await sort.selectOption('size');
-    assert.deepEqual(await panel.locator('.copy-size strong').allTextContents(),
+    assert.deepEqual(await panel.locator('.copy-size').allTextContents(),
       ['12 MB', '8 MB', '6 MB', '4 MB', '3 MB', '2 MB', '1 MB']);
     await sort.selectOption('default');
     const location = panel.getByText('存放位置', { exact: true });
@@ -139,7 +142,7 @@ export async function verifyStorageUI(page, evidence) {
     await clean.getByText(/旧版团队库/).waitFor();
     const summary = await clean.innerText();
     assert.match(summary, /旧版术语库/);
-    assert.match(summary, /团队库/);
+    assert.match(summary, /团队库 · .*8 个文件/);
     assert.doesNotMatch(summary, /team-old|team-extra/);
     assert.match(summary, /将从本机永久删除 2 个知识库，预计释放 6 MB/);
     assert.match(summary, /不影响 Nonoka X 当前知识库和云端数据/);

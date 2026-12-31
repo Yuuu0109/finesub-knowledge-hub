@@ -48,9 +48,13 @@ const groups = computed(() => [
   { title: "已保护", size: (storage.value?.totalBytes ?? 0) - sum(eligible.value), style: "keep" },
 ]);
 
-function details(slot: NonokaStorageItem) {
-  return [types[slot.kind], slot.releaseName, slot.updatedAt && date(slot.updatedAt), !slot.incomplete && slot.files + " 个文件"]
-    .filter(Boolean).join(" · ");
+function details(slot: NonokaStorageItem, full = false) {
+  const updated = slot.updatedAt && date(slot.updatedAt);
+  const version = slot.kind === "team" && slot.releaseName !== slot.label && slot.releaseName;
+  const fields = full
+    ? [types[slot.kind], slot.releaseName, updated, !slot.incomplete && slot.files + " 个文件"]
+    : [types[slot.kind], updated, version];
+  return fields.filter(Boolean).join(" · ");
 }
 
 function size(bytes: number) {
@@ -186,14 +190,9 @@ async function remove() {
                 <span v-else-if="slot.reason && (slot.incomplete || (!slot.active && slot.kind !== 'personal'))"
                   :class="slot.modified ? 'badge pending' : 'muted'">{{ slot.reason }}</span>
               </div>
-              <div class="small-text muted">{{ details(slot) }}</div>
+              <div class="copy-meta small-text muted" :title="details(slot)">{{ details(slot) }}</div>
             </div>
-            <div class="copy-size">
-              <strong>{{ slot.incomplete ? "未知" : size(slot.bytes) }}</strong>
-              <span v-if="!slot.incomplete" class="small-text muted">
-                <template v-if="slot.baseBytes">原始版 {{ size(slot.baseBytes) }} · </template>本地版 {{ size(slot.liveBytes) }}
-              </span>
-            </div>
+            <strong class="copy-size">{{ slot.incomplete ? "未知" : size(slot.bytes) }}</strong>
             <button v-if="slot.canDelete" type="button" class="button small" :disabled="busy"
               @click="plan = { items: [slot], quick: false }">删除</button>
             <span v-else class="protect muted"><Icon name="shield" :size="15" />保护中</span>
@@ -233,7 +232,7 @@ async function remove() {
           <li v-for="slot in plan.items" :key="slot.name">
             <div class="info">
               <strong>{{ slot.displayName }}</strong>
-              <div class="small-text muted">{{ details(slot) }}</div>
+              <div class="small-text muted">{{ details(slot, true) }}</div>
             </div>
             <span>{{ size(slot.bytes) }}</span>
           </li>
@@ -284,13 +283,14 @@ async function remove() {
   grid-template-columns: 16px minmax(0, 1fr) auto 66px;
   align-items: center;
   gap: 14px;
-  padding: 13px 14px;
+  padding: 10px 14px;
   border-top: 1px solid var(--line-1);
 }
 .copy-row:hover { background: var(--surface-2); }
 .copy-row.chosen { background: var(--brand-50); }
-.info, .copy-size { display: grid; gap: 3px; overflow-wrap: anywhere; }
-.copy-size { text-align: right; }
+.info { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.copy-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.copy-size { white-space: nowrap; }
 .copy-row strong, .removal strong { font-size: var(--text-base); color: var(--ink-1); }
 .rename-button { width: 26px; height: 26px; margin-inline: -4px; }
 .protect { gap: 4px; justify-content: center; font-size: var(--text-xs); }
@@ -301,8 +301,7 @@ code { display: block; overflow-wrap: anywhere; color: var(--ink-3); font: var(-
 .removal li { padding: 10px 0; border-block-start: 1px solid var(--line-1); overflow-wrap: anywhere; }
 .removal li span { white-space: nowrap; }
 @media (max-width: 680px) {
-  .copy-row { grid-template-columns: 16px minmax(0, 1fr) 66px; gap: 8px; padding: 12px 10px; }
-  .copy-size { grid-area: 2 / 2 / 3 / 4; text-align: left; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+  .copy-row { gap: 8px; padding: 10px; }
   .list-header { padding: 8px 10px; flex-wrap: wrap; }
 }
 </style>
