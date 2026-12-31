@@ -14,6 +14,7 @@ import { createServer } from 'node:http';
 import { readFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { resolve, join, extname, sep } from 'node:path';
 import assert from 'node:assert/strict';
+import { DEFAULT_SERVER as serverAddress } from '../frontend/src/server.ts';
 import { checkCompactActions, checkFieldSizes, checkNumericFont, controlStyle } from './ui_assertions.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -25,7 +26,7 @@ const root = resolve(import.meta.dirname, '..'), dist = join(root, 'frontend/dis
 const { version } = JSON.parse(await readFile(join(root, 'desktop/mygo.json'), 'utf8'));
 const [major, minor, patch] = version.split('.');
 const newer = `${major}.${minor}.${Number(patch) + 1}`;
-const serverAddress = 'https://review.example.test';
+const oldAddress = 'https://retired.example.test';
 const routeKey = `${serverAddress}:finesub-update-route`;
 await mkdir(join(root, 'test-results'), { recursive: true });
 const evidence = await mkdtemp(join(root, 'test-results/desktop-ui-'));
@@ -49,11 +50,10 @@ try {
   });
   page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
   page.on('pageerror', e => errors.push(e.message));
-  await page.addInitScript(({ version, newer, serverAddress }) => {
-    if (!sessionStorage.getItem('mock-server-initialized')) {
-      localStorage.setItem('finesub-review.server', serverAddress);
-      sessionStorage.setItem('mock-server-initialized', '1');
-    }
+  await page.addInitScript(({ version, newer, serverAddress, oldAddress }) => {
+    // Simulate upgrading with a custom server and a pending settings redirect.
+    localStorage.setItem('finesub-review.server', oldAddress);
+    sessionStorage.setItem('finesub-review.server-setup', 'true');
     // The scenario the mock answers with, and what the page was seen asking for.
     window.scenario = { check: 'new', install: 'ok' };
     window.counts = { startup: 0, check: 0, install: 0, apply: 0, minimize: 0, close: 0 };
@@ -152,8 +152,9 @@ try {
       async call(method, ...args) {
         if (method === 'plugin:fetch.Fetch') {
           const [request, parts] = args;
-          const path = new URL(request.url).pathname;
-          window.requests.push(new URL(request.url).pathname + new URL(request.url).search);
+          const { origin, pathname: path, search } = new URL(request.url);
+          if (origin !== serverAddress) throw new Error('请求未使用内置团队服务器');
+          window.requests.push(path + search);
           const answer = (status, statusText, body) => {
             parts.push({ status, statusText, url: request.url, headers: [['Content-Type', 'application/json']] });
             parts.push({ chunk: toBase64(JSON.stringify(body)) });
@@ -164,7 +165,6 @@ try {
             return;
           }
           if (path === '/api/bootstrap') {
-            window.bootstrapOrigin = new URL(request.url).origin;
             // Held until the test releases it, so the update check is observed
             // while the shell is still connecting.
             if (!window.connectionFinished)
@@ -218,6 +218,8 @@ try {
               '/api/merge-sessions/1/units': { session: sessions[0], items: sessions[0].sources.length ? [
                 { id: 'one', target_path: 'common/山海.md', bucket: 'pure_new', status: 'ready',
                   ai_status: 'not_needed', conflicts: [], candidates: [{ reasons: ['测试归类原因'] }] },
+                { id: 'two', target_path: 'common/星河.md', bucket: 'unstructured_note', status: 'open',
+                  ai_status: 'pending', conflicts: [], candidates: [] },
               ] : [] },
               '/api/merge-sessions/2/units': { session: sessions[1], items: [] },
               '/api/merge-sessions/1/index': {},
@@ -341,11 +343,15 @@ try {
             { name: 'personal', kind: 'personal', label: '个人知识库', releaseName: '', profile: '', subjects: 0, bundleSha256: '', updatedAt: '2026-12-28T00:00:00Z', active: false },
           ],
         };
+        if (method === 'shell.StartMergeRunner') {
+          window.mergeArgs = args;
+          return window.mygo.call('shell.GetMergeRunnerState');
+        }
         if (method === 'shell.GetMergeRunnerState') return { running: false, sessionId: '', provider: '', model: '', currentPath: '', completed: 0, repaired: 0, failed: 0, message: '' };
         throw new Error('Unexpected call: ' + method);
       }
     };
-  }, { version, newer, serverAddress });
+  }, { version, newer, serverAddress, oldAddress });
 
   const dialog = () => page.locator('.desktop-update-body').innerText();
   async function see(text) {
@@ -422,7 +428,14 @@ try {
   await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   assert.equal(await page.title(), 'FineSub Knowledge Hub · 知识库中心');
   await checkDesktopBrand();
-  assert.equal(await bar.locator('.server-switch').count(), 0);
+  const checkFixedServer = async () => {
+    assert.equal(await page.locator('.server-switch, #server-address, .entry-server, .desktop-connect').count(), 0);
+    assert.equal(await page.getByRole('button', { name: '更换服务器' }).count(), 0);
+    assert.ok(await page.evaluate(hosts => hosts.every(host =>
+      !document.body.innerHTML.includes(host) && ![...document.querySelectorAll('input')].some(el => el.value.includes(host))
+    ), [new URL(serverAddress).hostname, new URL(oldAddress).hostname]));
+  };
+  await checkFixedServer();
   await checkIcon(bar.locator('.desktop-tool-button'), 'sliders-horizontal', 16);
   await windowButton('最小化').click();
   assert.equal(await page.evaluate(() => window.counts.minimize), 1);
@@ -497,10 +510,8 @@ try {
   await page.setViewportSize({ width: 1200, height: 900 });
   await click('本机配置');
   const local = page.getByRole('dialog', { name: '本机配置' });
-  const switchServer = local.getByRole('button', { name: '更换服务器', exact: true });
-  await checkIcon(switchServer, 'link', 16);
+  await checkFixedServer();
   await checkIcon(local.getByRole('button', { name: '检查更新', exact: true }), 'download', 16);
-  assert.equal(await switchServer.getAttribute('title'), null);
   const model = local.getByRole('combobox', { name: '模型名称' });
   const modelList = local.getByRole('listbox', { name: '可选模型' });
   const provider = local.getByRole('combobox', { name: '模型提供方' });
@@ -738,6 +749,7 @@ try {
   const submitLogin = login.getByRole('button', { name: '登录', exact: true });
   await gated('finishConnect');
   await page.getByLabel('访问口令', { exact: true }).waitFor();
+  await checkFixedServer();
   const passphrase = page.getByLabel('访问口令', { exact: true });
   assert.ok(await login.getByLabel('记住此设备（30 天）').isChecked());
   await submitLogin.click();
@@ -1026,6 +1038,9 @@ try {
   const mergeView = page.locator('.merge-workbench');
   assert.doesNotMatch(await mergeView.innerText(), /nonoka_sqlite_extract|finesub-0\.9\.0|分桶|已发布|测试归类原因|无需模型|common\//);
   assert.match(await mergeView.innerText(), /待提交/);
+  assert.equal(await mergeView.locator('.cli-fallback').count(), 0);
+  await click('开始本机汇总');
+  assert.deepEqual(await page.evaluate(() => window.mergeArgs), [serverAddress, '1']);
   await mergeView.screenshot({ path: join(evidence, 'source-uploaded.png') });
   const posted = await page.evaluate(() => window.sourceBody);
   assert.ok(posted.includes('PK\x00\xff') && posted.includes('member_library'));
@@ -1072,6 +1087,7 @@ try {
   }
   const replacements = await page.evaluate(() => window.replacements);
   assert.equal(replacements[0][0], 'shell.ApplyNonokaPackage');
+  assert.equal(replacements[0][1], serverAddress);
   assert.equal(replacements[0][2].releaseId, 'legacy-1');
   assert.equal(replacements[0][2].profile, 'legacy-preserve');
   assert.equal(replacements[0][2].sha256, await page.evaluate(() => window.releases[0].report.sha256));
@@ -1229,106 +1245,27 @@ try {
   await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   assert.equal(await page.locator('.global-search, .login-screen, dialog[open]').count(), 0);
   await page.setViewportSize({ width: 900, height: 640 });
-  const serverConfirm = page.getByRole('dialog', { name: '前往服务器设置？' });
-  const proceed = serverConfirm.getByRole('button', { name: '前往设置' });
-  const cancelServer = serverConfirm.getByRole('button', { name: '取消' });
-  async function openServerSettings() {
-    await click('本机配置');
-    await switchServer.click();
-    await Promise.all([page.waitForEvent('load'), proceed.click()]);
-  }
-  await click('本机配置');
-  await model.fill('未保存的设置');
-  await switchServer.click();
-  await serverConfirm.getByText('请先保存当前编辑内容。').waitFor();
-  await checkIcon(serverConfirm.getByRole('heading'), 'link');
-  assert.ok(await cancelServer.evaluate(el => el === document.activeElement));
-  await serverConfirm.screenshot({ path: join(evidence, 'server-confirm.png') });
-  await cancelServer.click();
-  assert.ok(await switchServer.evaluate(el => el === document.activeElement));
-  await switchServer.click();
-  await page.keyboard.press('Escape');
-  await serverConfirm.waitFor({ state: 'hidden' });
-  assert.equal(await model.inputValue(), '未保存的设置');
-  await page.evaluate(() => window.addEventListener('desktop-before-update', e => e.preventDefault(), { once: true }));
-  await switchServer.click();
-  await proceed.click();
-  await blocked.getByRole('button', { name: '知道了' }).click();
-  assert.equal(await model.inputValue(), '未保存的设置');
-  assert.equal(await page.evaluate(() => sessionStorage.getItem('finesub-review.server-setup')), null);
-  checks.push('更换服务器默认聚焦取消，取消和 Esc 保留本机配置，草稿保存受阻时不跳转');
-  await click('关闭弹窗');
-  await openServerSettings();
-  const serverInput = page.getByLabel('服务器地址', { exact: true });
-  assert.equal(await serverInput.inputValue(), serverAddress);
-  await serverInput.fill('');
-  assert.equal((await bar.boundingBox()).x, 0);
-  assert.match((await bar.innerText()).replace(/\s+/g, ' '), /FineSub Knowledge Hub/);
-  await click('连接');
-  await validation(serverInput, '请输入服务器地址');
-  await serverInput.fill('incomplete');
-  await serverInput.press('Enter');
-  await validation(serverInput, '请输入完整的网址，例如 https://example.com');
-  assert.equal(await page.evaluate(() => window.requests.length), 0);
-  checks.push('管理员登录按顺序提示账号和密码，服务器连接页同样拦截空地址与错误网址');
   await page.evaluate(() => window.scenario.check = 'latest');
   await gated('finishStartupCheck');
   assert.equal(await updateButton.count(), 0);
-  assert.equal(await page.locator('dialog[open]').count(), 0);
   await click('本机配置');
-  assert.equal(await switchServer.count(), 0);
+  await checkFixedServer();
   await local.getByRole('button', { name: '检查更新' }).click();
   await see('已是最新版本');
   assert.equal(await page.evaluate(() => window.counts.check), 1);
   await click('关闭');
-  await local.getByRole('button', { name: '关闭弹窗' }).click();
   assert.equal(await updateButton.count(), 0);
-  checks.push('后台检查中、无新版或检查失败时标题栏隐藏更新入口，本机配置可手动检查');
-  await page.evaluate(() => window.scenario.offline = true);
-  await click('恢复默认');
-  await alert('连接失败');
-  assert.equal(await page.evaluate(() => localStorage.getItem('finesub-review.server')), serverAddress);
-  await page.evaluate(() => window.scenario.offline = false);
-  await click('恢复默认');
-  await gated('finishConnect');
-  await page.getByRole('heading', { name: '知识库配置' }).waitFor();
-  const defaultHost = await page.evaluate(() => new URL(window.bootstrapOrigin).hostname);
-  assert.notEqual(defaultHost, new URL(serverAddress).hostname);
-  assert.equal(await page.evaluate(() => localStorage.getItem('finesub-review.server')), null);
-  const defaultHidden = () => page.evaluate(host =>
-    !document.body.innerHTML.includes(host) && ![...document.querySelectorAll('input')].some(el => el.value.includes(host)),
-  defaultHost);
-  await click('登录');
-  await passphrase.waitFor();
-  assert.equal(await login.locator('.entry-server').count(), 0);
-  assert.ok(await defaultHidden());
-  await click('取消');
-  await page.setViewportSize({ width: 390, height: 844 });
-  await click('本机配置');
-  assert.ok(await defaultHidden());
-  await checkCompactActions(local);
-  const actions = local.locator('.local-actions');
-  assert.ok(await actions.evaluate(el => el.scrollWidth <= el.clientWidth));
-  await local.screenshot({ path: join(evidence, 'server-tools-mobile.png') });
-  await switchServer.click();
-  assert.ok(await serverConfirm.evaluate(el => el.getBoundingClientRect().width <= innerWidth && el.scrollWidth <= el.clientWidth));
-  assert.ok(await defaultHidden());
-  await serverConfirm.getByRole('button', { name: '关闭弹窗' }).click();
-  await click('关闭弹窗');
-  await page.setViewportSize({ width: 1200, height: 900 });
-  await openServerSettings();
-  assert.equal(await serverInput.inputValue(), '');
-  assert.ok(await defaultHidden());
-  assert.equal(await page.getByRole('button', { name: '恢复默认' }).count(), 0);
-  await page.screenshot({ path: join(evidence, 'server-settings.png') });
-  await serverInput.fill(serverAddress + '/');
-  await click('连接');
-  await gated('finishConnect');
-  await page.getByRole('heading', { name: '知识库配置' }).waitFor();
-  assert.equal(await page.evaluate(() => localStorage.getItem('finesub-review.server')), serverAddress);
-  await click('登录');
-  assert.equal(await login.locator('.entry-server').innerText(), serverAddress);
-  checks.push('从本机配置更换服务器，取消或连接失败保留原设置，恢复默认后不展示内置地址，自定义地址可保存和核对');
+  checks.push('团队服务离线仍可手动检查更新，无新版时标题栏隐藏更新入口');
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await checkCompactActions(local);
+    const toolbar = local.locator('.local-toolbar');
+    assert.ok(await toolbar.evaluate(el => el.scrollWidth <= el.clientWidth && el.querySelector('.local-tabs').scrollWidth <= el.clientWidth));
+    await checkFixedServer();
+    await local.screenshot({ path: join(evidence, 'local-tools-' + width + '.png') });
+  }
+  await local.getByRole('button', { name: '关闭弹窗' }).click();
+  checks.push('忽略旧服务器地址与设置页标记，登录、记住设备、汇总和知识库替换只使用内置服务器，界面隐藏地址');
   assert.deepEqual(errors, []);
   await writeFile(join(evidence, 'result.json'), JSON.stringify({
     mode: 'mocked window.mygo, no native execution', version, offered: newer, checks, notes, pageErrors: errors

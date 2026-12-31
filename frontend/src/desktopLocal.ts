@@ -1,6 +1,7 @@
 import { call, on } from "mygo-runtime";
 import type { Release } from "./api";
-import { desktop, savedServer } from "./transport";
+import { DEFAULT_SERVER } from "./server";
+import { desktop } from "./transport";
 
 export type LLMProviderId = "codex" | "agy" | "openai_compat" | "gemini" | "anthropic";
 
@@ -221,11 +222,11 @@ export async function readNonokaSource(summary: NonokaSourceSummary): Promise<Fi
 }
 
 export function applyNonokaRelease(releaseId: string, expectedSha256: string, slotName = ""): Promise<NonokaApplyResult> {
-  return call<NonokaApplyResult>("shell.ApplyNonokaRelease", savedServer(), releaseId, expectedSha256, slotName);
+  return call<NonokaApplyResult>("shell.ApplyNonokaRelease", DEFAULT_SERVER, releaseId, expectedSha256, slotName);
 }
 
 export function applyNonokaPackage(row: Release, team: { slug?: string; name?: string }): Promise<NonokaApplyResult> {
-  return call<NonokaApplyResult>("shell.ApplyNonokaPackage", savedServer(), {
+  return call<NonokaApplyResult>("shell.ApplyNonokaPackage", DEFAULT_SERVER, {
     releaseId: row.id,
     releaseName: row.name,
     profile: row.profile || "",
@@ -250,7 +251,7 @@ export function getMergeRunnerState(): Promise<MergeRunnerState> {
 }
 
 export function startMergeRunner(sessionId: string): Promise<MergeRunnerState> {
-  return call<MergeRunnerState>("shell.StartMergeRunner", savedServer(), sessionId);
+  return call<MergeRunnerState>("shell.StartMergeRunner", DEFAULT_SERVER, sessionId);
 }
 
 export function stopMergeRunner(): Promise<MergeRunnerState> {

@@ -22,8 +22,7 @@ import {
   type NonokaStatusView,
 } from "../desktopLocal";
 
-defineProps<{ canSwitchServer: boolean }>();
-const emit = defineEmits<{ checkUpdate: []; switchServer: [] }>();
+const emit = defineEmits<{ checkUpdate: [] }>();
 const open = ref(false);
 const tab = ref<"llm" | "nonoka">("llm");
 const showLocation = ref(false);
@@ -268,15 +267,9 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
               Nonoka 知识库
             </button>
           </div>
-          <div class="tools local-actions">
-            <button v-if="canSwitchServer" type="button" class="text-button server-switch"
-              :disabled="busy || testing || !!switchingSlot" @click="emit('switchServer')">
-              <Icon name="link" :size="16" />更换服务器
-            </button>
-            <button type="button" class="text-button" :disabled="busy || testing || !!switchingSlot" @click="emit('checkUpdate')">
-              <Icon name="download" :size="16" />检查更新
-            </button>
-          </div>
+          <button type="button" class="text-button" :disabled="busy || testing || !!switchingSlot" @click="emit('checkUpdate')">
+            <Icon name="download" :size="16" />检查更新
+          </button>
         </div>
 
         <p v-if="error && tab === 'nonoka'" class="form-error" role="alert">{{ error }}</p>
@@ -459,11 +452,10 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
   border-bottom: 1px solid var(--line-1);
   margin: -4px 0 0;
 }
-.local-actions {
-  margin-left: auto;
-  padding-block: 6px;
+.local-toolbar > .text-button {
+  margin-block: 6px;
 }
-@media (max-width: 480px) {
+@media (max-width: 380px) {
   .local-toolbar {
     border-bottom: none;
     row-gap: 12px;
@@ -472,12 +464,9 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
     width: 100%;
     border-bottom: 1px solid var(--line-1);
   }
-  .local-actions {
+  .local-toolbar > .text-button {
     width: 100%;
-    padding-block: 0;
-  }
-  .local-actions .text-button {
-    flex: 1;
+    margin-block: 0;
   }
 }
 .advanced-opts {

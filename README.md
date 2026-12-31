@@ -146,7 +146,7 @@ docker-compose -f compose.yml -f compose.ip-https.yml up -d caddy
 docker logs --tail=100 finesub-review-caddy-1
 ```
 
-此配置与 `compose.https.yml` 二选一，不要同时叠加。它保留现有 80 端口服务，仅发布 443，使用 Let’s Encrypt `shortlived` IP 证书和 TLS-ALPN-01 验证，自动续期，并强制启用安全会话 Cookie。服务器公网 TCP 443 必须可达且未被其他服务占用；此方案不适用于私有 IP。验证 `curl -fsS https://公网IP/api/health` 成功后，EXE 可填写同一 HTTPS 地址。使用 Docker Compose 插件的服务器可将 `docker-compose` 换为 `docker compose`。
+此配置与 `compose.https.yml` 二选一，不要同时叠加。它保留现有 80 端口服务，仅发布 443，使用 Let’s Encrypt `shortlived` IP 证书和 TLS-ALPN-01 验证，自动续期，并强制启用安全会话 Cookie。服务器公网 TCP 443 必须可达且未被其他服务占用；此方案不适用于私有 IP。用 `curl -fsS https://公网IP/api/health` 验证服务。Windows 客户端固定连接内置团队服务器，地址变更需[重新构建并发布桌面版](DESKTOP.md#windows-开发与打包)。使用 Docker Compose 插件的服务器可将 `docker-compose` 换为 `docker compose`。
 
 IP 配置中的 `default_sni {$REVIEW_DOMAIN}` 用于不发送 SNI 的客户端，在 Docker 端口映射下选择正确的公网 IP 证书。已有部署更新此文件后，重新创建 Caddy 容器并检查接口：
 

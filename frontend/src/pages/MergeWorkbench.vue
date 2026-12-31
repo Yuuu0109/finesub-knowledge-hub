@@ -533,8 +533,8 @@ onUnmounted(() => {
             </div>
 
           </template>
-          <details class="cli-fallback">
-            <summary>{{ desktop ? "高级选项" : `使用本机模型汇总（${pendingAiCount} 项）` }}</summary>
+          <details v-else class="cli-fallback">
+            <summary>使用本机模型汇总（{{ pendingAiCount }} 项）</summary>
             <div class="runner-head cli-row">
               <select v-model="runnerProvider" aria-label="模型提供方">
                 <option value="codex">Codex CLI（订阅额度）</option>

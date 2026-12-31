@@ -1,6 +1,6 @@
 import { call, isMyGo } from "mygo-runtime";
 import { fetch as goFetch } from "@mygo-plugins/fetch";
-import { apiUrl, DEFAULT_SERVER, normalizeServer } from "./server.ts";
+import { apiUrl, DEFAULT_SERVER } from "./server.ts";
 
 /**
  * Whether the app runs in the desktop shell.
@@ -12,42 +12,21 @@ import { apiUrl, DEFAULT_SERVER, normalizeServer } from "./server.ts";
  * readable — the four properties the Tauri HTTP plugin used to provide.
  */
 export const desktop = isMyGo();
-const serverKey = "finesub-review.server";
-let server = desktop ? savedServer() : "";
-
-export function savedServer(): string {
-  return localStorage.getItem(serverKey) || DEFAULT_SERVER;
-}
-
-/** Only an explicit override belongs in the address field and login dialog. */
-export function customServer(): string {
-  const value = savedServer();
-  return value === DEFAULT_SERVER || value === DEFAULT_SERVER + "/" ? "" : value;
-}
 
 export function restoreReviewSession(): Promise<boolean> {
-  return call<boolean>("shell.RestoreReviewSession", server);
+  return call<boolean>("shell.RestoreReviewSession", DEFAULT_SERVER);
 }
 
 export function rememberDevice(enabled: boolean): Promise<void> {
-  return call("shell.RememberDevice", server, enabled);
+  return call("shell.RememberDevice", DEFAULT_SERVER, enabled);
 }
 
 export function forgetReviewSession(adminOnly: boolean): Promise<void> {
-  return call("shell.ForgetReviewSession", server, adminOnly);
-}
-
-export function selectServer(value: string): void {
-  const next = normalizeServer(value);
-  const changed = savedServer() !== next;
-  if (next === DEFAULT_SERVER) localStorage.removeItem(serverKey);
-  else localStorage.setItem(serverKey, next);
-  server = next;
-  if (changed) location.hash = "";
+  return call("shell.ForgetReviewSession", DEFAULT_SERVER, adminOnly);
 }
 
 export function scopedDraftKey(key: string): string {
-  return desktop ? `${server}:${key}` : key;
+  return desktop ? `${DEFAULT_SERVER}:${key}` : key;
 }
 
 // MyGo JSON-encodes call arguments. Go decodes []byte from a Base64 string,
@@ -65,30 +44,16 @@ export function saveDesktopDownload(name: string, bytes: Uint8Array): Promise<st
   return call("shell.SaveDownload", name, chunks.join(""));
 }
 
-/** Request options shared by the app and the connection probe. */
-function desktopOptions(seconds: number, options: RequestInit = {}): RequestInit {
-  return {
-    ...options,
-    // Cookies are those of the Go client's jar; the plugin ignores
-    // `credentials`, and the Go side sends the stored session cookie.
-    redirect: "manual",
-    signal: options.signal || AbortSignal.timeout(seconds * 1000),
-  };
-}
-
 export async function request(path: string, options: RequestInit = {}): Promise<Response> {
   if (!desktop) return fetch("/api" + path, { ...options, credentials: "same-origin" });
   try {
-    return await goFetch(apiUrl(server, path), desktopOptions(120, options));
+    return await goFetch(apiUrl(path), {
+      ...options,
+      // The Go cookie jar handles sessions. Never follow a redirect to another server.
+      redirect: "manual",
+      signal: options.signal || AbortSignal.timeout(120_000),
+    });
   } catch {
-    throw new Error("无法连接团队服务器，请检查网络、服务器地址和 HTTPS 证书");
+    throw new Error("无法连接团队服务器，请检查网络和 HTTPS 证书");
   }
-}
-
-export async function probeServer(value: string): Promise<void> {
-  const response = await goFetch(apiUrl(value, "/bootstrap"), desktopOptions(15));
-  if (!response.ok) throw new Error(`连接失败（HTTP ${response.status}）`);
-  const body = await response.json();
-  if (typeof body.initialized !== "boolean" || typeof body.access_configured !== "boolean")
-    throw new Error("该地址不是兼容的 FineSub Knowledge Hub 服务");
 }

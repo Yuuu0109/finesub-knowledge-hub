@@ -37,7 +37,7 @@ function toBytes(base64: string): Uint8Array {
 }
 
 test("desktop transport keeps CSRF header, multipart body, binary bytes and refuses redirects", async () => {
-  const store = new Map<string, string>();
+  const store = new Map([["finesub-review.server", "https://legacy.example.test"]]);
   const captured: any = {};
   Object.assign(globalThis, {
     window: globalThis,
@@ -86,16 +86,14 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
   };
 
   try {
-    const { request, savedServer, customServer, selectServer, scopedDraftKey, desktop, saveDesktopDownload } = await import("../src/transport.ts");
-    assert.equal(customServer(), "");
+    const { request, scopedDraftKey, desktop, saveDesktopDownload } = await import("../src/transport.ts");
     assert.equal(desktop, true, "the MyGo runtime must make the transport choose the desktop path");
-    assert.equal(savedServer(), "https://49.234.185.63");
     const form = new FormData();
     form.append("files", new Blob(["知识正文"], { type: "text/markdown" }), "知识.md");
     const response = await request("/imports", { method: "POST", headers: { "X-CSRF-Token": "test-csrf" }, body: form });
 
-    // 1. absolute URL to the configured server, CSRF header intact.
-    assert.equal(captured.request.url, "https://49.234.185.63/api/imports");
+    // 1. A saved address from an older release cannot redirect requests.
+    assert.equal(captured.request.url, DEFAULT_SERVER + "/api/imports");
     assert.equal(captured.request.method, "POST");
     const headers = new Headers(captured.request.headers);
     assert.equal(headers.get("x-csrf-token"), "test-csrf");
@@ -123,18 +121,7 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
       assert.equal(captured.saved[1], Buffer.from(data).toString("base64"));
     }
 
-    // Drafts stay scoped per server, as before.
-    const oldKey = scopedDraftKey("same-user-and-entry");
-    selectServer("https://another.example.com");
-    assert.equal(savedServer(), "https://another.example.com");
-    assert.equal(customServer(), "https://another.example.com");
-    assert.notEqual(scopedDraftKey("same-user-and-entry"), oldKey);
-    selectServer(DEFAULT_SERVER);
-    assert.equal(store.has("finesub-review.server"), false);
-    assert.equal(savedServer(), DEFAULT_SERVER);
-    assert.equal(scopedDraftKey("same-user-and-entry"), oldKey);
-    store.set("finesub-review.server", DEFAULT_SERVER);
-    assert.equal(customServer(), "");
+    assert.equal(scopedDraftKey("same-user-and-entry"), DEFAULT_SERVER + ":same-user-and-entry");
   } finally {
     delete (globalThis as any).mygo;
   }
