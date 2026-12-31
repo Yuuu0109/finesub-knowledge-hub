@@ -29,9 +29,11 @@ type LocalHistory struct {
 }
 
 type LearningSummary struct {
-	Events   int `json:"events"`
-	Evidence int `json:"evidence"`
-	Skipped  int `json:"skipped"`
+	Events     int `json:"events"`
+	Evidence   int `json:"evidence"`
+	Skipped    int `json:"skipped"`
+	Archived   int `json:"archived"`
+	Duplicates int `json:"duplicates"`
 }
 
 // Only the preview is exposed to the WebView. A round owns immutable inputs
@@ -41,6 +43,7 @@ type mergeState struct {
 	original         []sourceDocument
 	baseDB           []byte
 	sources          [][]byte
+	sourceLabels     []string
 	base, incoming   []sourceDocument
 	prior            LocalKnowledgePreview
 	tasks, proposals map[string]map[string]any
@@ -144,6 +147,7 @@ func (p *localKnowledgePlan) beginRound(appDir string, base, incoming sourceDocu
 			return errors.New("本次导入的学习记录来源合计超过 128 MB，请分批合并")
 		}
 		p.sources = append(slices.Clone(p.sources), incoming.snapshot)
+		p.sourceLabels = append(slices.Clone(p.sourceLabels), filepath.Base(p.inputPaths[len(p.inputPaths)-1]))
 	}
 	p.base, p.incoming = base.Documents, incoming.Documents
 	p.proposals = make(map[string]map[string]any)
@@ -201,7 +205,7 @@ func (p *localKnowledgePlan) fuse(appDir string) error {
 	return nil
 }
 
-func (p *localKnowledgePlan) mergeBundle(appDir, label string, choices map[string]string) ([]byte, *LearningSummary, error) {
+func (p *localKnowledgePlan) mergeBundle(appDir, slotsDir, label string, choices map[string]string) ([]byte, *LearningSummary, error) {
 	docs, err := p.selected(choices)
 	if err != nil {
 		return nil, nil, err
@@ -228,16 +232,23 @@ func (p *localKnowledgePlan) mergeBundle(appDir, label string, choices map[strin
 		}
 	}
 	input := map[string]any{"operation": "merge_apply", "teamName": label, "teamSlug": "merged", "source": "local",
-		"hasBase": p.baseDB != nil, "previous": previous, "documents": docs, "includeLocal": p.includeLocal, "sources": len(p.sources)}
+		"hasBase": p.baseDB != nil, "previous": previous, "documents": docs, "includeLocal": p.includeLocal, "sources": len(p.sources),
+		"sourceLabels": p.sourceLabels}
 	var learning LearningSummary
 	if err := runMergeAdapter(appDir, tmp, input, &learning); err != nil {
 		return nil, nil, err
 	}
 	raw, err := readLocalArchive(filepath.Join(tmp, "nonoka.zip"))
-	if len(p.sources) == 0 {
+	if err != nil || len(p.sources) == 0 {
 		return raw, nil, err
 	}
-	return raw, &learning, err
+	if _, _, err := verifyNonokaBundle(raw, ""); err != nil {
+		return nil, nil, err
+	}
+	if err := storeLearningArchives(slotsDir, filepath.Join(tmp, "archives"), p.sources); err != nil {
+		return nil, nil, fmt.Errorf("无法完整保存学习归档，已停止合并：%w", err)
+	}
+	return raw, &learning, nil
 }
 
 func (s *shellService) AppendLocalMerge(id string, choices map[string]string, incoming string) (*LocalKnowledgePreview, error) {

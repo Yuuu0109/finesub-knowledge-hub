@@ -212,6 +212,7 @@ func newReviewClient() (*http.Client, error) {
 type shellService struct {
 	client    *http.Client
 	localPlan *localKnowledgePlan // protected by nonokaMu
+	pushPlan  *structuredPlan     // protected by nonokaMu
 }
 
 // OpenExternal opens an http or https URL with the system browser. A scheme

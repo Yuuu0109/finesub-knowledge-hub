@@ -197,9 +197,20 @@ func TestLocalMergeNativeTeamUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if listed, err := s.ListLearningArchives(); err != nil || len(listed) != 0 {
+		t.Fatal("preview must not create learning archives", listed, err)
+	}
+	if len(s.localPlan.sources) != 1 {
+		t.Fatal("expected only the local SQLite snapshot, never the published package")
+	}
+	source := s.localPlan.sources[0]
 	rawBackup, err := s.localPlan.backup(app, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	archives, err := s.ListLearningArchives()
+	if err != nil || len(archives) != 1 || !strings.Contains(archives[0].Source, sha256Hex(source)[:8]) {
+		t.Fatal("expected one archive for the backed-up input", archives, err)
 	}
 	backup := writeLocalFixture(t, root, "本机完整备份.zip", rawBackup)
 	reopen, _, err := readLocalKnowledge(app, backup, false, true)
@@ -215,6 +226,24 @@ func TestLocalMergeNativeTeamUpdate(t *testing.T) {
 	result, err := s.ApplyLocalKnowledge(updated.ID, nil)
 	if err != nil || result.Subjects != 2 || result.Learning == nil || result.Learning.Events != 0 || result.Learning.Evidence != 0 {
 		t.Fatal("team application", result, err)
+	}
+	after, err := s.ListLearningArchives()
+	if err != nil || len(after) != 1 || after[0] != archives[0] || after[0].Archived != result.Learning.Archived ||
+		after[0].Duplicates != result.Learning.Duplicates {
+		t.Fatal("applying the same input duplicated or changed its archive", after, result.Learning, err)
+	}
+	page, err := s.ReadLearningArchive(after[0].ID, 0, 20)
+	if err != nil || page.Total != result.Learning.Archived || page.Total == 0 || len(page.Items) != min(page.Total, 20) {
+		t.Fatal("missing native learning details", page, result.Learning, err)
+	}
+	for _, item := range page.Items {
+		if item.Kind == "" || item.Reason == "" || item.Value == "" {
+			t.Fatal("incomplete native learning detail", item)
+		}
+	}
+	stored, err := os.ReadFile(filepath.Join(archiveRoot(nonokaSlotsDirOv), after[0].ID, "knowledge.sqlite"))
+	if err != nil || !bytes.Equal(stored, source) {
+		t.Fatal("source archive differs from the isolated input", err)
 	}
 	snap, err := mergeSnapshot(app, filepath.Join(target, "knowledge.sqlite"), true)
 	if err != nil || snap.History.Revisions <= preview.History.Revisions || snap.History.Evidence < preview.History.Evidence || snap.History.Acks < preview.History.Acks {

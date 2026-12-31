@@ -44,13 +44,15 @@ def _apply(root, info):
     # Only project the changes through the editor. Old unchanged entries may
     # use a historical syntax that the current editor no longer accepts.
     delta = {path: doc for path, doc in documents.items() if doc != previous.get(path)}
-    learning = dict(events=0, evidence=0, skipped=0)
+    learning = dict(events=0, evidence=0, skipped=0, archived=0, duplicates=0)
     repo = KnowledgeRepo.open(root, auto_import=False)
     try:
         apply_documents(repo, delta, preserve_private=info['hasBase'] and not info['includeLocal'])
         if info['includeLocal']:
             for index in range(info['sources']):
-                counts = retain_learning(repo, Path.cwd() / str(index))
+                counts = retain_learning(repo, Path.cwd() / str(index),
+                                         archive_dir=Path.cwd() / 'archives',
+                                         source_key=info['sourceLabels'][index])
                 for key in learning:
                     learning[key] += counts[key]
         info['subjects'] = len(repo.subjects())

@@ -424,15 +424,10 @@ func (s *shellService) saveLocalMergeFile(id string, choices map[string]string, 
 		return "", errors.New("合并预览已失效，请重新选择")
 	}
 	title, prefix := "保存合并正文", "知识库合并-"
-	var raw []byte
-	var err error
 	if backup {
 		title, prefix = "保存完整知识库（含私人内容和历史）", "本机完整备份-"
-		raw, err = p.backup(filepath.Join(os.Getenv("APPDATA"), "Nonoka X"), choices)
-	} else {
-		raw, err = p.release(choices)
 	}
-	if err != nil {
+	if _, err := p.selected(choices); err != nil {
 		return "", err
 	}
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
@@ -451,6 +446,15 @@ func (s *shellService) saveLocalMergeFile(id string, choices map[string]string, 
 			return "", errors.New("请选择新文件名，以保留原知识库")
 		}
 	}
+	var raw []byte
+	if backup {
+		raw, err = p.backup(filepath.Join(os.Getenv("APPDATA"), "Nonoka X"), choices)
+	} else {
+		raw, err = p.release(choices)
+	}
+	if err != nil {
+		return "", err
+	}
 	if err := saveSourceZip(path, raw); err != nil {
 		return "", err
 	}
@@ -461,7 +465,7 @@ func (p *localKnowledgePlan) backup(appDir string, choices map[string]string) ([
 	if p.baseDB == nil {
 		return nil, errors.New("请使用含 SQLite 的基础库创建完整备份")
 	}
-	raw, _, err := p.mergeBundle(appDir, "本机完整备份", choices)
+	raw, _, err := p.mergeBundle(appDir, defaultNonokaSlotsDir(), "本机完整备份", choices)
 	if err != nil {
 		return nil, err
 	}
@@ -492,7 +496,7 @@ func (p *localKnowledgePlan) apply(appDir, slotsDir string, choices map[string]s
 	if p.basePath != "" {
 		prefix, label = "merged", "本地合并 · "+time.Now().Format("01-02 15:04")
 		var err error
-		bundle, learning, err = p.mergeBundle(appDir, label, choices)
+		bundle, learning, err = p.mergeBundle(appDir, slotsDir, label, choices)
 		if err != nil {
 			return NonokaApplyResult{}, err
 		}
