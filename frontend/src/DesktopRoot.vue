@@ -53,7 +53,7 @@ function backHome() {
 }
 </script>
 <template>
-  <div class="desktop-bar">
+  <div class="desktop-bar" :class="{ 'with-sidebar': !setup }">
     <span class="desktop-caption">FineSub <span>Knowledge Hub</span></span>
     <div class="desktop-bar-actions">
       <template v-if="!setup">

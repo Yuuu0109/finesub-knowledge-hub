@@ -368,9 +368,22 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   const nav = page.getByRole('navigation', { name: '主导航' });
   const sidebar = page.locator('#app-navigation');
+  const bar = page.locator('.desktop-bar');
+  const brand = sidebar.getByRole('button', { name: '返回我的知识库' });
+  async function checkDesktopBrand() {
+    assert.doesNotMatch(await bar.innerText(), /FineSub|Knowledge Hub/);
+    assert.equal((await brand.innerText()).replace(/\s+/g, ' '), 'FineSub Knowledge Hub');
+    const side = await sidebar.boundingBox();
+    assert.equal(side.y, 0, '侧栏应从窗口顶部开始');
+    assert.equal((await bar.boundingBox()).x, side.x + side.width, '桌面顶栏应从侧栏右边开始');
+    // The mock does not handle native dragging, which would otherwise swallow the home click.
+    const region = el => getComputedStyle(el).getPropertyValue('--app-region').trim();
+    assert.equal(await sidebar.locator('.sidebar-header').evaluate(region), 'drag');
+    assert.equal(await brand.locator('img').evaluate(region), 'no-drag');
+  }
   await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   assert.equal(await page.title(), 'FineSub Knowledge Hub · 知识库中心');
-  assert.equal(await page.locator('.desktop-caption').textContent(), 'FineSub Knowledge Hub');
+  await checkDesktopBrand();
   assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库']);
   assert.doesNotMatch(await sidebar.innerText(), /本地模式|知识库中心/);
   await page.evaluate(() => { window.scenario.failNonoka = true; });
@@ -769,6 +782,7 @@ try {
   for (const [width, height] of [[1280, 860], [900, 640], [390, 844]]) {
     await page.setViewportSize({ width, height });
     if (width >= 900) {
+      await checkDesktopBrand();
       await page.keyboard.press('Control+k');
       assert.equal(await page.getByRole('textbox', { name: '搜索知识库', exact: true }).evaluate(el => el === document.activeElement), true);
     }
@@ -780,6 +794,7 @@ try {
     if (width === 390) {
       await click('打开导航');
       await nav.waitFor();
+      assert.equal(await brand.innerText(), 'FineSub');
       assert.equal(await nav.getByRole('button', { name: '团队知识库' }).getAttribute('aria-current'), 'page');
       await sidebar.screenshot({ path: join(evidence, 'sidebar-mobile.png') });
       await click('关闭导航');
@@ -1026,7 +1041,9 @@ try {
   }
   checks.push('普通成员可在当前版本和历史发布下载及替换，审核归档、发布和回退仍隐藏，窄屏无横向溢出');
   await page.setViewportSize({ width: 1280, height: 860 });
-  await click('我的知识库');
+  await brand.click();
+  await page.getByRole('heading', { name: '知识库配置' }).waitFor();
+  checks.push('桌面端应用名合入侧栏，点击品牌返回我的知识库，窄屏导航保持单行');
   await page.evaluate(key => localStorage.setItem(key, '#/entries?category=style'), routeKey);
   await page.reload();
   await see('测试署名');
@@ -1089,6 +1106,8 @@ try {
   await page.reload();
   const serverInput = page.getByLabel('服务器地址', { exact: true });
   await serverInput.fill('');
+  assert.equal((await bar.boundingBox()).x, 0);
+  assert.match((await bar.innerText()).replace(/\s+/g, ' '), /FineSub Knowledge Hub/);
   await click('连接');
   await validation(serverInput, '请输入服务器地址');
   await serverInput.fill('incomplete');

@@ -363,7 +363,7 @@ onUnmounted(() => {
           :aria-label="desktop ? '返回我的知识库' : '返回团队知识库'"
           @click="go(home)"
         >
-          <Brand compact />
+          <Brand :subtitle="desktop ? 'Knowledge Hub' : ''" />
         </button>
         <button class="icon-button mobile-only" aria-label="关闭导航" @click="sidebar = false">
           <Icon name="close" :size="18" />
