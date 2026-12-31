@@ -6,10 +6,9 @@ import LocalEntryDocument from "../components/LocalEntryDocument.vue";
 import { useLocalEditor } from "../useLocalEditor";
 import { readDraft, writeDraft } from "../workflow";
 
-const emit = defineEmits<{ label: [value: string] }>();
 const {
   library, entry, scope, draft, dirty, stale, tab, prompt, changes, busy, error, restored,
-  draftError, pendingIds, canLeave, edit, load, reload, acceptBase, save,
+  draftError, pendingIds, status, switchLibrary, canLeave, edit, load, reload, acceptBase, save,
 } = useLocalEditor();
 defineExpose({ canLeave });
 
@@ -23,7 +22,22 @@ const visible = computed(() => {
     (!filter || [row.name, row.intro].some(text => text?.toLowerCase().includes(filter))));
 });
 const list = ref<HTMLElement>();
-watch(() => library.value?.label, label => emit("label", label || "当前知识库"));
+const active = computed(() => status.value?.active || "");
+const choices = computed(() => status.value?.slots || []);
+const currentName = computed(() => status.value?.activeLabel || library.value?.label ||
+  (status.value?.hasLiveDb ? "当前知识库" : "选择知识库"));
+function changeLibrary(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const target = select.value;
+  // Wait for the desktop to confirm the switch before changing the label.
+  select.value = active.value;
+  void switchLibrary(target);
+}
+watch(scope, () => {
+  query.value = "";
+  category.value = "all";
+  if (list.value) list.value.scrollTop = 0;
+});
 watch(() => entry.value?.id, async () => {
   await nextTick();
   list.value?.querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest" });
@@ -53,6 +67,15 @@ function viewChanges() {
 </script>
 
 <template>
+  <Teleport to="#editor-library-picker">
+    <select class="library-picker" aria-label="切换编辑的知识库"
+      :title="currentName + '（同时切换 Nonoka X 使用的知识库）'"
+      :value="active" :disabled="!!busy || !choices.some(slot => slot.name !== active)"
+      @change="changeLibrary">
+      <option v-if="!active" value="" disabled>{{ currentName }}</option>
+      <option v-for="slot in choices" :key="slot.name" :value="slot.name">{{ slot.label }}</option>
+    </select>
+  </Teleport>
   <div ref="workspace" class="local-editor" :style="{ '--list-width': width + 'px' }">
     <aside class="panel index-panel" aria-label="知识条目">
       <div class="filters">
@@ -77,7 +100,7 @@ function viewChanges() {
         </p>
       </div>
       <footer class="index-footer">
-        <span>{{ busy === 'loading' ? '正在读取…' : '共 ' + visible.length + ' 条' }}</span>
+        <span>{{ busy === 'switching' ? '正在切换…' : busy === 'loading' ? '正在读取…' : '共 ' + visible.length + ' 条' }}</span>
         <button class="icon-button" aria-label="刷新词条列表" title="刷新词条列表" :disabled="!!busy"
           @click="load()"><Icon name="refresh" :size="16" /></button>
       </footer>
@@ -153,6 +176,7 @@ function viewChanges() {
 </template>
 
 <style scoped>
+.library-picker { width: clamp(150px, 16vw, 240px); }
 .local-editor {
   display: grid;
   grid-template-columns: clamp(232px, var(--list-width), 38%) 16px minmax(0, 1fr);

@@ -53,7 +53,6 @@ let toastTimer: ReturnType<typeof setTimeout>,
 const routePath = computed(() => route.value.split("?")[0] || home);
 const editingLocal = computed(() => desktop && routePath.value === "local/edit");
 const editor = ref<{ canLeave: () => boolean }>();
-const editorLabel = ref("");
 const routeQuery = computed(() => route.value.split("?").slice(1).join("?"));
 const page = computed(() => !user.value ? home : routePath.value.split("/")[0] || home),
   selectedId = computed(() => routePath.value.split("/")[1] || "");
@@ -101,7 +100,6 @@ function hashChanged() {
     history.replaceState(null, "", "#/" + route.value);
     return;
   }
-  editorLabel.value = "";
   route.value = location.hash.slice(2) || home;
 }
 function closeSidebar(event: KeyboardEvent) {
@@ -460,8 +458,8 @@ onUnmounted(() => {
           >
             <Icon name="menu" />
           </button>
-          <strong v-if="editingLocal" class="editor-label">{{ editorLabel || '编辑知识库' }}</strong>
-          <strong v-else>{{ title }}</strong>
+          <strong>{{ title }}</strong>
+          <div v-if="editingLocal" id="editor-library-picker"></div>
         </div>
         <div v-if="user" class="topbar-actions">
           <button
@@ -503,7 +501,7 @@ onUnmounted(() => {
         </button>
       </header>
       <main v-if="desktop && page === 'local'" class="page" :class="{ 'editor-page': editingLocal }">
-        <LocalEditor v-if="editingLocal" ref="editor" @label="editorLabel = $event" />
+        <LocalEditor v-if="editingLocal" ref="editor" />
         <LocalLibrary v-else />
       </main>
       <main

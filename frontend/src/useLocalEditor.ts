@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import {
-  listLocalEntries, notifyDesktopLocalChanged, readLocalEntry, saveLocalEntry,
-  type LocalEntry, type LocalEntryList,
+  getNonokaStatus, listLocalEntries, notifyDesktopLocalChanged, readLocalEntry, saveLocalEntry,
+  switchNonokaSlot, type LocalEntry, type LocalEntryList, type NonokaStatusView,
 } from "./desktopLocal";
 import { readDraft, removeDraft, writeDraft } from "./workflow";
 
@@ -18,6 +18,7 @@ function sameDraft(a: Draft | null, b: Draft | null) {
 // Local drafts belong to the actual library, independently of the current
 // team login or the library's display name. Never send them to the server.
 export function useLocalEditor() {
+  const status = shallowRef<NonokaStatusView>();
   const library = shallowRef<LocalEntryList>();
   const entry = shallowRef<LocalEntry>();
   const scope = computed(() => libraryScope(library.value?.libraryKey ?? ""));
@@ -28,7 +29,7 @@ export function useLocalEditor() {
   const tab = ref<Tab>("edit");
   const prompt = ref<Prompt>("");
   const changes = ref<string[]>([]);
-  const busy = ref<"loading" | "saving" | "">("");
+  const busy = ref<"loading" | "saving" | "switching" | "">("");
   const error = ref("");
   const restored = ref(false);
   const draftError = ref("");
@@ -78,7 +79,7 @@ export function useLocalEditor() {
   }
 
   function canLeave() {
-    if (busy.value === "saving") return false;
+    if (busy.value === "saving" || busy.value === "switching") return false;
     return flush();
   }
 
@@ -108,34 +109,85 @@ export function useLocalEditor() {
       row.id === id ? { id, category, name, intro } : row) };
   }
 
+  function clearLibrary() {
+    entry.value = undefined;
+    library.value = undefined;
+    persisted = null;
+    draft.value = "";
+    restored.value = false;
+    pendingIds.value.clear();
+    prompt.value = "";
+    tab.value = "edit";
+  }
+
+  async function readLibrary(current: NonokaStatusView) {
+    if (disposed) return;
+    // The working library may have changed even if opening its entries fails.
+    // Never leave a previous library's document under the new selection.
+    if (status.value?.active !== current.active || status.value?.nonokaDir !== current.nonokaDir ||
+        !current.hasLiveDb) clearLibrary();
+    status.value = current;
+    const list = await listLocalEntries();
+    if (disposed) return;
+    const key = libraryScope(list.libraryKey);
+    const last = readDraft<{ id: string }>(key);
+    const target = list.entries.find(row => row.id === last?.id)?.id || list.entries[0]?.id;
+    if (library.value?.libraryKey !== list.libraryKey || !target) clearLibrary();
+    library.value = list;
+    const prefix = draftKey(key, "");
+    try {
+      pendingIds.value = new Set(Object.keys(localStorage)
+        .filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
+    } catch { pendingIds.value.clear(); }
+    if (target) {
+      const next = await readLocalEntry(list.libraryKey, target);
+      if (!disposed) select(next);
+    }
+  }
+
+  async function switchLibrary(name: string) {
+    const previous = status.value;
+    if (busy.value || !previous || !name || name === previous.active || !flush()) return;
+    if (previous.hasLiveDb && (previous.active
+      ? !previous.slots.some(slot => slot.name === previous.active)
+      : previous.slots.some(slot => slot.name === "personal"))) {
+      error.value = "无法确认当前知识库的保存位置，请先在「我的知识库」检查后再切换。";
+      return;
+    }
+    busy.value = "switching";
+    error.value = "";
+    try {
+      let current: NonokaStatusView;
+      try {
+        current = (await switchNonokaSlot(name)).status;
+      } catch (e) {
+        // The switch may have committed before the desktop failed to return
+        // its status. Reconcile before allowing any further edits.
+        const actual = await getNonokaStatus().catch(() => undefined);
+        if (!actual || actual.active === previous.active) throw e;
+        current = actual;
+      }
+      notifyDesktopLocalChanged();
+      await readLibrary(current);
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy.value = "";
+    }
+  }
+
   async function load(id?: string, discard = false) {
     if (busy.value || (!discard && !flush())) return;
     busy.value = "loading";
     error.value = "";
     prompt.value = "";
     try {
-      const list = id ? library.value! : await listLocalEntries();
-      if (disposed) return;
-      const key = libraryScope(list.libraryKey);
-      const last = readDraft<{ id: string }>(key);
-      const target = id || list.entries.find(row => row.id === last?.id)?.id || list.entries[0]?.id;
-      if (!id) {
-        // A malformed or deleted entry should not block the rest of the list.
-        if (library.value?.libraryKey !== list.libraryKey || !target) {
-          entry.value = undefined;
-          persisted = null;
-          draft.value = "";
-        }
-        library.value = list;
-        const prefix = draftKey(key, "");
-        try {
-          pendingIds.value = new Set(Object.keys(localStorage)
-            .filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
-        } catch { pendingIds.value.clear(); }
+      if (id && library.value) {
+        const next = await readLocalEntry(library.value.libraryKey, id);
+        if (!disposed) select(next, discard);
+      } else {
+        await readLibrary(await getNonokaStatus());
       }
-      if (!target) return;
-      const next = await readLocalEntry(list.libraryKey, target);
-      if (!disposed) select(next, discard);
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e);
     } finally {
@@ -210,7 +262,7 @@ export function useLocalEditor() {
   });
 
   return {
-    library, entry, scope, draft, dirty, stale, tab, prompt, changes,
+    status, switchLibrary, library, entry, scope, draft, dirty, stale, tab, prompt, changes,
     busy, error, restored, draftError, pendingIds, canLeave, edit, load, reload, acceptBase, save,
   };
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { controlStyle } from './ui_assertions.mjs';
 
 // A separate context keeps reloads, drafts and library selection independent
 // of the existing checks in verify_desktop_ui.mjs.
@@ -14,7 +15,7 @@ function installEditorBridge({ version, original, alternate }) {
   ].map(entry => ({ ...entry, version: 'v1' }));
   // Same ID and version in both libraries. Only the library key separates drafts.
   const probe = window.editorProbe = JSON.parse(sessionStorage.getItem('fixture') || 'null') || {
-    active: 'a', saves: [], lists: 0, unexpected: [],
+    active: 'a', saves: [], switches: [], lists: 0, unexpected: [],
     a: initial, b: [{ ...initial[0], content: alternate }],
   };
   const persist = () => sessionStorage.setItem('fixture', JSON.stringify(probe));
@@ -22,7 +23,8 @@ function installEditorBridge({ version, original, alternate }) {
     nonokaDir: 'C:\\Test\\knowledge', slotsDir: 'C:\\Test\\nonoka-slots', dirExists: true, hasLiveDb: true,
     active: probe.active, activeLabel: labels[probe.active], previous: '', hasUnsavedEdits: false, glossaryFiles: 0,
     slots: Object.entries(labels).map(([name, label]) => ({
-      name, label, kind: 'local', active: name === probe.active, updatedAt: '2026-12-31T00:00:00Z',
+      name, label, kind: name === 'a' ? 'local' : 'team', releaseName: name === 'a' ? '' : '团队发布版 12 月',
+      active: name === probe.active, subjects: probe[name].length, updatedAt: '2026-12-31T00:00:00Z',
     })),
   });
   window.mygo = {
@@ -30,30 +32,40 @@ function installEditorBridge({ version, original, alternate }) {
     window: { isMaximized: async () => false },
     async call(method, ...args) {
       const entries = probe[probe.active];
+      const libraryKey = 'library-' + probe.active;
       if (method === 'shell.Version') return version;
       if (method === 'shell.RestoreReviewSession' || method === 'shell.CheckUpdateStartup') return null;
       if (method === 'shell.NonokaStatus') return status();
       if (method === 'shell.SwitchNonokaSlot') {
+        probe.switches.push(args[0]);
+        if (probe.failSwitch) {
+          probe.failSwitch = false;
+          throw new Error('无法切换正在使用的知识库');
+        }
         probe.active = args[0];
         persist();
         return { active: probe.active, status: status() };
       }
       if (method === 'shell.ListLocalEntries') {
         probe.lists++;
+        if (probe.failList) {
+          probe.failList = false;
+          throw new Error('新知识库词条读取失败');
+        }
         persist();
-        return { libraryKey: probe.active, label: labels[probe.active],
+        return { libraryKey, label: labels[probe.active],
           entries: entries.map(({ id, name, category, intro }) => ({ id, name, category, intro })) };
       }
       if (method === 'shell.ReadLocalEntry') {
         const [key, id] = args;
-        if (key !== probe.active) throw new Error('知识库已切换');
+        if (key !== libraryKey) throw new Error('知识库已切换');
         return { ...entries.find(entry => entry.id === id) };
       }
       if (method === 'shell.SaveLocalEntry') {
         const [input] = args;
         probe.saves.push({ ...input });
         const entry = entries.find(item => item.id === input.id);
-        if (input.libraryKey !== probe.active || !entry) throw new Error('知识库或词条已切换');
+        if (input.libraryKey !== libraryKey || !entry) throw new Error('知识库或词条已切换');
         if (probe.failSave) {
           probe.failSave = false;
           persist();
@@ -90,6 +102,9 @@ export async function verifyEditorUI(host, evidence) {
   const button = name => page.getByRole('button', { name, exact: true });
   const nav = page.getByRole('navigation', { name: '主导航' });
   const currentNav = nav.locator('[aria-current="page"].active');
+  const title = page.locator('.topbar-title');
+  const library = title.getByLabel('切换编辑的知识库', { exact: true });
+  const search = page.getByLabel('搜索词条', { exact: true });
   const body = page.getByLabel('词条正文', { exact: true });
   const chapters = page.getByLabel('跳转章节');
   const dialog = page.getByRole('dialog');
@@ -101,9 +116,9 @@ export async function verifyEditorUI(host, evidence) {
     assert.equal(await currentNav.innerText(), '我的知识库');
     await nav.getByRole('button', { name: '编辑知识库' }).click();
     await page.waitForURL('**/#/local/edit');
-    await button('晴海').click();
     await body.waitFor();
     assert.equal(await currentNav.innerText(), '编辑知识库');
+    assert.equal(await title.locator('strong').innerText(), '编辑知识库');
   }
   // Both windows read the same entry while it is clean. Writing a draft in
   // the second window must not let the first one's navigation erase it.
@@ -120,6 +135,7 @@ export async function verifyEditorUI(host, evidence) {
       const shared = originalStyle + '\n\n' + note;
       await otherBody.fill(shared);
       await waitForDraft(note, true, other);
+      await page.bringToFront();
       assert.equal(await body.inputValue(), originalStyle);
       if (leave === '返回首页') {
         await nav.getByRole('button', { name: '我的知识库' }).click();
@@ -141,12 +157,57 @@ export async function verifyEditorUI(host, evidence) {
     }
     await button('晴海').click();
   }
-  async function switchLibrary(label) {
+  async function checkSwitching() {
+    const choose = label => library.selectOption({ label });
+    const selected = () => library.locator('option:checked').innerText();
+    const alternateDraft = alternate + '\n\n翻译库草稿。';
+    await button('主播').click();
+    await search.fill('夜场主持');
+    await page.evaluate(() => { window.editorProbe.failSwitch = true; });
+    await choose('翻译资料库');
+    await page.getByRole('alert').filter({ hasText: '无法切换正在使用的知识库' }).waitFor();
+    assert.equal(await selected(), '活动资料库');
+    assert.equal(await body.inputValue(), draft);
+    assert.equal(await search.inputValue(), '夜场主持');
+    await screenshot('switch-error');
+
+    await choose('翻译资料库');
+    assert.equal(await selected(), '翻译资料库');
+    assert.equal(await body.inputValue(), alternate);
+    assert.equal(await search.inputValue(), '');
+    assert.equal(await button('全部').getAttribute('aria-pressed'), 'true');
+    assert.equal(await title.locator('strong').innerText(), '编辑知识库');
+    await screenshot('switched');
+    await body.fill(alternateDraft);
+    await choose('活动资料库');
+    assert.equal(await body.inputValue(), draft);
+    await button('潮汐').click();
+
+    await page.evaluate(() => { window.editorProbe.failList = true; });
+    await choose('翻译资料库');
+    await page.getByRole('alert').filter({ hasText: '新知识库词条读取失败' }).waitFor();
+    assert.equal(await selected(), '翻译资料库');
+    assert.equal(await body.count(), 0);
+    assert.equal(await button('潮汐').count(), 0);
+    await screenshot('switch-read-error');
+    await button('重试').click();
+    assert.equal(await body.inputValue(), alternateDraft);
+    await page.getByText('已恢复草稿').waitFor();
+
+    // The editor and home share one active Nonoka library. Switch back from
+    // home and verify that both the previous entry and its draft survived.
     await nav.getByRole('button', { name: '我的知识库' }).click();
     await page.waitForURL('**/#/local');
-    await page.locator('.slot-row').filter({ hasText: label }).getByRole('button', { name: '切换' }).click();
-    await page.getByRole('heading', { name: label, exact: true }).waitFor();
+    await page.getByRole('heading', { name: '翻译资料库', exact: true }).waitFor();
+    await page.locator('.slot-row').filter({ hasText: '翻译资料库' }).getByText('使用中').waitFor();
+    await page.locator('.slot-row').filter({ hasText: '活动资料库' }).getByRole('button', { name: '切换' }).click();
+    await page.getByRole('heading', { name: '活动资料库', exact: true }).waitFor();
     await openEditor();
+    assert.equal(await selected(), '活动资料库');
+    assert.match(await body.inputValue(), /海面的周期涨落/);
+    await button('晴海').click();
+    assert.equal(await body.inputValue(), draft);
+    assert.deepEqual(await page.evaluate(() => window.editorProbe.switches), ['b', 'b', 'a', 'b', 'a']);
   }
   context.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
@@ -165,21 +226,28 @@ export async function verifyEditorUI(host, evidence) {
     await page.getByRole('heading', { name: '活动资料库' }).waitFor();
     assert.equal(await page.getByRole('main').getByRole('button', { name: '编辑知识库' }).count(), 0);
     await screenshot('home');
+    const fields = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'borderRadius'];
+    let selectStyle;
     for (const action of ['提取知识库', '替换知识库']) {
       assert.equal(await button(action).count(), 0);
       await button('更多知识库操作').click();
       await button(action).waitFor();
       if (action === '提取知识库') await screenshot('home-actions');
       await button(action).click();
+      if (action === '提取知识库') selectStyle = await controlStyle(dialog.locator('select'), fields);
       await page.getByRole('dialog', { name: action }).getByRole('button', { name: '关闭弹窗' }).click();
       await dialog.waitFor({ state: 'hidden' });
     }
     await openEditor();
-    assert.equal(await page.locator('.editor-label').innerText(), '活动资料库');
-    assert.equal(await page.locator('.topbar-title').getByRole('button').count(), 0);
+    assert.equal(await title.getByRole('button').count(), 0);
+    assert.deepEqual(await controlStyle(library, fields), selectStyle);
+    assert.deepEqual(await library.locator('option').allTextContents(), ['活动资料库', '翻译资料库']);
+    assert.equal(await library.locator('option:checked').innerText(), '活动资料库');
     assert.equal(await body.inputValue(), original);
+    await library.click();
+    await screenshot('library-options');
+    await page.keyboard.press('Escape');
     await checkSharedDraft();
-    const search = page.getByLabel('搜索词条', { exact: true });
     await search.fill('潮汐');
     await button('潮汐').waitFor();
     await button('晴海').waitFor({ state: 'hidden' });
@@ -257,13 +325,10 @@ export async function verifyEditorUI(host, evidence) {
     await page.getByText(/已恢复草稿/).first().waitFor();
     assert.equal(await body.inputValue(), draft);
     await screenshot('restored');
-    await switchLibrary('翻译资料库');
-    assert.equal(await body.inputValue(), alternate);
-    await switchLibrary('活动资料库');
-    assert.equal(await body.inputValue(), draft);
+    await checkSwitching();
     assert.deepEqual(await saves(), []);
 
-    const saveRequest = { libraryKey: 'a', id: 'person', version: 'v1', content: draft, confirmed: false };
+    const saveRequest = { libraryKey: 'library-a', id: 'person', version: 'v1', content: draft, confirmed: false };
     await page.evaluate(() => { window.editorProbe.failSave = true; });
     await body.press('Control+s');
     await page.getByRole('alert').filter({ hasText: '本机知识库正在使用中' }).waitFor();
@@ -318,6 +383,8 @@ export async function verifyEditorUI(host, evidence) {
     await page.setViewportSize({ width: 900, height: 640 });
     await screenshot('conflict-diff');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    assert.ok(await title.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await library.evaluate(el => el.getBoundingClientRect().right <= window.innerWidth));
     await button('重新加载').click();
     await button('取消').click();
     await button('编辑').click();
@@ -336,5 +403,5 @@ export async function verifyEditorUI(host, evidence) {
   } finally {
     await context.close();
   }
-  return '本机首页菜单、侧栏导航、词条搜索、分栏、正文定位、预览对比、位置与多窗口草稿恢复、切库隔离、快捷保存及失败重试、改名删节确认、冲突与放弃草稿';
+  return '本机首页菜单、侧栏导航、顶栏切库与失败重试、词条搜索、分栏、正文定位、预览对比、位置与多窗口草稿恢复、切库隔离、快捷保存及失败重试、改名删节确认、冲突与放弃草稿';
 }
