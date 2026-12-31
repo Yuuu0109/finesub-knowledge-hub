@@ -274,7 +274,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
               <Icon name="link" :size="16" />更换服务器
             </button>
             <button type="button" class="text-button" :disabled="busy || testing || !!switchingSlot" @click="emit('checkUpdate')">
-              检查更新
+              <Icon name="download" :size="16" />检查更新
             </button>
           </div>
         </div>

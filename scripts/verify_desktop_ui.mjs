@@ -496,6 +496,7 @@ try {
   const local = page.getByRole('dialog', { name: '本机配置' });
   const switchServer = local.getByRole('button', { name: '更换服务器', exact: true });
   await checkIcon(switchServer, 'link', 16);
+  await checkIcon(local.getByRole('button', { name: '检查更新', exact: true }), 'download', 16);
   assert.equal(await switchServer.getAttribute('title'), null);
   const model = local.getByRole('combobox', { name: '模型名称' });
   const modelList = local.getByRole('listbox', { name: '可选模型' });
