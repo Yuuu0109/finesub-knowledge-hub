@@ -14,7 +14,6 @@ import {
   applyNonokaRelease,
   getNonokaStatus,
   notifyDesktopLocalChanged,
-  openDesktopTools,
   switchNonokaSlot,
   type NonokaStatusView,
 } from "../desktopLocal";
@@ -252,7 +251,7 @@ onUnmounted(() => {
         >
           {{ nonokaBusyId === "__personal__" ? "切换中…" : "切回个人库" }}
         </button>
-        <button type="button" class="text-button" @click="openDesktopTools('nonoka')">
+        <button type="button" class="text-button" @click="go('local')">
           管理知识库
         </button>
       </div>

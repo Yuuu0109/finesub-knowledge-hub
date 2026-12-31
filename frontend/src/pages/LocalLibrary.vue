@@ -76,7 +76,6 @@ onUnmounted(() => window.removeEventListener("desktop-local-changed", load));
     <p v-if="error" role="alert" class="form-error">{{ error }}</p>
     <p v-else-if="notice" role="status" class="green-text">{{ notice }}</p>
     <NonokaSlots
-      v-if="status"
       v-model="status"
       v-model:switching="switching"
       class="panel saved-libraries"

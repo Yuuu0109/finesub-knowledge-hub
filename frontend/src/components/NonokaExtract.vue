@@ -11,7 +11,7 @@ import {
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
 
-const props = defineProps<{ disabled?: boolean; current?: boolean; allowMerge?: boolean; small?: boolean }>();
+const props = defineProps<{ disabled?: boolean; current?: boolean; allowMerge?: boolean }>();
 const emit = defineEmits<{ use: [file: File] }>();
 const open = ref(false);
 const origin = ref<NonokaSourceOrigin>("file");
@@ -72,7 +72,7 @@ async function run(kind: "extract" | "save" | "use") {
 </script>
 
 <template>
-  <button type="button" class="button" :class="{ small }" :disabled="disabled" @click="show">
+  <button type="button" class="button" :disabled="disabled" @click="show">
     <Icon name="download" :size="16" />提取知识库
   </button>
   <Teleport to="body">

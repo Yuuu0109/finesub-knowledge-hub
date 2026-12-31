@@ -338,7 +338,7 @@ onMounted(() => {
   loadSessions();
   if (desktop) {
     loadDesktopLocal();
-    window.addEventListener("desktop-local-changed", loadDesktopLocal);
+    window.addEventListener("desktop-model-changed", loadDesktopLocal);
     unsubscribeProgress = subscribeMergeProgress((st) => {
       const wasRunning = !!runnerState.value?.running;
       runnerState.value = st;
@@ -351,7 +351,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   unsubscribeProgress?.();
-  if (desktop) window.removeEventListener("desktop-local-changed", loadDesktopLocal);
+  if (desktop) window.removeEventListener("desktop-model-changed", loadDesktopLocal);
 });
 </script>
 
@@ -496,7 +496,7 @@ onUnmounted(() => {
                 <span class="muted small-text mono-inline">{{ llmSummary }}</span>
               </div>
               <div class="tools">
-                <button type="button" class="button small" :disabled="activeRunHere" @click="openDesktopTools('llm')">
+                <button type="button" class="button small" :disabled="activeRunHere" @click="openDesktopTools">
                   模型设置
                 </button>
                 <button

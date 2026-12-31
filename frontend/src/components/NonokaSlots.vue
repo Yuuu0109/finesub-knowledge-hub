@@ -73,7 +73,7 @@ async function switchTo(slotName: string) {
         </button>
       </div>
     </div>
-    <p v-else class="empty-small slot-empty">暂无已保存的知识库</p>
+    <p v-else-if="status" class="empty-small slot-empty">暂无已保存的知识库</p>
     <NonokaStorage v-if="managing" @close="managing = false" @changed="copiesChanged" />
   </section>
 </template>

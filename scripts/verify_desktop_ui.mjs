@@ -57,7 +57,7 @@ try {
     sessionStorage.setItem('finesub-review.server-setup', 'true');
     // The scenario the mock answers with, and what the page was seen asking for.
     window.scenario = { check: 'new', install: 'ok' };
-    window.counts = { startup: 0, check: 0, install: 0, apply: 0, minimize: 0, close: 0 };
+    window.counts = { startup: 0, check: 0, install: 0, apply: 0, minimize: 0, close: 0, nonoka: 0 };
     let maximized = false;
     window.requests = [];
     window.savedDownloads = [];
@@ -341,6 +341,7 @@ try {
           window.scenario.manualLibrary = true;
           return window.mygo.call('shell.NonokaStatus');
         }
+        if (method === 'shell.NonokaStatus') window.counts.nonoka++;
         if (method === 'shell.NonokaStatus' && window.scenario.failNonoka) throw new Error('知识库状态读取失败');
         if (method === 'shell.NonokaStatus' && window.scenario.missingLibrary) return {
           nonokaDir: 'C:\\Test\\knowledge', slotsDir: '', dirExists: false, hasLiveDb: false,
@@ -505,27 +506,11 @@ try {
   await pickFolder(home).click();
   await home.getByText('D:\\Library\\knowledge', { exact: true }).waitFor();
   assert.equal(await pickFolder(home).count(), 0);
-  await page.evaluate(() => { window.scenario.manualLibrary = false; window.scenario.missingLibrary = true; });
-  await click('刷新本地知识库');
-  await pickFolder(home).waitFor();
-  await click('本机配置');
-  const settings = page.getByRole('dialog', { name: '本机配置' });
-  await settings.getByRole('tab', { name: 'Nonoka 知识库' }).click();
-  await pickFolder(settings).waitFor();
-  await settings.screenshot({ path: join(evidence, 'nonoka-missing.png') });
-  await page.setViewportSize({ width: 320, height: 844 });
-  assert.ok(await settings.locator('.modal-body').evaluate(el => el.scrollWidth <= el.clientWidth));
-  await settings.screenshot({ path: join(evidence, 'nonoka-missing-320.png') });
-  await page.setViewportSize({ width: 1200, height: 900 });
-  await pickFolder(settings).click();
-  await pickFolder(settings).waitFor({ state: 'hidden' });
-  await click('关闭弹窗');
-  await home.getByText('D:\\Library\\knowledge', { exact: true }).waitFor();
   await page.evaluate(() => { window.scenario.manualLibrary = false; });
   await click('刷新本地知识库');
   await home.locator('.library-name code').filter({ hasText: 'AppData' }).waitFor();
   assert.equal(await pickFolder(home).count(), 0);
-  checks.push('首页及本机配置仅在未识别知识库时显示选择文件夹，取消、错误重试、手选与刷新回显正确');
+  checks.push('我的知识库仅在未识别知识库时显示选择文件夹，取消、错误重试、手选与刷新回显正确');
   await click('提取知识库');
   await page.getByRole('dialog', { name: '提取知识库' }).getByRole('button', { name: '取消' }).click();
   await click('替换知识库');
@@ -559,10 +544,13 @@ try {
   checks.push('默认本地首页，云端路由和搜索受限，提取、替换与合并另存均无需团队服务，冲突须明确选择');
   await page.setViewportSize({ width: 1200, height: 900 });
   const queriesBeforeModelTest = await page.evaluate(() => window.modelQueries.length);
+  const statusReads = await page.evaluate(() => window.counts.nonoka);
   await click('本机配置');
   const local = page.getByRole('dialog', { name: '本机配置' });
   await checkFixedServer();
   await checkIcon(local.getByRole('button', { name: '检查更新', exact: true }), 'download', 16);
+  assert.equal(await local.getByRole('tab').count(), 0, '本机配置直接显示模型设置');
+  assert.doesNotMatch(await local.innerText(), /知识库|管理副本|选择文件夹/);
   const model = local.getByRole('combobox', { name: '模型名称' });
   const modelList = local.getByRole('listbox', { name: '可选模型' });
   const provider = local.getByRole('combobox', { name: '模型提供方' });
@@ -713,26 +701,14 @@ try {
   assert.equal(await local.getByLabel('清除已保存的 API Key').count(), 0);
   assert.equal(await key.getAttribute('placeholder'), '输入本机密钥');
   await click('关闭弹窗');
-  await page.evaluate(() => { window.scenario.failNonoka = true; });
-  await click('本机配置');
-  await see('知识库状态读取失败');
-  await see('5 个模型');
-  assert.equal(await model.inputValue(), 'manual-custom');
-  await click('关闭弹窗');
-  await page.evaluate(() => { window.scenario.failNonoka = false; });
+  assert.equal(await page.evaluate(() => window.counts.nonoka), statusReads, '打开和保存模型配置无需读取知识库状态');
   checks.push('五种模型列表、搜索和键盘选择、CLI 默认模型、切换时忽略旧结果、换地址清空密钥、失败和空列表手填、刷新与保存回显');
-  await click('本机配置');
-  await local.getByRole('tab', { name: 'Nonoka 知识库' }).click();
-  await local.getByRole('button', { name: '提取知识库' }).waitFor();
-  assert.doesNotMatch(await local.innerText(), /glossary|team-default|personal|槽位|纳管|AppData/);
-  await local.screenshot({ path: join(evidence, 'nonoka-tools.png') });
-  assert.equal(await pickFolder(local).count(), 0);
-  assert.doesNotMatch(await local.innerText(), /存放位置|更换文件夹|恢复默认/);
+  assert.doesNotMatch(await home.locator('.saved-libraries').innerText(), /glossary|team-default|personal|槽位|纳管|AppData/);
   const extract = page.getByRole('dialog', { name: '提取知识库' });
   const origin = extract.getByLabel('从哪里提取');
   const localOnly = extract.getByLabel('包含仅自己可见的内容');
   const beforeExtract = await page.evaluate(() => window.requests.length);
-  await local.getByRole('button', { name: '提取知识库' }).click();
+  await home.getByRole('button', { name: '提取知识库' }).click();
   assert.equal(await origin.inputValue(), 'current');
   assert.equal(await localOnly.isChecked(), false);
   assert.doesNotMatch(await extract.innerText(), /SQLite|knowledge\.sqlite|rendered|字段/);
@@ -772,7 +748,6 @@ try {
   await click('选择文件夹');
   await see('Markdown 缺少节点可见性信息，无法区分私人内容，分享前请逐条确认。');
   await extract.getByRole('button', { name: '关闭弹窗' }).click();
-  await local.getByRole('button', { name: '关闭弹窗' }).click();
   assert.deepEqual(await page.evaluate(() => window.extractCalls.at(-1)), ['shell.DiscardNonokaSource', 'preview']);
   assert.equal(await page.evaluate(() => window.requests.length), beforeExtract);
   assert.ok(await page.evaluate(() => !window.extractCalls.some(([method]) => method === 'shell.ReadNonokaSource')));
@@ -1090,6 +1065,13 @@ try {
   assert.doesNotMatch(await mergeView.innerText(), /nonoka_sqlite_extract|finesub-0\.9\.0|分桶|已发布|测试归类原因|无需模型|common\//);
   assert.match(await mergeView.innerText(), /待提交/);
   assert.equal(await mergeView.locator('.cli-fallback').count(), 0);
+  await click('模型设置');
+  await model.fill('codex-b');
+  await click('保存配置');
+  await see('已保存到本机');
+  await local.getByRole('button', { name: '关闭弹窗' }).click();
+  await mergeView.locator('.runner-title').filter({ hasText: 'codex-b' }).waitFor();
+  checks.push('本机配置仅保留模型设置和检查更新，保存后汇总页回显模型，不读取知识库状态');
   await click('开始本机汇总');
   assert.deepEqual(await page.evaluate(() => window.mergeArgs), [serverAddress, '1']);
   await mergeView.screenshot({ path: join(evidence, 'source-uploaded.png') });
@@ -1235,6 +1217,13 @@ try {
   }
   checks.push('普通成员可在当前版本和历史发布下载及替换，审核归档、发布和回退仍隐藏，窄屏无横向溢出');
   await page.setViewportSize({ width: 1280, height: 860 });
+  await click('管理知识库');
+  await home.getByRole('button', { name: '管理副本' }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#/local');
+  assert.equal(await local.count(), 0);
+  checks.push('共享与同步的管理知识库按钮直接进入我的知识库');
+  await nav.getByRole('button', { name: '共享与同步' }).click();
+  await current.getByRole('button', { name: '管理知识库' }).waitFor();
   await brand.click();
   await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   checks.push('桌面端应用名合入侧栏，点击品牌返回我的知识库，窄屏导航保持单行');
@@ -1311,7 +1300,7 @@ try {
     await page.setViewportSize({ width, height: 844 });
     await checkCompactActions(local);
     const toolbar = local.locator('.local-toolbar');
-    assert.ok(await toolbar.evaluate(el => el.scrollWidth <= el.clientWidth && el.querySelector('.local-tabs').scrollWidth <= el.clientWidth));
+    assert.ok(await toolbar.evaluate(el => el.scrollWidth <= el.clientWidth));
     await checkFixedServer();
     await local.screenshot({ path: join(evidence, 'local-tools-' + width + '.png') });
   }

@@ -39,7 +39,7 @@ export async function verifyStorageUI(page, evidence) {
         previous: slots.find(slot => slot.previous)?.name || '' };
     };
     window.mygo.call = async (method, ...args) => {
-      if (method === 'shell.NonokaStatus') return currentStatus();
+      if (method === 'shell.NonokaStatus' && !window.scenario.failNonoka) return currentStatus();
       if (method === 'shell.SwitchNonokaSlot') {
         const [name] = args;
         probe.switches.push(name);
@@ -81,6 +81,15 @@ export async function verifyStorageUI(page, evidence) {
     };
   });
   try {
+    await page.evaluate(() => { window.scenario.failNonoka = true; });
+    await button(home, '刷新本地知识库').click();
+    await home.getByRole('alert').filter({ hasText: '知识库状态读取失败' }).waitFor();
+    assert.equal(await home.getByText('暂无已保存的知识库').count(), 0);
+    assert.ok(await button(home, '管理副本').isVisible());
+    await button(home, '管理副本').click();
+    await row('个人知识库').waitFor();
+    await button(panel, '关闭弹窗').click();
+    await page.evaluate(() => { window.scenario.failNonoka = false; });
     await button(home, '刷新本地知识库').click();
     const previous = slotRow(home, '旧版团队库');
     await previous.waitFor();
@@ -89,14 +98,7 @@ export async function verifyStorageUI(page, evidence) {
     await previous.getByText('使用中').waitFor();
     await home.getByText('已切换至 旧版团队库（原改动已自动保存）').waitFor();
 
-    const settings = dialog('本机配置');
-    await button(page, '本机配置').click();
-    await settings.getByRole('tab', { name: 'Nonoka 知识库' }).click();
-    await slotRow(settings, '旧版团队库').getByText('使用中').waitFor();
-    assert.equal(await button(settings, '切回上一个').count(), 0);
-    await button(slotRow(settings, '美香字幕组'), '切换').click();
-    await slotRow(settings, '美香字幕组').getByText('使用中').waitFor();
-    await button(settings, '关闭弹窗').click();
+    await button(slotRow(home, '美香字幕组'), '切换').click();
     await slotRow(home, '美香字幕组').getByText('使用中').waitFor();
     assert.deepEqual(await page.evaluate(() => window.copyProbe.switches), ['team-old', 'team-default']);
 
@@ -171,10 +173,8 @@ export async function verifyStorageUI(page, evidence) {
     await home.getByRole('heading', { name: '工作字幕库' }).waitFor();
     assert.equal(await home.getByText('旧版团队库', { exact: true }).count(), 0);
 
-    await button(page, '本机配置').click();
-    await settings.getByRole('tab', { name: 'Nonoka 知识库' }).click();
-    await slotRow(settings, '工作字幕库').getByText('使用中').waitFor();
-    await button(settings, '管理副本').click();
+    await slotRow(home, '工作字幕库').getByText('使用中').waitFor();
+    await button(home, '管理副本').click();
     await button(panel, '重命名 个人知识库').click();
     assert.equal(await field.inputValue(), '个人知识库');
     await field.fill('我的备份');
@@ -228,10 +228,8 @@ export async function verifyStorageUI(page, evidence) {
     await panel.getByText('暂无本地副本').waitFor();
     assert.equal(await total.innerText(), '0 B');
     await button(panel, '关闭弹窗').click();
-    await slotRow(settings, '我的备份').waitFor();
-    assert.equal(await settings.getByText('本机修订版', { exact: true }).count(), 0);
-    await button(settings, '关闭弹窗').click();
     await slotRow(home, '我的备份').waitFor();
+    assert.equal(await home.getByText('本机修订版', { exact: true }).count(), 0);
     assert.equal(await page.evaluate(() => window.requests.length), requests);
   } finally {
     await page.setViewportSize(viewport);
@@ -242,5 +240,5 @@ export async function verifyStorageUI(page, evidence) {
   }
   await button(home, '刷新本地知识库').click();
   await slotRow(home, '美香字幕组').getByText('v1.0').waitFor();
-  return '首页与配置逐项切换、自动保存提示、副本改名与回显、本地副本空间、保护项、一键清理、单项和多选删除、取消及过期重试';
+  return '我的知识库支持逐项切换、自动保存提示、副本改名与回显、占用统计、保护项、清理和删除，当前库状态读取失败时仍可管理副本';
 }

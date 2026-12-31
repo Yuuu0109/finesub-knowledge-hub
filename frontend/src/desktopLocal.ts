@@ -114,9 +114,9 @@ export function formatLLMSummary(llm?: LocalLLMConfigView | null): string {
   return `${label} · ${model}`;
 }
 
-export function openDesktopTools(tab: "llm" | "nonoka" = "llm"): void {
+export function openDesktopTools(): void {
   if (!desktop) return;
-  window.dispatchEvent(new CustomEvent("open-desktop-tools", { detail: { tab } }));
+  window.dispatchEvent(new Event("open-desktop-tools"));
 }
 
 export function notifyDesktopLocalChanged(): void {
