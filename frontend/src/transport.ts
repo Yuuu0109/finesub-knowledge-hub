@@ -13,12 +13,12 @@ import { apiUrl, DEFAULT_SERVER } from "./server.ts";
  */
 export const desktop = isMyGo();
 
-export function restoreReviewSession(): Promise<boolean> {
-  return call<boolean>("shell.RestoreReviewSession", DEFAULT_SERVER);
+export function restoreReviewSession(): Promise<{ adminUsername: string } | null> {
+  return call("shell.RestoreReviewSession", DEFAULT_SERVER);
 }
 
-export function rememberDevice(enabled: boolean): Promise<void> {
-  return call("shell.RememberDevice", DEFAULT_SERVER, enabled);
+export function saveReviewSession(adminUsername: string): Promise<void> {
+  return call("shell.SaveReviewSession", DEFAULT_SERVER, adminUsername);
 }
 
 export function forgetReviewSession(adminOnly: boolean): Promise<void> {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { api, post, setCsrf, type User, type Notice, type TeamInfo, date } from "./api";
-import { desktop, forgetReviewSession, rememberDevice, request, restoreReviewSession } from "./transport";
+import { desktop, forgetReviewSession, request, restoreReviewSession, saveReviewSession } from "./transport";
 import { redactDefaultServer } from "./server";
 import Icon from "./components/Icon.vue";
 import Brand from "./components/Brand.vue";
@@ -26,7 +26,7 @@ const user = ref<User | null>(null),
 const home = desktop ? "local" : "entries";
 const loginOpen = ref(false);
 const asAdmin = ref(false);
-const remember = ref(true);
+const savedAdminUsername = ref("");
 const connecting = ref(false);
 const loading = ref(!desktop),
   loginBusy = ref(false),
@@ -125,6 +125,7 @@ function closeLogin() {
 
 function clearAccount() {
   user.value = null;
+  savedAdminUsername.value = "";
   setCsrf("");
   notices.value = [];
   noticeOpen.value = false;
@@ -149,7 +150,8 @@ async function forgetSession(adminOnly = false) {
 function chooseRole(admin: boolean) {
   asAdmin.value = admin;
   loginError.value = "";
-  username.value = password.value = "";
+  username.value = admin && user.value ? savedAdminUsername.value : "";
+  password.value = "";
 }
 function openLogin() {
   chooseRole(!!user.value);
@@ -160,19 +162,22 @@ function setIdentity(result: { user: User; csrf: string }) {
   user.value = result.user;
   setCsrf(result.csrf);
 }
+async function saveSession(adminUsername = "") {
+  if (!desktop) return;
+  savedAdminUsername.value = adminUsername;
+  try {
+    await saveReviewSession(adminUsername);
+  } catch {
+    toast(adminUsername ? "已登录，但未能保存管理员账号" : "已登录，但未能保存成员登录状态", true);
+  }
+}
 async function enterTeam() {
   setIdentity(await post("/auth/enter", {
     passphrase: passphrase.value,
     team: selectedTeam.value || "default",
   }));
   passphrase.value = "";
-  if (desktop) {
-    try {
-      await rememberDevice(remember.value);
-    } catch {
-      toast(remember.value ? "登录成功，但无法记住此设备" : "清除本机登录记录失败", true);
-    }
-  }
+  await saveSession();
 }
 async function signIn() {
   if (loginBusy.value || connecting.value) return;
@@ -182,15 +187,24 @@ async function signIn() {
   try {
     if (!user.value) await enterTeam();
     if (asAdmin.value) {
-      setIdentity(await post("/auth/login", {
+      const result = await post("/auth/login", {
         username: username.value,
         password: password.value,
-      }));
+      });
+      password.value = "";
+      setIdentity(result);
+      await saveSession(result.user.username);
     }
     closeLogin();
   } catch (e) {
     loginError.value = (e as Error).message;
     password.value = "";
+    // Both an incorrect admin password and a revoked member can return 401.
+    if (desktop && user.value && asAdmin.value && (e as { status?: number }).status === 401) {
+      const member = user.value;
+      const response = await request("/auth/me", { signal: AbortSignal.timeout(15000) }).catch(() => null);
+      if (user.value === member && response?.status === 401) await revokeSession();
+    }
   } finally {
     loginBusy.value = false;
   }
@@ -224,6 +238,11 @@ async function signOut() {
     loginBusy.value = false;
   }
 }
+async function revokeSession() {
+  clearAccount();
+  await forgetSession();
+  if (desktop) toast("登录已失效，请重新登录", true);
+}
 async function expired() {
   if (!user.value) return;
   const id = user.value.id;
@@ -232,9 +251,7 @@ async function expired() {
     const result = await request("/auth/me");
     if (user.value?.id !== id) return;
     if (result.status === 401) {
-      clearAccount();
-      await forgetSession();
-      if (desktop) toast("登录已失效，请重新登录", true);
+      await revokeSession();
       return;
     }
     if (!result.ok) throw new Error();
@@ -262,9 +279,12 @@ async function connect() {
   accessConfigured.value = false;
   try {
     let restore = !desktop;
+    let adminUsername = "";
     if (desktop) {
       try {
-        restore = await restoreReviewSession();
+        const saved = await restoreReviewSession();
+        restore = !!saved;
+        adminUsername = saved?.adminUsername || "";
       } catch {
         toast("无法读取本机登录记录，请重新登录", true);
       }
@@ -283,6 +303,7 @@ async function connect() {
       const response = await request("/auth/me", { signal });
       if (response.ok) {
         setIdentity(await response.json());
+        savedAdminUsername.value = adminUsername;
         closeLogin();
         await refresh().catch((e) => toast(e.message, true));
         return;
@@ -521,7 +542,7 @@ onUnmounted(() => {
           <button type="button" class="button primary" @click="connect">重新连接</button>
         </div>
       </div>
-      <form v-else class="account-login" @input="loginError = ''" @submit.prevent="signIn">
+      <form v-else class="account-login" :autocomplete="desktop ? 'off' : undefined" @input="loginError = ''" @submit.prevent="signIn">
         <template v-if="!user">
           <div class="tabs login-roles" role="group" aria-label="登录身份">
             <button type="button" :class="{ active: !asAdmin }" :aria-pressed="!asAdmin" :disabled="loginBusy" @click="chooseRole(false)">普通成员</button>
@@ -530,6 +551,7 @@ onUnmounted(() => {
           <TeamAccessFields
             v-model="passphrase"
             v-model:team="selectedTeam"
+            @update:team="passphrase = username = password = ''"
             :teams="teams"
             :multi-team="multiTeam"
             :busy="loginBusy"
@@ -538,18 +560,15 @@ onUnmounted(() => {
         <p v-if="asAdmin && !initialized" class="callout">管理员尚未初始化</p>
         <template v-else-if="asAdmin">
           <label>管理员账号
-            <input v-model="username" autocomplete="username" :autofocus="!!user" required maxlength="80"
+            <input v-model="username" :autocomplete="desktop ? 'off' : 'username'" :autofocus="!!user && !savedAdminUsername" required maxlength="80"
               placeholder="输入管理员账号" :disabled="loginBusy" />
           </label>
           <label>密码
-            <input v-model="password" type="password" autocomplete="current-password" required maxlength="256"
+            <input v-model="password" type="password" :autocomplete="desktop ? 'off' : 'current-password'"
+              :autofocus="!!user && !!savedAdminUsername" required maxlength="256"
               placeholder="输入管理员密码" :disabled="loginBusy" />
           </label>
         </template>
-        <label v-if="desktop && !user" class="checkbox-label remember-device">
-          <input v-model="remember" type="checkbox" :disabled="loginBusy" />
-          {{ asAdmin ? "记住此设备（成员 30 天，管理员 12 小时）" : "记住此设备（30 天）" }}
-        </label>
         <FormValidation :key="String(asAdmin)" :error="loginError" />
         <div class="modal-actions">
           <button type="button" class="button" :disabled="loginBusy" @click="closeLogin">取消</button>

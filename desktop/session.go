@@ -27,14 +27,26 @@ type reviewJar struct {
 }
 
 type originSession struct {
-	jar    *cookiejar.Jar
-	tokens map[string]deviceToken
-	file   string // empty until the user opts in
+	jar   *cookiejar.Jar
+	saved deviceSession
+	file  string
 }
 
 type deviceToken struct {
 	Value   string
 	Expires time.Time
+}
+
+// Keep the member key compatible with existing DPAPI files. Admin cookies
+// belong exclusively to the running HTTP client's in-memory jar.
+type deviceSession struct {
+	Member        deviceToken `json:"review_access"`
+	AdminUsername string      `json:"adminUsername,omitempty"`
+}
+
+// Only the username may cross the bridge. The server verifies the member.
+type ReviewSessionInfo struct {
+	AdminUsername string `json:"adminUsername"`
 }
 
 func newReviewJar() *reviewJar {
@@ -51,7 +63,7 @@ func (j *reviewJar) session(origin string) *originSession {
 	}
 	// The standard jar constructor with nil options always succeeds.
 	jar, _ := cookiejar.New(nil)
-	s := &originSession{jar: jar, tokens: make(map[string]deviceToken)}
+	s := &originSession{jar: jar}
 	j.origins[origin] = s
 	return s
 }
@@ -70,10 +82,7 @@ func sessionExpiry(cookie *http.Cookie, now time.Time) time.Time {
 	if cookie.MaxAge < 0 || cookie.Value == "" || !cookie.HttpOnly || cookie.Path != "/" || cookie.Domain != "" {
 		return time.Time{}
 	}
-	limit := 30 * 24 * time.Hour
-	if cookie.Name == adminCookie {
-		limit = 12 * time.Hour
-	}
+	const limit = 30 * 24 * time.Hour
 	if cookie.MaxAge > 0 {
 		return now.Add(time.Duration(min(cookie.MaxAge, int(limit/time.Second))) * time.Second)
 	}
@@ -86,38 +95,30 @@ func sessionExpiry(cookie *http.Cookie, now time.Time) time.Time {
 func (j *reviewJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	origin := reviewOrigin(u)
-	s := j.session(origin)
+	s := j.session(reviewOrigin(u))
 	s.jar.SetCookies(u, cookies)
 	now := time.Now()
-	changed := false
 	for _, cookie := range cookies {
-		if cookie.Name != accessCookie && cookie.Name != adminCookie {
+		if cookie.Name != accessCookie {
 			continue
 		}
-		changed = true
+		// A new team or member must never inherit the old admin's name.
+		s.saved = deviceSession{}
+		if s.file != "" {
+			if err := removeSessionFile(s.file); err != nil {
+				log.Printf("清除旧登录状态失败：%v", err)
+			}
+			s.file = ""
+		}
 		expiry := sessionExpiry(cookie, now)
 		if expiry.After(now) && (!cookie.Secure || u.Scheme == "https") {
-			s.tokens[cookie.Name] = deviceToken{cookie.Value, expiry}
-		} else {
-			delete(s.tokens, cookie.Name)
-		}
-		if cookie.Name == accessCookie {
-			// A new member session always gets its own remember-device choice.
-			delete(s.tokens, adminCookie)
-			if s.file != "" {
-				if err := removeSessionFile(s.file); err != nil {
-					log.Printf("清除旧登录状态失败：%v", err)
-				}
-				s.file = ""
-			}
+			s.saved.Member = deviceToken{cookie.Value, expiry}
 		}
 	}
-	if changed && s.file != "" {
-		if err := s.save(origin); err != nil {
-			log.Printf("更新已记住的登录状态失败：%v", err)
-		}
-	}
+}
+
+func (s *originSession) dropAdmin(u *url.URL) {
+	s.jar.SetCookies(u, []*http.Cookie{{Name: adminCookie, Path: "/", MaxAge: -1}})
 }
 
 func removeSessionFile(path string) error {
@@ -128,10 +129,10 @@ func removeSessionFile(path string) error {
 }
 
 func (s *originSession) save(origin string) error {
-	if !s.tokens[accessCookie].Expires.After(time.Now()) {
-		return removeSessionFile(s.file)
+	if !s.saved.Member.Expires.After(time.Now()) {
+		return errors.New("服务器没有返回可保存的访问会话")
 	}
-	data, err := json.Marshal(s.tokens)
+	data, err := json.Marshal(s.saved)
 	if err != nil {
 		return err
 	}
@@ -156,59 +157,64 @@ func sessionLocation(server string) (string, string, error) {
 	return origin, filepath.Join(filepath.Dir(config), "sessions", sha256Hex([]byte(origin))+".dat"), nil
 }
 
-// RestoreReviewSession only reports whether the app should ask /auth/me.
-// The server remains authoritative for identity, permissions and revocation.
-func (s *shellService) RestoreReviewSession(server string) (bool, error) {
+// A fresh page (including a reload in the same process) starts as a member.
+// The caller must still validate the session with /auth/me.
+func (s *shellService) RestoreReviewSession(server string) (*ReviewSessionInfo, error) {
 	origin, path, err := sessionLocation(server)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	j := s.client.Jar.(*reviewJar)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	state := j.session(origin)
 	u, _ := url.Parse(origin + "/api/auth/me")
+	state.dropAdmin(u)
 	for _, c := range state.jar.Cookies(u) {
 		if c.Name == accessCookie {
-			return true, nil
+			return &ReviewSessionInfo{AdminUsername: state.saved.AdminUsername}, nil
 		}
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if len(data) == 0 || len(data) > 16*1024 {
-		return false, removeSessionFile(path)
+		return nil, removeSessionFile(path)
 	}
 	plain, err := deviceSessionData(data, origin, false)
 	if err != nil {
-		return false, removeSessionFile(path)
+		return nil, removeSessionFile(path)
 	}
 	defer clear(plain)
-	var tokens map[string]deviceToken
-	now := time.Now()
-	if json.Unmarshal(plain, &tokens) != nil || !tokens[accessCookie].Expires.After(now) || tokens[accessCookie].Value == "" {
-		return false, removeSessionFile(path)
+	var record struct {
+		deviceSession
+		LegacyAdmin json.RawMessage `json:"review_session"`
 	}
-	for _, name := range []string{accessCookie, adminCookie} {
-		t := tokens[name]
-		if t.Value == "" || !t.Expires.After(now) {
-			continue
-		}
-		state.tokens[name] = t
-		state.jar.SetCookies(u, []*http.Cookie{{
-			Name: name, Value: t.Value, HttpOnly: true, Secure: u.Scheme == "https",
-			Path: "/", Expires: t.Expires, SameSite: http.SameSiteStrictMode,
-		}})
+	if json.Unmarshal(plain, &record) != nil || !record.Member.Expires.After(time.Now()) || record.Member.Value == "" {
+		return nil, removeSessionFile(path)
 	}
+	state.saved = record.deviceSession
 	state.file = path
-	return true, nil
+	if len(record.LegacyAdmin) != 0 {
+		// Remove the legacy administrator token before restoring anything.
+		clear(record.LegacyAdmin)
+		if err := state.save(origin); err != nil {
+			state.saved = deviceSession{}
+			return nil, errors.Join(err, removeSessionFile(path))
+		}
+	}
+	state.jar.SetCookies(u, []*http.Cookie{{
+		Name: accessCookie, Value: record.Member.Value, HttpOnly: true, Secure: u.Scheme == "https",
+		Path: "/", Expires: record.Member.Expires, SameSite: http.SameSiteStrictMode,
+	}})
+	return &ReviewSessionInfo{AdminUsername: record.AdminUsername}, nil
 }
 
-func (s *shellService) RememberDevice(server string, enabled bool) error {
+func (s *shellService) SaveReviewSession(server, adminUsername string) error {
 	origin, path, err := sessionLocation(server)
 	if err != nil {
 		return err
@@ -217,19 +223,9 @@ func (s *shellService) RememberDevice(server string, enabled bool) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	state := j.session(origin)
-	if !enabled {
-		state.file = ""
-		return removeSessionFile(path)
-	}
-	if !state.tokens[accessCookie].Expires.After(time.Now()) {
-		return errors.New("服务器没有返回可保存的访问会话")
-	}
+	state.saved.AdminUsername = adminUsername
 	state.file = path
-	if err := state.save(origin); err != nil {
-		state.file = ""
-		return err
-	}
-	return nil
+	return state.save(origin)
 }
 
 func (s *shellService) ForgetReviewSession(server string, adminOnly bool) error {
@@ -248,11 +244,7 @@ func (s *shellService) ForgetReviewSession(server string, adminOnly bool) error 
 			return nil
 		}
 		u, _ := url.Parse(origin)
-		state.jar.SetCookies(u, []*http.Cookie{{Name: adminCookie, Path: "/", MaxAge: -1}})
-		delete(state.tokens, adminCookie)
-		if state.file != "" {
-			return state.save(origin)
-		}
+		state.dropAdmin(u)
 		return nil
 	}
 	delete(j.origins, origin)

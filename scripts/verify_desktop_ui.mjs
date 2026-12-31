@@ -187,15 +187,20 @@ try {
           const member = { id: 'test-member', name: '测试署名', role: 'member', is_super_admin: false };
           if (path === '/api/auth/enter') {
             window.signedIn = true;
+            window.adminActive = false;
             answer(200, 'OK', { user: member, csrf: 'member' });
             return;
           }
           if (window.signedIn) {
             if (path === '/api/auth/login') {
               if (window.scenario.rejectAdmin) answer(401, 'Unauthorized', { detail: '管理员账号或密码错误' });
-              else answer(200, 'OK', { user, csrf: 'fixture' });
+              else {
+                window.adminActive = true;
+                answer(200, 'OK', { user, csrf: 'fixture' });
+              }
               return;
             }
+            if (path === '/api/auth/logout') window.adminActive = false;
             if (path === '/api/auth/leave') {
               window.signedIn = false;
               answer(200, 'OK', { ok: true });
@@ -220,7 +225,7 @@ try {
             }
             const data = {
               '/api/users': [user], '/api/notices': [], '/api/settings': { name: '美香字幕组知识库' }, '/api/teams': [],
-              '/api/auth/me': { user: member, csrf: 'member' },
+              '/api/auth/me': window.adminActive ? { user, csrf: 'fixture' } : { user: member, csrf: 'member' },
               '/api/auth/logout': { user: member, csrf: 'member' },
               '/api/quick/cards': { items: [], done: 0, total: 0 },
               '/api/releases': window.releases, '/api/releases/candidates': [],
@@ -243,17 +248,26 @@ try {
           answer(401, 'Unauthorized', { detail: '请先输入访问口令' });
           return;
         }
-        if (['shell.RestoreReviewSession', 'shell.RememberDevice', 'shell.ForgetReviewSession'].includes(method)) {
+        if (['shell.RestoreReviewSession', 'shell.SaveReviewSession', 'shell.ForgetReviewSession'].includes(method)) {
           window.sessionCalls.push([method, ...args]);
+          if (args[0] !== serverAddress) throw new Error('登录记录未使用内置团队服务器');
+          // Only the mock's member marker and account name survive page reload.
           if (method === 'shell.RestoreReviewSession') {
             const state = sessionStorage.getItem('mock-member');
             window.signedIn = state === 'valid';
             if (state) window.connectionFinished = true;
-            return !!state;
+            return state ? { adminUsername: sessionStorage.getItem('mock-admin-name') || '' } : null;
           }
-          if (method === 'shell.ForgetReviewSession' && args[1]) return;
-          if (method === 'shell.RememberDevice' && args[1]) sessionStorage.setItem('mock-member', 'valid');
-          else sessionStorage.removeItem('mock-member');
+          if (method === 'shell.SaveReviewSession') {
+            sessionStorage.setItem('mock-member', 'valid');
+            sessionStorage.setItem('mock-admin-name', args[1]);
+          } else {
+            window.adminActive = false;
+            if (args[1]) return;
+            window.signedIn = false;
+            sessionStorage.removeItem('mock-member');
+            sessionStorage.removeItem('mock-admin-name');
+          }
           return;
         }
         if (method.includes('LocalKnowledge') || method === 'shell.SaveLocalMerge') {
@@ -804,11 +818,29 @@ try {
   await click('登录');
   const login = page.getByRole('dialog', { name: '登录', exact: true });
   const submitLogin = login.getByRole('button', { name: '登录', exact: true });
+  const adminLogin = page.getByRole('dialog', { name: '管理员登录', exact: true });
+  const adminName = adminLogin.getByLabel('管理员账号', { exact: true });
+  const adminPassword = adminLogin.getByLabel('密码', { exact: true });
+  const submitAdmin = adminLogin.getByRole('button', { name: '登录', exact: true });
+  const savedSessions = () => page.evaluate(() => window.sessionCalls.filter(([method]) => method === 'shell.SaveReviewSession'));
+  async function checkAdminLogin(expectedUsername) {
+    await click('管理员登录');
+    assert.equal(await adminName.inputValue(), expectedUsername);
+    assert.equal(await adminPassword.inputValue(), '');
+    assert.equal(await adminPassword.getAttribute('autocomplete'), 'off');
+    assert.equal(await adminLogin.getByLabel('访问口令', { exact: true }).count(), 0);
+    assert.equal(await adminLogin.getByRole('checkbox').count(), 0);
+  }
+  async function checkSessionCleared() {
+    assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.ForgetReviewSession', serverAddress, false]);
+    assert.deepEqual(await page.evaluate(() => [sessionStorage.getItem('mock-member'), sessionStorage.getItem('mock-admin-name')]), [null, null]);
+  }
   await gated('finishConnect');
   await page.getByLabel('访问口令', { exact: true }).waitFor();
   await checkFixedServer();
   const passphrase = page.getByLabel('访问口令', { exact: true });
-  assert.ok(await login.getByLabel('记住此设备（30 天）').isChecked());
+  assert.equal(await login.getByRole('checkbox').count(), 0);
+  assert.doesNotMatch(await login.innerText(), /记住此设备/);
   await submitLogin.click();
   await validation(passphrase, '请输入访问口令');
   await passphrase.press('Enter');
@@ -940,22 +972,29 @@ try {
   await click('我的知识库');
   await click('登录');
   await login.getByRole('button', { name: '管理员', exact: true }).click();
-  assert.ok(await login.getByLabel('记住此设备（成员 30 天，管理员 12 小时）').isChecked());
-  await checkFieldSizes(login.locator('.entry-input, label > input:not([type=checkbox])'));
+  assert.equal(await login.getByRole('checkbox').count(), 0);
+  assert.doesNotMatch(await login.innerText(), /记住此设备/);
+  await checkFieldSizes(login.locator('.entry-input, label > input'));
   await login.screenshot({ path: join(evidence, 'admin-login.png') });
   await passphrase.fill('test-passphrase');
-  await login.getByLabel('管理员账号').fill('mika');
+  await login.getByLabel('管理员账号').fill('MIKA');
   await login.getByLabel('密码', { exact: true }).fill('invalid');
   await page.evaluate(() => { window.scenario.rejectAdmin = true; });
   await submitLogin.click();
   await alert('管理员账号或密码错误');
   assert.equal(await passphrase.count(), 0);
+  assert.equal(await adminPassword.inputValue(), '');
+  assert.deepEqual(await savedSessions(), [['shell.SaveReviewSession', serverAddress, '']]);
   await page.evaluate(() => { window.scenario.rejectAdmin = false; });
-  await page.getByRole('dialog').getByLabel('密码', { exact: true }).fill('test-password');
-  await page.getByRole('dialog').getByRole('button', { name: '登录', exact: true }).click();
+  await adminPassword.fill('test-password');
+  await submitAdmin.click();
   await page.getByRole('button', { name: '管理设置' }).waitFor();
   assert.equal(await page.evaluate(() => window.requests.filter(p => p === '/api/auth/enter').length), 1);
-  assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.RememberDevice', serverAddress, true]);
+  assert.deepEqual(await savedSessions(), [
+    ['shell.SaveReviewSession', serverAddress, ''],
+    ['shell.SaveReviewSession', serverAddress, 'mika'],
+  ]);
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /test-passphrase|test-password/);
   assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库', '团队知识库', '整理与合并', '共享与同步']);
   assert.doesNotMatch(await sidebar.innerText(), /本地模式|知识库中心|美香字幕组知识库/);
   assert.equal(await nav.getByRole('button', { name: '团队知识库' }).getAttribute('title'), '美香字幕组知识库');
@@ -1181,13 +1220,32 @@ try {
   });
   await click('退出管理员登录');
   await see('管理员登录');
-  await click('管理员登录');
-  await click('登录');
-  await validation(modal.getByLabel('管理员账号', { exact: true }), '请输入管理员账号');
-  await modal.getByLabel('管理员账号', { exact: true }).fill('demo');
-  await click('登录');
-  await validation(modal.getByLabel('密码', { exact: true }), '请输入密码');
+  await checkAdminLogin('mika');
+  await adminName.fill('');
+  await submitAdmin.click();
+  await validation(adminName, '请输入管理员账号');
+  await adminName.fill('demo');
+  await submitAdmin.click();
+  await validation(adminPassword, '请输入密码');
+  await adminPassword.fill('unsaved-password');
   await click('取消');
+  await checkAdminLogin('mika');
+  await adminName.fill('wrong-account');
+  await adminPassword.fill('invalid');
+  await page.evaluate(() => { window.scenario.rejectAdmin = true; });
+  const beforeFailedLogin = await savedSessions();
+  await submitAdmin.click();
+  await alert('管理员账号或密码错误');
+  assert.equal(await adminName.inputValue(), 'wrong-account');
+  assert.equal(await adminPassword.inputValue(), '');
+  assert.deepEqual(await page.evaluate(() => window.requests.filter(p => p.startsWith('/api/auth/')).slice(-2)),
+    ['/api/auth/login', '/api/auth/me']);
+  assert.deepEqual(await savedSessions(), beforeFailedLogin);
+  await page.evaluate(() => { window.scenario.rejectAdmin = false; });
+  await click('取消');
+  await checkAdminLogin('mika');
+  await click('取消');
+  checks.push('退出管理员后保留成员和上次成功登录的账号，取消或密码错误不改账号，密码每次重新输入');
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '共享与同步' }).click();
   const current = page.locator('.team-version');
   await current.getByRole('link', { name: '下载知识库包', exact: true }).waitFor();
@@ -1269,32 +1327,61 @@ try {
   assert.equal(await page.evaluate(key => localStorage.getItem(key), routeKey), null);
   checks.push('旧版重启路由按服务器隔离，恢复知识库和分类筛选后清除');
   assert.ok(await page.evaluate(() => window.requests.includes('/api/auth/me') && !window.requests.includes('/api/auth/enter')));
+  await checkAdminLogin('mika');
+  await click('取消');
   await click('退出知识库');
   await page.getByRole('button', { name: '登录', exact: true }).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.ForgetReviewSession', serverAddress, false]);
+  await checkSessionCleared();
   await click('登录');
+  await login.getByRole('button', { name: '管理员', exact: true }).click();
+  assert.equal(await login.getByLabel('管理员账号').inputValue(), '');
+  assert.equal(await passphrase.inputValue(), '');
+  await login.getByRole('button', { name: '普通成员', exact: true }).click();
   await passphrase.fill('test-passphrase');
-  await login.getByLabel('记住此设备（30 天）').uncheck();
   await submitLogin.click();
   await see('测试署名');
-  assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.RememberDevice', serverAddress, false]);
+  assert.deepEqual(await savedSessions(), [['shell.SaveReviewSession', serverAddress, '']]);
   await page.reload();
-  await page.getByRole('heading', { name: '知识库配置' }).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.requests), []);
+  await see('测试署名');
+  assert.deepEqual(await page.evaluate(() => window.requests.filter(p => p.startsWith('/api/auth/'))), ['/api/auth/me']);
+  await checkAdminLogin('');
+  await adminName.fill('mika');
+  await adminPassword.fill('test-password');
+  await submitAdmin.click();
+  await page.getByRole('button', { name: '管理设置' }).waitFor();
+  assert.deepEqual(await savedSessions(), [['shell.SaveReviewSession', serverAddress, 'mika']]);
+  // Restart while still signed in as admin, without signing out first.
+  await page.reload();
+  await see('测试署名');
+  assert.equal(await page.getByRole('button', { name: '管理设置' }).count(), 0);
+  await checkAdminLogin('mika');
+  await submitAdmin.click();
+  await validation(adminPassword, '请输入密码');
+  assert.deepEqual(await page.evaluate(() => window.requests.filter(p => p.startsWith('/api/auth/'))), ['/api/auth/me']);
+  checks.push('普通成员自动恢复原署名，管理员直接重启也只恢复成员，账号预填且密码必填');
+
+  await page.evaluate(() => { window.signedIn = false; });
+  await adminPassword.fill('test-password');
+  await submitAdmin.click();
+  await see('登录已失效，请重新登录');
+  assert.equal(await page.locator('dialog[open], .user-card').count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.requests.filter(p => p.startsWith('/api/auth/')).slice(-2)),
+    ['/api/auth/login', '/api/auth/me']);
+  await checkSessionCleared();
   await page.evaluate(() => sessionStorage.setItem('mock-member', 'revoked'));
   await page.reload();
   await see('登录已失效，请重新登录');
   assert.equal(await page.locator('dialog[open], .user-card').count(), 0);
   assert.deepEqual(await page.evaluate(() => window.requests), ['/api/bootstrap', '/api/auth/me']);
-  assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.ForgetReviewSession', serverAddress, false]);
-  checks.push('恢复时沿用原署名，成员退出、取消记住和会话撤销后均回到本地首页');
-  await page.evaluate(() => sessionStorage.setItem('mock-member', 'valid'));
-  await page.reload();
-  await click('管理员登录');
-  const adminLogin = page.getByRole('dialog', { name: '管理员登录' });
-  await adminLogin.getByLabel('管理员账号').fill('mika');
-  await adminLogin.getByLabel('密码', { exact: true }).fill('test-password');
-  await adminLogin.getByRole('button', { name: '登录', exact: true }).click();
+  await checkSessionCleared();
+  checks.push('退出知识库、启动时会话被撤销、管理员登录时成员已失效均清除登录记录和管理员账号');
+  await click('登录');
+  await login.getByRole('button', { name: '管理员', exact: true }).click();
+  assert.equal(await login.getByLabel('管理员账号').inputValue(), '');
+  await passphrase.fill('test-passphrase');
+  await login.getByLabel('管理员账号').fill('mika');
+  await login.getByLabel('密码', { exact: true }).fill('test-password');
+  await submitLogin.click();
   await page.getByRole('button', { name: '管理设置' }).waitFor();
   await page.evaluate(() => { window.scenario.offline = true; });
   await click('退出管理员登录');
@@ -1304,10 +1391,12 @@ try {
   await page.reload();
   await see('测试署名');
   assert.equal(await page.getByRole('button', { name: '管理设置' }).count(), 0);
+  await checkAdminLogin('mika');
+  await click('取消');
   await page.evaluate(() => { window.scenario.offline = true; });
   await click('退出知识库');
   await see('已在本机退出，服务器暂时无法确认退出状态');
-  assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.ForgetReviewSession', serverAddress, false]);
+  await checkSessionCleared();
   await page.reload();
   await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.requests), []);
@@ -1339,7 +1428,7 @@ try {
     await local.screenshot({ path: join(evidence, 'local-tools-' + width + '.png') });
   }
   await local.getByRole('button', { name: '关闭弹窗' }).click();
-  checks.push('忽略旧服务器地址与设置页标记，登录、记住设备、汇总和知识库替换只使用内置服务器，界面隐藏地址');
+  checks.push('忽略旧服务器地址与设置页标记，登录、会话恢复、汇总和知识库替换只使用内置服务器，界面隐藏地址');
   assert.deepEqual(errors, []);
   await writeFile(join(evidence, 'result.json'), JSON.stringify({
     mode: 'mocked window.mygo, no native execution', version, offered: newer, checks, notes, pageErrors: errors

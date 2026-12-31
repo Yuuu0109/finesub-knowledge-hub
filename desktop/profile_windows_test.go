@@ -89,7 +89,7 @@ func TestWindowsProfileUpgrade(t *testing.T) {
 		{Name: accessCookie, Value: "member", HttpOnly: true, Path: "/", MaxAge: 600, Secure: true},
 		{Name: adminCookie, Value: "admin", HttpOnly: true, Path: "/", MaxAge: 600, Secure: true},
 	})
-	if err := s.RememberDevice(server, true); err != nil {
+	if err := s.SaveReviewSession(server, "mika"); err != nil {
 		t.Fatal(err)
 	}
 	bundle, sum := buildTestNonokaBundle(t, "team", map[string]string{"common/词条.md": "# 词条"}, "test", "测试", "v1")
@@ -108,7 +108,7 @@ func TestWindowsProfileUpgrade(t *testing.T) {
 	}
 	localConfigDir = next
 	restored := newTestShell(t)
-	if ok, err := restored.RestoreReviewSession(server); err != nil || !ok || len(restored.client.Jar.Cookies(u)) != 2 {
+	if info, err := restored.RestoreReviewSession(server); err != nil || info == nil || info.AdminUsername != "mika" || len(restored.client.Jar.Cookies(u)) != 1 {
 		t.Fatalf("session did not survive migration: %v", err)
 	}
 	slots := defaultNonokaSlotsDir()
