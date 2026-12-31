@@ -14,7 +14,7 @@ import { createServer } from 'node:http';
 import { readFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { resolve, join, extname, sep } from 'node:path';
 import assert from 'node:assert/strict';
-import { checkFieldSizes, checkNumericFont, controlStyle } from './ui_assertions.mjs';
+import { checkCompactActions, checkFieldSizes, checkNumericFont, controlStyle } from './ui_assertions.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = resolve(import.meta.dirname, '..'), dist = join(root, 'frontend/dist');
@@ -504,6 +504,7 @@ try {
   const key = local.getByLabel('API Key', { exact: true });
   await see('5 个模型');
   await page.mouse.move(0, 0);
+  await checkCompactActions(local);
   const fieldProps = ['width', 'height', 'padding', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight',
     'border', 'borderRadius', 'backgroundColor', 'backgroundImage', 'backgroundSize', 'backgroundPosition', 'boxShadow'];
   const menuProps = ['width', 'padding', 'border', 'borderRadius', 'backgroundColor', 'boxShadow', 'scrollbarWidth'];
@@ -1037,6 +1038,7 @@ try {
   const legacy = page.locator('.release-card').filter({ hasText: '知识库 · 2026-12-29 02:30' });
   const native = page.locator('.release-card').filter({ hasText: '原生版本' });
   await native.getByRole('button', { name: '回退到此版本' }).click();
+  await checkCompactActions(native.locator('.release-management'));
   await click('确认回退并生成版本');
   await validation(modal.getByLabel('回退原因'), '请输入回退原因');
   await click('取消');
@@ -1276,6 +1278,9 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await click('本机配置');
   assert.ok(await defaultHidden());
+  await checkCompactActions(local);
+  const actions = local.locator('.local-actions');
+  assert.ok(await actions.evaluate(el => el.scrollWidth <= el.clientWidth));
   await local.screenshot({ path: join(evidence, 'server-tools-mobile.png') });
   await click('关闭弹窗');
   await page.setViewportSize({ width: 1200, height: 900 });

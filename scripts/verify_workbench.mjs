@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import assert from 'node:assert/strict';
-import { checkNumericFont } from './ui_assertions.mjs';
+import { checkCompactActions, checkNumericFont } from './ui_assertions.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = resolve(import.meta.dirname, '..');
@@ -70,12 +70,14 @@ try {
   await page.getByRole('button', { name: '上传并预检', exact: true }).click();
   await button('导入待审').waitFor();
   await checkNumericFont(page.locator('.import-summary strong').first());
+  await checkCompactActions(page.locator('.import-table'));
   await capture('import-confirm.png');
   await button('导入待审').click();
   await button('查看词条').click();
   await page.getByText('当前导入批次', { exact: true }).waitFor();
   await button('通用知识').click();
   await page.waitForURL(/category=common/);
+  await checkCompactActions(page.locator('.filter-bar'));
   await page.getByRole('button', { name: '开始审核', exact: true }).click();
   await button('通过').waitFor();
   checks.push('真实文件上传、worker 预检、确认导入、按批次进入审核');
@@ -160,10 +162,11 @@ try {
   await page.locator('.filters').waitFor();
   await page.locator('.toast').waitFor({ state: 'hidden' });
   await capture('dashboard-desktop.png');
-  for (const width of [900, 390]) {
+  for (const width of [900, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(firstUrl);
     await page.locator('.review-heading h1').waitFor();
+    await checkCompactActions(page.locator('.review-top'));
     await capture(`review-${width}.png`);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `overflow at ${width}px`);
     await page.locator('.decision-panel').waitFor();
@@ -172,7 +175,7 @@ try {
     await page.getByLabel('对比版本').selectOption('published');
     await capture(`review-${width}-versions.png`);
   }
-  checks.push('旧工作台链接、1440 / 900 / 390 像素布局、窄屏对比版本');
+  checks.push('旧工作台链接、1440 / 900 / 390 / 320 像素布局、紧凑按钮及窄屏对比版本');
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(base + '/#/settings');
   await page.getByLabel('导出兼容规则').waitFor();

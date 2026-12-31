@@ -288,6 +288,7 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
   padding: 18px 28px;
 }
 .pace {
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--line-1);
   font-size: var(--text-sm);
   white-space: nowrap;
@@ -323,8 +324,9 @@ progress {
 }
 .options {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   margin-top: 6px;
 }
 .more {

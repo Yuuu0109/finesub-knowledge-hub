@@ -74,13 +74,14 @@
 .related-entries { margin-top: 18px; border-top: 1px solid var(--line-1); padding-top: 14px; }
 .related-entries h3 { font-size: var(--text-xs); margin-bottom: 10px; }
 .related-entries button { width: 100%; display: flex; justify-content: space-between; text-align: left; margin-top: 8px; gap: 12px; }
+.related-entries button span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .related-entries small { flex-shrink: 0; color: var(--ink-3); }
 .queue-complete { display: flex; align-items: center; gap: 14px; padding: 16px 20px; border: 1px solid var(--green-300); background: var(--green-50); border-radius: var(--r-md); margin-bottom: 18px; }
 .queue-complete > strong { flex: 1; }
 .candidate-item.blocked { background: var(--surface-2); }
 .candidate-blockers { grid-column: 1 / -1; color: var(--red-600); font-size: var(--text-xs); width: 100%; flex-basis: 100%; }
 .candidate-blockers p { margin: 5px 0; }
-.candidate-blockers button { margin: 6px 12px 0 0; }
+.candidate-blockers button { margin: 6px 8px 0 0; max-width: calc(100% - 8px); white-space: normal; overflow-wrap: anywhere; }
 .release-candidates .candidate-item { flex-wrap: wrap; }
 @media (min-width: 1600px) { .review-layout .review-grid { grid-template-columns: minmax(0, 1fr) 390px; } }
 @media (max-width: 1100px) {

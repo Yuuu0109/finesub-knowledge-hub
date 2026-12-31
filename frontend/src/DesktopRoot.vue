@@ -114,6 +114,7 @@ function backHome() {
 <style scoped>
 .server-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 12px;
   margin-top: 14px;

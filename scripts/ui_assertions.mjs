@@ -17,6 +17,24 @@ export async function checkFieldSizes(fields) {
   for (const size of sizes) assert.deepEqual(size, ['38px', '8px', '14px'], String(fields));
 }
 
+export async function checkCompactActions(scope) {
+  const actions = await scope.locator('.text-button:visible').evaluateAll(elements => elements.map(el => {
+    const style = getComputedStyle(el);
+    return {
+      text: el.textContent.trim(), height: el.getBoundingClientRect().height,
+      border: parseFloat(style.borderTopWidth), radius: style.borderRadius, fill: style.backgroundColor,
+    };
+  }));
+  assert.ok(actions.length, String(scope));
+  for (const action of actions) {
+    assert.ok(action.height >= 34, action.text);
+    // WebView2 在 Windows 125% 缩放下会把 1px 描边对齐为 0.8 个 CSS 像素。
+    assert.ok(action.border > 0 && action.border <= 1, action.text);
+    assert.equal(action.radius, '8px', action.text);
+    assert.notEqual(action.fill, 'rgba(0, 0, 0, 0)', action.text);
+  }
+}
+
 export async function checkNumericFont(locator) {
   const { family, uiFamily, numeric } = await locator.evaluate(el => {
     const style = getComputedStyle(el);

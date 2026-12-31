@@ -268,7 +268,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
               Nonoka 知识库
             </button>
           </div>
-          <div class="local-actions">
+          <div class="tools local-actions">
             <button v-if="canSwitchServer" type="button" class="text-button server-switch"
               :disabled="busy || testing || !!switchingSlot" @click="emit('switchServer')">
               <Icon name="link" :size="16" />更换服务器
@@ -460,11 +460,25 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
   margin: -4px 0 0;
 }
 .local-actions {
-  display: flex;
-  align-items: center;
-  gap: 16px;
   margin-left: auto;
-  min-height: var(--control-h);
+  padding-block: 6px;
+}
+@media (max-width: 480px) {
+  .local-toolbar {
+    border-bottom: none;
+    row-gap: 12px;
+  }
+  .local-tabs {
+    width: 100%;
+    border-bottom: 1px solid var(--line-1);
+  }
+  .local-actions {
+    width: 100%;
+    padding-block: 0;
+  }
+  .local-actions .text-button {
+    flex: 1;
+  }
 }
 .advanced-opts {
   border-top: 1px solid var(--line-1);

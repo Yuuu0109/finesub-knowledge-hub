@@ -144,7 +144,8 @@ button {
   cursor: pointer;
   color: inherit;
 }
-:is(button, input, textarea, select):disabled {
+:is(button, input, textarea, select):disabled,
+.text-button[aria-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.55;
 }
@@ -417,7 +418,8 @@ form > label {
 }
 
 /* ---------------------------------------------------------------- 按钮 */
-.button {
+.button,
+.text-button {
   border: 1px solid var(--line-2);
   background: var(--surface-1);
   border-radius: var(--r-md);
@@ -444,7 +446,8 @@ form > label {
   border-color: var(--ink-4);
   color: var(--ink-1);
 }
-.button:active:not(:disabled) {
+.button:active:not(:disabled),
+.text-button:active:not(:disabled, [aria-disabled="true"]) {
   box-shadow: none;
 }
 /* 橙色标记：主操作是橙色实心，次级只留罫线描边。 */
@@ -459,7 +462,8 @@ form > label {
   border-color: var(--brand-700);
   color: var(--surface-1);
 }
-.button.small {
+.button.small,
+.text-button {
   min-height: var(--control-compact-h);
   gap: 6px;
   padding: 6px 12px;
@@ -469,21 +473,19 @@ form > label {
   width: 100%;
 }
 .text-button {
-  background: none;
-  border: 0;
-  padding: 2px 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  color: var(--brand-600);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  white-space: nowrap;
+  background: var(--surface-2);
+  padding: 4px 10px;
 }
-.text-button:hover:not(:disabled) {
+.text-button > svg {
+  color: var(--brand-600);
+}
+.text-button:hover {
+  text-decoration: none;
+}
+.text-button:hover:not(:disabled, [aria-disabled="true"]) {
+  background: var(--brand-50);
+  border-color: var(--brand-300);
   color: var(--brand-700);
-  text-decoration: underline;
 }
 .icon-button {
   border: 0;
@@ -1326,6 +1328,7 @@ tbody tr:hover {
 }
 .review-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -1333,7 +1336,9 @@ tbody tr:hover {
 }
 .review-top-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  margin-left: auto;
   gap: 16px;
   font-size: var(--text-xs);
 }
@@ -2185,12 +2190,9 @@ blockquote {
 .release-management {
   grid-column: 1 / -1;
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 16px;
-}
-.release-management .text-button {
-  color: var(--ink-3);
-  min-height: 24px;
+  gap: 8px;
 }
 .release-warnings {
   font-size: var(--text-xs);
