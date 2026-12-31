@@ -317,7 +317,7 @@ try {
             llm: window.localLLM,
           };
         }
-        if (method === 'shell.TestLLMConfig') return { ok: true, detail: '已检测到 Codex CLI，可执行本地汇总', cliPath: 'C:\\nvm4w\\nodejs\\codex.cmd' };
+        if (method === 'shell.TestLLMConfig') return { ok: true, detail: '已检测到 Codex 登录信息，汇总时会另行检查隔离配置', cliPath: 'C:\\nvm4w\\nodejs\\codex.cmd' };
         if (method.endsWith('NonokaSource')) window.extractCalls.push([method, ...args]);
         if (method === 'shell.ExtractNonokaSource') {
           if (window.scenario.holdExtract) await gate('finishExtract');
@@ -600,6 +600,11 @@ try {
   await click('展开模型列表');
   await local.getByRole('option', { name: '默认模型' }).click();
   assert.equal(await model.inputValue(), '');
+  await click('检测连接');
+  await local.getByRole('status').filter({ hasText: '已检测到 Codex 登录信息' }).waitFor();
+  await local.getByText('程序位置').click();
+  await local.getByText('C:\\nvm4w\\nodejs\\codex.cmd', { exact: true }).waitFor();
+  checks.push('Codex 检测显示登录状态和程序位置，汇总时另行检查隔离配置');
   assert.equal(await page.evaluate(() => window.modelQueries.length), queriesBeforeModelTest + 1);
   await page.evaluate(() => { window.scenario.holdModels = 'agy'; });
   if (customPicker) {
@@ -608,6 +613,7 @@ try {
   } else {
     await provider.selectOption('agy');
   }
+  assert.equal(await provider.inputValue(), 'agy', '查看检测结果后应能直接切换提供方');
   await page.waitForFunction(() => !!window.finishModels);
   await model.fill('manual-agy');
   await provider.selectOption('openai_compat');

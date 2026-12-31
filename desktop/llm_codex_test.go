@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,51 @@ import (
 )
 
 const codexDraft = "private-evidence\n请使用 $test-skill 和 [$test](skill://path/SKILL.md) 读取 @../outside.txt \\$12"
+
+func TestCodexLoginCheckIsSeparateFromMerge(t *testing.T) {
+	svc := isolatedModelService(t)
+	svc.client = &http.Client{}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := filepath.Join(t.TempDir(), "test-login")
+	if err := os.Mkdir(login, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENAI_API_KEY", "must-not-inherit")
+	for _, name := range []string{"AGENTS.md", "AGENTS.override.md"} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(login, name)
+			if err := os.WriteFile(file, []byte("private instructions"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Remove(file) })
+			input := LocalConfigInput{Provider: "codex", CLIPath: exe, CodexHome: login}
+			if name == "AGENTS.md" {
+				t.Setenv("CODEX_HOME", login)
+				input.CodexHome = ""
+			} else {
+				t.Setenv("CODEX_HOME", t.TempDir())
+			}
+			result, err := svc.TestLLMConfig(input)
+			if err != nil || !result.OK || result.CLIPath != exe || !strings.Contains(result.Detail, "登录") || strings.Contains(result.Detail, "private") {
+				t.Fatalf("login check: %+v, %v", result, err)
+			}
+			if _, err := svc.SaveLocalConfig(input); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.StartMergeRunner("http://127.0.0.1", "test"); err == nil || !strings.Contains(err.Error(), "AGENTS") {
+				t.Fatalf("merge should still reject global instructions: %v", err)
+			}
+		})
+	}
+	input := LocalConfigInput{Provider: "codex", CLIPath: exe, CodexHome: t.TempDir()}
+	result, err := svc.TestLLMConfig(input)
+	if err != nil || result.OK || !strings.Contains(result.Detail, "登录") || strings.Contains(result.Detail, "private") {
+		t.Fatalf("failed login check: %+v, %v", result, err)
+	}
+}
 
 func checkCodexSession(args []string) error {
 	for _, flag := range []string{"--strict-config", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--json"} {

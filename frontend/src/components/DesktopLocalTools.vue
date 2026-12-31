@@ -211,7 +211,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", openDialog));
         <form ref="llmForm" class="local-form" @input="markEdited" @submit.prevent="save">
           <label>
             模型提供方
-            <select :value="provider" :disabled="busy || testing" @change="selectProvider">
+            <select :value="provider" :disabled="busy || testing" @input.stop @change="selectProvider">
               <option v-for="(label, id) in providerNames" :key="id" :value="id">
                 {{ label }}
               </option>

@@ -1011,13 +1011,14 @@ func (s *shellService) TestLLMConfig(input LocalConfigInput) (LLMTestResult, err
 	if err != nil {
 		return LLMTestResult{OK: false, Detail: err.Error()}, nil
 	}
+	if merged.LLM.Provider == "codex" {
+		return testCodexLogin(merged.LLM), nil
+	}
 	invoker, err := buildLLMInvoker(merged.LLM, input.ClearAPIKey)
 	if err != nil {
 		return LLMTestResult{OK: false, Detail: err.Error()}, nil
 	}
 	switch v := invoker.(type) {
-	case *codexCLIInvoker:
-		return LLMTestResult{OK: true, Detail: "已检测到 Codex CLI，汇总时将校验隔离配置", CLIPath: v.exe}, nil
 	case *agyCLIInvoker:
 		return LLMTestResult{OK: true, Detail: "已检测到 Antigravity CLI，可执行本地汇总", CLIPath: v.exe}, nil
 	case *httpAPIInvoker:

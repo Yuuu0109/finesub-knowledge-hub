@@ -15,6 +15,13 @@ import (
 
 // Run the test binary as a local CLI stand-in, without contacting a model.
 func TestMain(m *testing.M) {
+	if slices.Equal(os.Args[1:], []string{"login", "status"}) {
+		fmt.Fprintln(os.Stderr, "private-login-diagnostic")
+		if filepath.Base(os.Getenv("CODEX_HOME")) != "test-login" || os.Getenv("OPENAI_API_KEY") != "" {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) >= 4 && slices.Equal(os.Args[len(os.Args)-3:], []string{"--model", "finesub-test-codex", "-"}) {
 		if err := checkCodexSession(os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
