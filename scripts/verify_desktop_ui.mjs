@@ -43,6 +43,16 @@ const server = createServer(async (request, response) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 let browser, page;
 const errors = [], checks = [], notes = [];
+async function checkEditMenu(target, expected) {
+  await page.evaluate(() => {
+    window.editMenu = null;
+    window.contextPrevented = false;
+    window.addEventListener('contextmenu', event => { window.contextPrevented = event.defaultPrevented; }, { once: true });
+  });
+  await target.click({ button: 'right', position: { x: 18, y: 12 } });
+  assert.ok(await page.evaluate(() => window.contextPrevented), '不能弹出浏览器菜单');
+  assert.deepEqual(await page.evaluate(() => window.editMenu), expected);
+}
 try {
   browser = await chromium.launch({
     headless: true,
@@ -259,6 +269,12 @@ try {
           };
           if (method === 'shell.ApplyLocalKnowledge') return { status: await window.mygo.call('shell.NonokaStatus') };
           if (method === 'shell.SaveLocalMerge') return 'D:\\merged.zip';
+          return;
+        }
+        if (method === 'shell.ShowEditMenu') {
+          const [kind, selected, x, y] = args;
+          if (!Number.isInteger(x) || !Number.isInteger(y) || args.length !== 4) throw new Error('菜单参数错误');
+          window.editMenu = [kind, selected];
           return;
         }
         if (method === 'shell.Version') return version;
@@ -556,6 +572,11 @@ try {
   const provider = local.getByRole('combobox', { name: '模型提供方' });
   const key = local.getByLabel('API Key', { exact: true });
   await see('5 个模型');
+  const heading = local.getByRole('heading', { name: '本机模型' });
+  await checkEditMenu(heading, null);
+  await heading.selectText();
+  await checkEditMenu(heading, ['selection', false]);
+  await page.evaluate(() => window.getSelection().removeAllRanges());
   await page.mouse.move(0, 0);
   await checkCompactActions(local);
   const fieldProps = ['width', 'height', 'padding', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight',
@@ -593,6 +614,10 @@ try {
   checks.push('本机模型的两种下拉框共用外观，支持自定义菜单时比对展开样式并检查 Esc 取消选择');
   await local.screenshot({ path: join(evidence, 'llm-codex.png') });
   await model.fill('BeTa');
+  await model.press('Control+a');
+  await checkEditMenu(model, ['text', true]);
+  await model.press('End');
+  await checkEditMenu(model, ['text', false]);
   assert.equal(await modelList.getByRole('option').count(), 1);
   await model.press('ArrowDown');
   await model.press('Enter');
@@ -791,6 +816,9 @@ try {
   assert.ok(!await page.evaluate(() => window.requests.includes('/api/auth/enter')));
   await login.screenshot({ path: join(evidence, 'login-validation.png') });
   await passphrase.fill('test-passphrase');
+  await passphrase.press('Control+a');
+  await checkEditMenu(passphrase, ['password', false]);
+  checks.push('右键屏蔽浏览器菜单，区分普通区域、选中文字、输入框和密码框，保留全选快捷键');
   assert.equal(await passphrase.getAttribute('aria-invalid'), null);
   assert.equal(await page.locator('.form-validation:visible').count(), 0);
   await passphrase.fill('');

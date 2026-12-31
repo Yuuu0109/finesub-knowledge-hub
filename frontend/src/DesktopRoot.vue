@@ -29,8 +29,42 @@ function openExternal(event: MouseEvent) {
     void call("shell.OpenExternal", url.href).catch(() => { notice.value = "link"; });
   }
 }
-onMounted(() => document.addEventListener("click", openExternal));
-onUnmounted(() => document.removeEventListener("click", openExternal));
+
+function openEditMenu(event: MouseEvent) {
+  if (event.defaultPrevented) return;
+  event.preventDefault();
+  const { target, clientX, clientY } = event;
+  if (!(target instanceof Element)) return;
+
+  const show = (kind: "text" | "password" | "selection", selected = false) =>
+    call("shell.ShowEditMenu", kind, selected, Math.round(clientX), Math.round(clientY));
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+    if (target.matches(":disabled")) return;
+    if (target.type === "password") {
+      if (!target.readOnly) void show("password");
+      return;
+    }
+    if (target instanceof HTMLInputElement && !["text", "search", "url", "tel", "email", "number"].includes(target.type)) return;
+    // Number and email fields do not expose selectionStart/End.
+    const selected = target.selectionStart === null
+      ? document.activeElement === target && !!window.getSelection()?.toString()
+      : target.selectionStart !== target.selectionEnd;
+    if (!target.readOnly) void show("text", selected);
+    else if (selected) void show("selection");
+    return;
+  }
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed && selection.containsNode(target, true)) void show("selection");
+}
+
+onMounted(() => {
+  document.addEventListener("click", openExternal);
+  document.addEventListener("contextmenu", openEditMenu);
+});
+onUnmounted(() => {
+  document.removeEventListener("click", openExternal);
+  document.removeEventListener("contextmenu", openEditMenu);
+});
 </script>
 <template>
   <div class="desktop-bar">

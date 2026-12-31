@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/plugins/fetch"
 )
 
@@ -85,6 +86,8 @@ func main() {
 		log.Fatal(err)
 	}
 	mygo.App.SetName(profileName)
+	// WebView2 takes its native context menu language at startup.
+	mygo.App.SetLanguages("zh-Hans")
 
 	client, err := newReviewClient()
 	if err != nil {
