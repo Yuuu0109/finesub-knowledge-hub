@@ -550,7 +550,7 @@ try {
   await checkFixedServer();
   await checkIcon(local.getByRole('button', { name: '检查更新', exact: true }), 'download', 16);
   assert.equal(await local.getByRole('tab').count(), 0, '本机配置直接显示模型设置');
-  assert.doesNotMatch(await local.innerText(), /知识库|管理副本|选择文件夹/);
+  assert.doesNotMatch(await local.innerText(), /知识库|选择文件夹/);
   const model = local.getByRole('combobox', { name: '模型名称' });
   const modelList = local.getByRole('listbox', { name: '可选模型' });
   const provider = local.getByRole('combobox', { name: '模型提供方' });
@@ -1218,7 +1218,7 @@ try {
   checks.push('普通成员可在当前版本和历史发布下载及替换，审核归档、发布和回退仍隐藏，窄屏无横向溢出');
   await page.setViewportSize({ width: 1280, height: 860 });
   await click('管理知识库');
-  await home.getByRole('button', { name: '管理副本' }).waitFor();
+  await home.getByRole('button', { name: '管理本地知识库', exact: true }).waitFor();
   assert.equal(new URL(page.url()).hash, '#/local');
   assert.equal(await local.count(), 0);
   checks.push('共享与同步的管理知识库按钮直接进入我的知识库');

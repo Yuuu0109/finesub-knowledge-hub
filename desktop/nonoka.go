@@ -79,10 +79,22 @@ func (rec NonokaSlotRecord) displayLabel(name string) string {
 	if rec.LocalLabel != "" {
 		return rec.LocalLabel
 	}
-	if rec.Label != "" {
+	// Older imports used the internal directory name as a missing label.
+	if label := strings.TrimSpace(rec.Label); label != "" && label != name {
 		return rec.Label
 	}
-	return name
+	switch rec.Kind {
+	case "personal":
+		return "个人知识库"
+	case "team":
+		return "团队知识库"
+	case "local":
+		return "本机导入库"
+	case "merged":
+		return "合并结果"
+	default:
+		return "未命名知识库"
+	}
 }
 
 // NonokaSlotsState matches scripts/nonoka_slots.py slots-state.json.

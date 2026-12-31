@@ -51,7 +51,7 @@ async function switchTo(slotName: string) {
     <div class="slot-head">
       <h3>已保存的知识库</h3>
       <button type="button" class="text-button" :disabled="busy || !!switching" @click="managing = true">
-        <Icon name="restore" :size="16" />管理副本
+        <Icon name="restore" :size="16" />管理本地知识库
       </button>
     </div>
     <div v-if="status?.slots.length" class="slot-list">

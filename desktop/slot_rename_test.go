@@ -10,6 +10,22 @@ import (
 	"testing"
 )
 
+func TestNonokaDisplayLabelHidesInternalNames(t *testing.T) {
+	for _, tc := range []struct{ kind, name, label, want string }{
+		{"personal", "personal", "", "个人知识库"},
+		{"team", "team-default", "team-default", "团队知识库"},
+		{"local", "local-123", "  ", "本机导入库"},
+		{"merged", "merged-456", "", "合并结果"},
+		{"", "unknown-1", "", "未命名知识库"},
+		{"team", "team-default", "美香字幕组", "美香字幕组"},
+	} {
+		rec := NonokaSlotRecord{Kind: tc.kind, Label: tc.label}
+		if got := rec.displayLabel(tc.name); got != tc.want {
+			t.Errorf("displayLabel(%s) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestRenameNonokaCopyChangesOnlyLocalLabel(t *testing.T) {
 	work, slots := installCleanupCopies(t)
 	stateFile := filepath.Join(slots, nonokaStateFile)

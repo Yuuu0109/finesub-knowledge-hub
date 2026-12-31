@@ -7,7 +7,7 @@ export async function verifyStorageUI(page, evidence) {
   const dialog = name => page.getByRole('dialog', { name, exact: true });
   const button = (scope, name) => scope.getByRole('button', { name, exact: true });
   const slotRow = (scope, label) => scope.locator('.slot-row').filter({ hasText: label });
-  const panel = dialog('本地副本');
+  const panel = dialog('管理本地知识库');
   const row = label => panel.locator('.copy-row').filter({ hasText: label });
   const selected = name => panel.getByRole('checkbox', { name: '选择 ' + name, exact: true });
   const removed = () => page.evaluate(() => window.copyProbe.calls);
@@ -85,8 +85,8 @@ export async function verifyStorageUI(page, evidence) {
     await button(home, '刷新本地知识库').click();
     await home.getByRole('alert').filter({ hasText: '知识库状态读取失败' }).waitFor();
     assert.equal(await home.getByText('暂无已保存的知识库').count(), 0);
-    assert.ok(await button(home, '管理副本').isVisible());
-    await button(home, '管理副本').click();
+    assert.ok(await button(home, '管理本地知识库').isVisible());
+    await button(home, '管理本地知识库').click();
     await row('个人知识库').waitFor();
     await button(panel, '关闭弹窗').click();
     await page.evaluate(() => { window.scenario.failNonoka = false; });
@@ -102,9 +102,10 @@ export async function verifyStorageUI(page, evidence) {
     await slotRow(home, '美香字幕组').getByText('使用中').waitFor();
     assert.deepEqual(await page.evaluate(() => window.copyProbe.switches), ['team-old', 'team-default']);
 
-    await button(home, '管理副本').click();
+    await button(home, '管理本地知识库').click();
     await row('个人知识库').waitFor();
     assert.equal(await panel.getByText('上一个', { exact: true }).count(), 0);
+    assert.doesNotMatch(await panel.innerText(), /personal|team-default|team-old|local-import|merged-local/);
     const total = panel.locator('.storage-total strong');
     assert.equal(await total.innerText(), '36 MB');
     assert.match(await row('本机修订版').innerText(), /原始版 4 MB · 本地版 4 MB/);
@@ -137,6 +138,8 @@ export async function verifyStorageUI(page, evidence) {
     await clean.getByText(/旧版团队库/).waitFor();
     const summary = await clean.innerText();
     assert.match(summary, /旧版术语库/);
+    assert.match(summary, /团队库/);
+    assert.doesNotMatch(summary, /team-old|team-extra/);
     assert.match(summary, /预计释放 6 MB/);
     assert.match(summary, /无法切回上一个/);
     assert.doesNotMatch(summary, /本机修订版|本机导入库|合并结果/);
@@ -174,7 +177,7 @@ export async function verifyStorageUI(page, evidence) {
     assert.equal(await home.getByText('旧版团队库', { exact: true }).count(), 0);
 
     await slotRow(home, '工作字幕库').getByText('使用中').waitFor();
-    await button(home, '管理副本').click();
+    await button(home, '管理本地知识库').click();
     await button(panel, '重命名 个人知识库').click();
     assert.equal(await field.inputValue(), '个人知识库');
     await field.fill('我的备份');
@@ -191,13 +194,26 @@ export async function verifyStorageUI(page, evidence) {
       ['personal', '个人知识库', '我的备份'],
     ]);
     const confirm = dialog('确认删除副本');
-    await selected('本机导入库').check();
-    await selected('合并结果').check();
+    await button(panel, '重命名 合并结果').click();
+    await field.fill('本机导入库');
+    await save.click();
+    await row('本机导入库（2）').waitFor();
+    await sort.selectOption('size');
+    assert.match(await row('本机导入库（2）').innerText(), /12 MB/);
+    await button(panel, '重命名 本机导入库（2）').click();
+    assert.equal(await field.inputValue(), '本机导入库');
+    await button(rename, '取消').click();
+    await button(row('本机导入库（2）'), '删除').click();
+    assert.match(await confirm.innerText(), /本机导入库（2）/);
+    assert.doesNotMatch(await confirm.innerText(), /本机导入库（1）|merged-local/);
+    await button(confirm, '取消').click();
+    await selected('本机导入库（1）').check();
+    await selected('本机导入库（2）').check();
     await button(panel, '删除所选').click();
     assert.match(await confirm.innerText(), /预计释放 15 MB/);
     assert.match(await confirm.innerText(), /请先确认已备份/);
     await button(confirm, '确认删除').click();
-    await row('合并结果').waitFor({ state: 'detached' });
+    await row('本机导入库（2）').waitFor({ state: 'detached' });
     assert.deepEqual((await removed())[1], { items: [item('local-import'), item('merged-local')], quick: false });
     assert.equal(await total.innerText(), '15 MB');
 
@@ -240,5 +256,5 @@ export async function verifyStorageUI(page, evidence) {
   }
   await button(home, '刷新本地知识库').click();
   await slotRow(home, '美香字幕组').getByText('v1.0').waitFor();
-  return '我的知识库支持逐项切换、自动保存提示、副本改名与回显、占用统计、保护项、清理和删除，当前库状态读取失败时仍可管理副本';
+  return '我的知识库支持逐项切换、自动保存提示、副本改名与回显、占用统计、保护项、清理和删除，当前库状态读取失败时仍可管理本地知识库';
 }

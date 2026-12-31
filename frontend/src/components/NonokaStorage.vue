@@ -6,17 +6,32 @@ import FormValidation from "./FormValidation.vue";
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
 
+type LibraryRow = NonokaStorageItem & { displayName: string };
+
 const emit = defineEmits<{ close: []; changed: [] }>();
 const storage = ref<Awaited<ReturnType<typeof getNonokaStorage>>>();
 const selected = ref<string[]>([]);
-const plan = ref<{ items: NonokaStorageItem[]; quick: boolean }>();
+const plan = ref<{ items: LibraryRow[]; quick: boolean }>();
 const editing = ref<{ slot: NonokaStorageItem; label: string; error: string }>();
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
 const order = ref("default");
 const types: Record<string, string> = { personal: "个人库", team: "团队库", local: "本机导入", merged: "合并结果" };
-const slots = computed(() => storage.value?.slots ?? []);
+// Number duplicate names before sorting or selecting, so the confirmation
+// shows the same name as the row without changing the stored label.
+const slots = computed<LibraryRow[]>(() => {
+  const items = storage.value?.slots ?? [];
+  const counts = new Map<string, number>();
+  for (const { label } of items) counts.set(label, (counts.get(label) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return items.map((slot) => {
+    const index = (seen.get(slot.label) ?? 0) + 1;
+    seen.set(slot.label, index);
+    const displayName = counts.get(slot.label) === 1 ? slot.label : slot.label + "（" + index + "）";
+    return { ...slot, displayName };
+  });
+});
 const rows = computed(() => {
   if (order.value === "size") return [...slots.value].sort((a, b) => b.bytes - a.bytes);
   if (order.value === "name") return [...slots.value].sort((a, b) => a.label.localeCompare(b.label, "zh-CN"));
@@ -32,6 +47,11 @@ const groups = computed(() => [
   { title: "仅手动删除", size: sum(eligible.value) - sum(quick.value), style: "manual" },
   { title: "已保护", size: (storage.value?.totalBytes ?? 0) - sum(eligible.value), style: "keep" },
 ]);
+
+function details(slot: NonokaStorageItem) {
+  return [types[slot.kind], slot.releaseName, slot.updatedAt && date(slot.updatedAt), !slot.incomplete && slot.files + " 个文件"]
+    .filter(Boolean).join(" · ");
+}
 
 function size(bytes: number) {
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -104,7 +124,7 @@ async function remove() {
 
 <template>
   <Teleport to="body">
-    <Modal class="copies" title="本地副本" :busy="busy" @close="emit('close')">
+    <Modal class="copies" title="管理本地知识库" :busy="busy" @close="emit('close')">
       <div class="copy-manager">
         <div class="storage-head">
           <div class="storage-total">
@@ -152,12 +172,12 @@ async function remove() {
             </select>
           </div>
           <div v-for="slot in rows" :key="slot.name" class="copy-row" :class="{ chosen: selected.includes(slot.name) }">
-            <input v-model="selected" type="checkbox" :aria-label="'选择 ' + slot.label" :value="slot.name"
+            <input v-model="selected" type="checkbox" :aria-label="'选择 ' + slot.displayName" :value="slot.name"
               :disabled="busy || !slot.canDelete" />
             <div class="info">
               <div class="copy-title">
-                <strong>{{ slot.label }}</strong>
-                <button type="button" class="icon-button rename-button" title="重命名" :aria-label="'重命名 ' + slot.label"
+                <strong>{{ slot.displayName }}</strong>
+                <button type="button" class="icon-button rename-button" title="重命名" :aria-label="'重命名 ' + slot.displayName"
                   :disabled="busy" @click="editing = { slot, label: slot.label, error: '' }">
                   <Icon name="edit" :size="14" />
                 </button>
@@ -166,10 +186,7 @@ async function remove() {
                 <span v-else-if="slot.reason && (slot.incomplete || (!slot.active && slot.kind !== 'personal'))"
                   :class="slot.modified ? 'badge pending' : 'muted'">{{ slot.reason }}</span>
               </div>
-              <div class="small-text muted">
-                {{ [types[slot.kind], slot.releaseName, slot.updatedAt && date(slot.updatedAt), !slot.incomplete && slot.files + " 个文件"].filter(Boolean).join(" · ") }}
-              </div>
-              <code>{{ slot.name }}</code>
+              <div class="small-text muted">{{ details(slot) }}</div>
             </div>
             <div class="copy-size">
               <strong>{{ slot.incomplete ? "未知" : size(slot.bytes) }}</strong>
@@ -214,7 +231,10 @@ async function remove() {
         <p>将永久删除 {{ plan.items.length }} 个副本，预计释放 <strong>{{ size(sum(plan.items)) }}</strong>。</p>
         <ul>
           <li v-for="slot in plan.items" :key="slot.name">
-            <div><strong>{{ slot.label }}</strong><code>{{ slot.name }}</code></div>
+            <div class="info">
+              <strong>{{ slot.displayName }}</strong>
+              <div class="small-text muted">{{ details(slot) }}</div>
+            </div>
             <span>{{ size(slot.bytes) }}</span>
           </li>
         </ul>
