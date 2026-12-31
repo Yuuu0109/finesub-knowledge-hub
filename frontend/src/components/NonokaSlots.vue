@@ -1,16 +1,32 @@
 <script setup lang="ts">
+import { ref } from "vue";
 import { date } from "../api";
 import {
+  getNonokaStatus,
   notifyDesktopLocalChanged,
   rollbackNonokaSlot,
   switchNonokaSlot,
   type NonokaStatusView,
 } from "../desktopLocal";
+import Icon from "./Icon.vue";
+import NonokaStorage from "./NonokaStorage.vue";
 
 defineProps<{ busy: boolean }>();
 const status = defineModel<NonokaStatusView | null>({ required: true });
 const switching = defineModel<string>("switching", { required: true });
 const emit = defineEmits<{ error: [message: string]; notice: [message: string] }>();
+const managing = ref(false);
+
+async function copiesChanged() {
+  emit("notice", "");
+  emit("error", "");
+  try {
+    status.value = await getNonokaStatus();
+  } catch (e) {
+    emit("error", e instanceof Error ? e.message : String(e));
+  }
+  notifyDesktopLocalChanged();
+}
 
 async function switchTo(slotName?: string) {
   switching.value = slotName || "__rollback__";
@@ -35,10 +51,15 @@ async function switchTo(slotName?: string) {
   <section class="slot-section">
     <div class="slot-head">
       <h3>已保存的知识库</h3>
-      <button v-if="status?.previous" type="button" class="text-button"
-        :disabled="busy || !!switching" @click="switchTo()">
-        {{ switching === "__rollback__" ? "切换中…" : "切回上一个" }}
-      </button>
+      <div class="slot-tools">
+        <button v-if="status?.previous" type="button" class="text-button"
+          :disabled="busy || !!switching" @click="switchTo()">
+          {{ switching === "__rollback__" ? "切换中…" : "切回上一个" }}
+        </button>
+        <button type="button" class="text-button" :disabled="busy || !!switching" @click="managing = true">
+          <Icon name="restore" :size="16" />管理副本
+        </button>
+      </div>
     </div>
     <div v-if="status?.slots.length" class="slot-list">
       <div v-for="slot in status.slots" :key="slot.name" class="slot-row">
@@ -60,6 +81,7 @@ async function switchTo(slotName?: string) {
       </div>
     </div>
     <p v-else class="empty-small slot-empty">暂无已保存的知识库</p>
+    <NonokaStorage v-if="managing" @close="managing = false" @changed="copiesChanged" />
   </section>
 </template>
 
@@ -75,6 +97,13 @@ async function switchTo(slotName?: string) {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+.slot-head, .slot-tools {
+  flex-wrap: wrap;
+}
+.slot-tools {
+  display: flex;
+  gap: 8px;
 }
 .slot-row {
   padding: 10px 0;

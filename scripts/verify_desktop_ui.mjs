@@ -16,6 +16,7 @@ import { resolve, join, extname, sep } from 'node:path';
 import assert from 'node:assert/strict';
 import { DEFAULT_SERVER as serverAddress } from '../frontend/src/server.ts';
 import { checkCompactActions, checkFieldSizes, checkNumericFont, controlStyle } from './ui_assertions.mjs';
+import { verifyStorageUI } from './verify_storage_ui.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = resolve(import.meta.dirname, '..'), dist = join(root, 'frontend/dist');
@@ -727,6 +728,7 @@ try {
   assert.equal(await page.evaluate(() => window.requests.length), beforeExtract);
   assert.ok(await page.evaluate(() => !window.extractCalls.some(([method]) => method === 'shell.ReadNonokaSource')));
   checks.push('连接前可提取当前库和目录，取消、隐私选择、保存及关闭均不发出上传请求');
+  checks.push(await verifyStorageUI(page, evidence));
   // Opening the settings entry during the startup check must reuse the pending request.
   assert.equal(await updateButton.count(), 0);
   await click('本机配置');

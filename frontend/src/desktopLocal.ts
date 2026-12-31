@@ -246,6 +246,29 @@ export function rollbackNonokaSlot(): Promise<NonokaApplyResult> {
   return call<NonokaApplyResult>("shell.RollbackNonokaSlot");
 }
 
+export type NonokaStorageItem = Pick<NonokaSlotItem, "name" | "kind" | "label" | "releaseName" | "updatedAt" | "active"> & {
+  previous: boolean;
+  modified: boolean;
+  canDelete: boolean;
+  canClean: boolean;
+  reason: string;
+  revision: string;
+  bytes: number;
+  baseBytes: number;
+  liveBytes: number;
+  files: number;
+  incomplete: boolean;
+};
+
+export function getNonokaStorage() {
+  return call<{ slotsDir: string; totalBytes: number; slots: NonokaStorageItem[] }>("shell.NonokaStorage");
+}
+
+export function removeNonokaCopies(slots: NonokaStorageItem[], quick: boolean) {
+  const items = slots.map(({ name, revision }) => ({ name, revision }));
+  return call<{ removed: number; freedBytes: number; warning: string }>("shell.RemoveNonokaCopies", { items, quick });
+}
+
 export function getMergeRunnerState(): Promise<MergeRunnerState> {
   return call<MergeRunnerState>("shell.GetMergeRunnerState");
 }

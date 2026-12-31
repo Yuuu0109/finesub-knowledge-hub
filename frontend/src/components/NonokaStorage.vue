@@ -1,0 +1,250 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import { date } from "../api";
+import { getNonokaStorage, removeNonokaCopies, type NonokaStorageItem } from "../desktopLocal";
+import Icon from "./Icon.vue";
+import Modal from "./Modal.vue";
+
+const emit = defineEmits<{ close: []; changed: [] }>();
+const storage = ref<Awaited<ReturnType<typeof getNonokaStorage>>>();
+const selected = ref<string[]>([]);
+const plan = ref<{ items: NonokaStorageItem[]; quick: boolean }>();
+const busy = ref(false);
+const error = ref("");
+const notice = ref("");
+const order = ref("default");
+const types: Record<string, string> = { personal: "个人库", team: "团队库", local: "本机导入", merged: "合并结果" };
+const slots = computed(() => storage.value?.slots ?? []);
+const rows = computed(() => {
+  if (order.value === "size") return [...slots.value].sort((a, b) => b.bytes - a.bytes);
+  if (order.value === "name") return [...slots.value].sort((a, b) => a.label.localeCompare(b.label, "zh-CN"));
+  return slots.value;
+});
+const eligible = computed(() => slots.value.filter((s) => s.canDelete));
+const quick = computed(() => eligible.value.filter((s) => s.canClean));
+const chosen = computed(() => eligible.value.filter((s) => selected.value.includes(s.name)));
+const partial = computed(() => slots.value.some((s) => s.incomplete));
+const sum = (list: NonokaStorageItem[]) => list.reduce((total, slot) => total + slot.bytes, 0);
+const groups = computed(() => [
+  { title: "可一键清理", size: sum(quick.value), style: "clean" },
+  { title: "仅手动删除", size: sum(eligible.value) - sum(quick.value), style: "manual" },
+  { title: "已保护", size: (storage.value?.totalBytes ?? 0) - sum(eligible.value), style: "keep" },
+]);
+
+function size(bytes: number) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return Number(bytes.toFixed(1)) + " " + units[unit];
+}
+
+async function refresh() {
+  if (busy.value) return;
+  busy.value = true;
+  selected.value = [];
+  notice.value = error.value = "";
+  try {
+    storage.value = await getNonokaStorage();
+  } catch (e) {
+    storage.value = undefined;
+    error.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    busy.value = false;
+  }
+}
+onMounted(refresh);
+
+async function remove() {
+  if (!plan.value || busy.value) return;
+  const { items, quick } = plan.value;
+  plan.value = undefined;
+  busy.value = true;
+  notice.value = error.value = "";
+  try {
+    const result = await removeNonokaCopies(items, quick);
+    notice.value = `已删除 ${result.removed} 个副本，释放 ${size(result.freedBytes)}`;
+    error.value = result.warning;
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
+  }
+  // A rejected confirmation may also mean the active or previous slot changed.
+  emit("changed");
+  selected.value = [];
+  try {
+    storage.value = await getNonokaStorage();
+  } catch (e) {
+    storage.value = undefined;
+    error.value = [error.value, e instanceof Error ? e.message : String(e)].filter(Boolean).join("。");
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+
+<template>
+  <Teleport to="body">
+    <Modal class="copies" title="本地副本" :busy="busy" @close="emit('close')">
+      <div class="copy-manager">
+        <div class="storage-head">
+          <div class="storage-total">
+            <span>{{ partial ? "已统计" : "总占用" }}</span>
+            <strong>{{ storage ? size(storage.totalBytes) : "—" }}</strong>
+            <span v-if="storage" class="muted">{{ slots.length }} 个副本</span>
+          </div>
+          <div class="tools">
+            <button type="button" class="icon-button" aria-label="刷新副本列表" :disabled="busy" @click="refresh">
+              <Icon name="refresh" :size="16" />
+            </button>
+            <button type="button" class="button small primary" :disabled="busy || !quick.length"
+              title="只清理没有本地改动的闲置团队副本"
+              @click="plan = { items: quick, quick: true }">一键清理</button>
+          </div>
+        </div>
+        <div v-if="storage && slots.length" class="usage">
+          <div v-if="storage.totalBytes" class="meter" aria-hidden="true">
+            <span v-for="group in groups" :key="group.style" :class="group.style" :style="{ flexGrow: group.size }" />
+          </div>
+          <div class="legend">
+            <span v-for="group in groups" :key="group.style">
+              <i :class="group.style" />{{ group.title }} {{ size(group.size) }}
+            </span>
+          </div>
+        </div>
+        <p v-if="notice" role="status" class="success">{{ notice }}</p>
+        <p v-if="error" role="alert" class="form-error">{{ error }}</p>
+        <p v-if="partial" class="muted">未能完整读取的副本不计入总占用，已禁止删除。</p>
+        <p v-if="!storage && busy" class="empty-small" role="status">正在统计占用空间…</p>
+        <p v-else-if="storage && !slots.length" class="empty-small">暂无本地副本</p>
+        <div v-if="slots.length" class="copy-list">
+          <div class="list-header">
+            <label class="checkbox-label">
+              <input type="checkbox" aria-label="选择全部可删除副本" :disabled="busy || !eligible.length"
+                :checked="!!eligible.length && chosen.length === eligible.length"
+                :indeterminate="!!chosen.length && chosen.length < eligible.length"
+                @change="selected = ($event.target as HTMLInputElement).checked ? eligible.map(s => s.name) : []" />
+              全选可删除项
+            </label>
+            <select v-model="order" aria-label="副本排序">
+              <option value="default">默认排序</option>
+              <option value="size">按占用从大到小</option>
+              <option value="name">按名称排序</option>
+            </select>
+          </div>
+          <div v-for="slot in rows" :key="slot.name" class="copy-row" :class="{ chosen: selected.includes(slot.name) }">
+            <input v-model="selected" type="checkbox" :aria-label="'选择 ' + slot.label" :value="slot.name"
+              :disabled="busy || !slot.canDelete" />
+            <div class="info">
+              <div class="copy-title">
+                <strong>{{ slot.label }}</strong>
+                <span v-if="slot.active" class="tag current">使用中</span>
+                <span v-else-if="slot.previous" class="tag">上一个</span>
+                <span v-if="slot.canClean" class="badge approved">可清理</span>
+                <span v-else-if="slot.reason && (slot.incomplete || (!slot.active && slot.kind !== 'personal'))"
+                  :class="slot.modified ? 'badge pending' : 'muted'">{{ slot.reason }}</span>
+              </div>
+              <div class="small-text muted">
+                {{ [types[slot.kind], slot.releaseName, slot.updatedAt && date(slot.updatedAt), !slot.incomplete && slot.files + " 个文件"].filter(Boolean).join(" · ") }}
+              </div>
+              <code>{{ slot.name }}</code>
+            </div>
+            <div class="copy-size">
+              <strong>{{ slot.incomplete ? "未知" : size(slot.bytes) }}</strong>
+              <span v-if="!slot.incomplete" class="small-text muted">
+                <template v-if="slot.baseBytes">原始版 {{ size(slot.baseBytes) }} · </template>本地版 {{ size(slot.liveBytes) }}
+              </span>
+            </div>
+            <button v-if="slot.canDelete" type="button" class="button small" :disabled="busy"
+              @click="plan = { items: [slot], quick: false }">删除</button>
+            <span v-else class="protect muted"><Icon name="shield" :size="15" />保护中</span>
+          </div>
+        </div>
+        <div v-if="storage" class="storage-foot">
+          <details class="location">
+            <summary>存放位置</summary>
+            <code>{{ storage.slotsDir }}</code>
+          </details>
+          <span class="muted">已选 {{ chosen.length }} 项 · {{ size(sum(chosen)) }}</span>
+          <button type="button" class="button small" :disabled="!chosen.length || busy"
+            @click="plan = { items: chosen, quick: false }">删除所选</button>
+        </div>
+      </div>
+    </Modal>
+    <Modal v-if="plan" :title="plan.quick ? '确认清理副本' : '确认删除副本'" @close="plan = undefined">
+      <div class="removal">
+        <p>将永久删除 {{ plan.items.length }} 个副本，预计释放 <strong>{{ size(sum(plan.items)) }}</strong>。</p>
+        <ul>
+          <li v-for="slot in plan.items" :key="slot.name">
+            <div><strong>{{ slot.label }}</strong><code>{{ slot.name }}</code></div>
+            <span>{{ size(slot.bytes) }}</span>
+          </li>
+        </ul>
+        <p v-if="plan.items.some(s => !s.canClean)" class="form-error">所选副本包含本机保存的内容或改动，删除后无法恢复。请先确认已备份。</p>
+        <p>原始版和本地版将一起删除，不影响 Nonoka X 当前知识库和云端数据。</p>
+        <p v-if="plan.items.some(s => s.previous)">删除后将无法切回上一个知识库。</p>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="button" autofocus @click="plan = undefined">取消</button>
+        <button type="button" class="button primary" @click="remove">{{ plan.quick ? "确认清理" : "确认删除" }}</button>
+      </div>
+    </Modal>
+  </Teleport>
+</template>
+
+<style scoped>
+.modal.copies { width: min(820px, calc(100vw - 32px)); }
+.copy-manager, .removal { display: grid; gap: 16px; font-size: var(--text-sm); }
+.storage-head, .storage-total, .tools, .legend, .legend span, .list-header,
+.copy-title, .protect, .storage-foot, .removal li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.storage-head, .list-header, .removal li { justify-content: space-between; }
+.storage-head, .storage-total, .legend, .copy-title, .storage-foot { flex-wrap: wrap; }
+.storage-total { align-items: baseline; gap: 12px; }
+.storage-total strong { font-size: 24px; color: var(--ink-1); line-height: 1.25; }
+.meter { display: flex; height: 8px; overflow: hidden; border-radius: var(--r-sm); }
+.clean { background: var(--green-600); }
+.manual { background: var(--brand-500); }
+.keep { background: var(--ink-4); }
+.legend { margin-top: 10px; gap: 6px 20px; }
+.legend i { height: 9px; width: 9px; border-radius: 2px; }
+.success { color: var(--green-600); }
+.copy-list {
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-md);
+  max-height: min(49dvh, 440px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.list-header { position: sticky; top: 0; z-index: 1; background: var(--surface-2); padding: 8px 14px; }
+.list-header select { height: var(--control-compact-h); font-size: var(--text-sm); width: 148px; }
+.copy-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto 66px;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 14px;
+  border-top: 1px solid var(--line-1);
+}
+.copy-row:hover { background: var(--surface-2); }
+.copy-row.chosen { background: var(--brand-50); }
+.info, .copy-size { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.copy-size { text-align: right; }
+.copy-row strong, .removal strong { font-size: var(--text-base); color: var(--ink-1); }
+.protect { gap: 4px; justify-content: center; font-size: var(--text-xs); }
+.storage-foot { gap: 12px; }
+.location { flex: 1; min-width: 92px; }
+code { display: block; overflow-wrap: anywhere; color: var(--ink-3); font: var(--text-xs)/1.5 var(--font-mono); }
+.removal ul { margin: 0; padding: 0; max-height: 30dvh; overflow: auto; }
+.removal li { padding: 10px 0; border-block-start: 1px solid var(--line-1); overflow-wrap: anywhere; }
+.removal li span { white-space: nowrap; }
+@media (max-width: 680px) {
+  .copy-row { grid-template-columns: 16px minmax(0, 1fr) 66px; gap: 8px; padding: 12px 10px; }
+  .copy-size { grid-area: 2 / 2 / 3 / 4; text-align: left; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+  .list-header { padding: 8px 10px; flex-wrap: wrap; }
+}
+</style>
