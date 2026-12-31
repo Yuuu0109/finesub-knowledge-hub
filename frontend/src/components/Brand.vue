@@ -4,7 +4,7 @@ const { subtitle = "知识库中心" } = defineProps<{ subtitle?: string }>();
 
 <template>
   <span class="brand">
-    <img class="brand-art" src="/favicon.png" alt="" width="44" height="44" />
+    <img class="brand-art" src="/favicon.png?v=7532427f" alt="" width="44" height="44" />
     <span>FineSub<small v-if="subtitle">{{ subtitle }}</small></span>
   </span>
 </template>

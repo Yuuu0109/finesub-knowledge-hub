@@ -61,7 +61,9 @@ Windows 客户端固定连接内置团队服务器。界面不显示服务器地
 
 本机轻量方案：使用仓库现有 GitHub Actions 的 **Windows desktop build**。Go 工具链、mygo CLI 和编译缓存由 Windows 云端 runner 提供，本机只需下载最终免安装 EXE；修改代码时可以仅运行 Node/Go 检查。构建与公开发布分开，Actions 不会自动创建 Release。
 
-0.2.2 起使用美香主题图标。图标源为 `frontend/src/assets/icons/mika-source.png`，由 MyGo 从 PNG 生成 16/24/32/48/64/128/256 各尺寸并写入 EXE，不需要额外命令；`icon.ico` 仅留存，MyGo 构建不读取它，`source.svg` 为旧图标备份。
+桌面端和网页端的图标均由 [icon.png](frontend/src/assets/icons/icon.png)（1024×1024）生成。MyGo 构建时读取这张 PNG，自动生成 16、24、32、48、64、128、256 像素的图标并写入 EXE。
+
+侧栏和欢迎页共用 `frontend/public/favicon.png`（128×128）。浏览器标签页还使用 `frontend/public/favicon.ico`，与图标目录下的 `icon.ico` 保持一致。替换图片时，将 `frontend/index.html` 和 `Brand.vue` 中的缓存标记更新为 `icon.png` 的 SHA-256 前八位。旧版原稿 `mika-source.png` 和 `source.svg` 仅作留存。
 
 需要 Node.js 22.12+、pnpm 11 和 Go 1.27.3（`desktop/go.mod` 声明；`GOTOOLCHAIN=auto` 时自动获取）。**不再需要 Rust、MSVC 和 Visual Studio C++ Build Tools**。签名发布还需要 mygo CLI 0.7.1，用户侧仍需 WebView2 Runtime。
 
