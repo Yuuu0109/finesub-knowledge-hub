@@ -354,7 +354,6 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
                 单次超时（秒）
                 <input
                   v-model.number="timeout"
-                  class="mono-input"
                   type="number"
                   min="15"
                   max="900"

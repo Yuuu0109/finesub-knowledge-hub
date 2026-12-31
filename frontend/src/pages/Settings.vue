@@ -345,7 +345,10 @@ function detailTitle(value: unknown) {
                 >
                   <template v-for="(value, key) in log.detail" :key="key">
                     <dt>{{ key }}</dt>
-                    <dd :title="detailTitle(value)">{{ detailText(value) }}</dd>
+                    <dd
+                      :class="{ 'audit-text': typeof value !== 'number' }"
+                      :title="detailTitle(value)"
+                    >{{ detailText(value) }}</dd>
                   </template>
                 </dl>
                 <span v-else class="muted">—</span>

@@ -14,6 +14,7 @@ import { createServer } from 'node:http';
 import { readFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { resolve, join, extname, sep } from 'node:path';
 import assert from 'node:assert/strict';
+import { checkNumericFont } from './ui_assertions.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = resolve(import.meta.dirname, '..'), dist = join(root, 'frontend/dist');
@@ -442,6 +443,7 @@ try {
   await page.evaluate(() => { window.scenario.failNonoka = false; });
   await click('刷新本地知识库');
   await page.getByRole('heading', { name: '美香字幕组', exact: true }).waitFor();
+  await checkNumericFont(page.locator('.slot-meta span').filter({ hasText: '词条' }));
   assert.equal(await page.getByRole('alert').count(), 0);
   checks.push('侧栏不显示模式说明，刷新本地知识库失败后可重试并恢复显示');
   assert.equal(await page.locator('.login-screen, dialog[open], .global-search, .user-card').count(), 0);
@@ -523,6 +525,7 @@ try {
   await local.locator('summary').click();
   const timeout = local.getByLabel('单次超时（秒）');
   await timeout.fill('10');
+  await checkNumericFont(timeout);
   await local.locator('summary').click();
   await click('保存配置');
   await validation(timeout, '单次超时（秒）应在 15 到 900 之间');
@@ -709,6 +712,11 @@ try {
   await page.evaluate(() => window.emitGo('desktop-update-progress', { downloaded: 5242880, total: 10485760 }));
   assert.equal(await page.locator('progress').getAttribute('value'), '50');
   await see('5.0 MB / 10.0 MB');
+  await checkNumericFont(page.locator('.update-version p'));
+  await checkNumericFont(page.locator('.update-version b'));
+  await checkNumericFont(page.locator('.update-download small'));
+  await checkNumericFont(page.getByText('50%', { exact: true }));
+  checks.push('词条数、超时秒数、版本号、下载量和百分比使用界面字体并按位对齐');
   // Delta fallback resets both the byte counter and the new total.
   await page.evaluate(() => window.emitGo('desktop-update-progress', { downloaded: 0, total: 20971520 }));
   assert.equal(await page.locator('progress').getAttribute('value'), '0');

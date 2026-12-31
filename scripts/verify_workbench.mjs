@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import assert from 'node:assert/strict';
+import { checkNumericFont } from './ui_assertions.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = resolve(import.meta.dirname, '..');
@@ -68,6 +69,7 @@ try {
   await page.locator('input[type=file]:not([webkitdirectory])').setInputFiles(['问候语甲', '问候语乙', '问候语丙'].map(name => ({ name: name + '.md', mimeType: 'text/markdown', buffer: Buffer.from(document(name)) })));
   await page.getByRole('button', { name: '上传并预检', exact: true }).click();
   await button('导入待审').waitFor();
+  await checkNumericFont(page.locator('.import-summary strong').first());
   await capture('import-confirm.png');
   await button('导入待审').click();
   await button('查看词条').click();
@@ -118,6 +120,9 @@ try {
   page.once('dialog', d => d.accept());
   await button('丢弃').click();
   await button('对比').click();
+  await checkNumericFont(page.locator('.diff-totals b').first());
+  await checkNumericFont(page.locator('.line-number').first());
+  checks.push('导入统计、增删行数和行号使用界面字体并按位对齐');
   await capture('review-desktop.png');
   checks.push('持久草稿、对比不覆盖编辑、409 冲突保护、旧基线提示');
   await page.getByLabel('审核备注').fill('已核对节目原句与对应时间码。');

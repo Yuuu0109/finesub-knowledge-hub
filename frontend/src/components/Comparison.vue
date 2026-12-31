@@ -70,6 +70,7 @@ small {
 }
 .pair p {
   font-family: var(--font-serif);
+  font-variant-numeric: normal;
   color: var(--ink-1);
   font-size: var(--text-xl);
   font-weight: 500;

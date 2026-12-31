@@ -290,7 +290,6 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
 .pace {
   border-bottom: 1px solid var(--line-1);
   font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 progress {
@@ -385,7 +384,6 @@ progress::-webkit-progress-value {
   border-color: var(--red-100);
 }
 kbd {
-  font: var(--text-xs)/1.4 var(--font-mono);
   padding: 2px 5px;
   border: 1px solid currentColor;
   border-radius: 4px;

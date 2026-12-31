@@ -101,7 +101,6 @@ async function switchTo(slotName?: string) {
 }
 .slot-meta {
   gap: 10px;
-  font-variant-numeric: tabular-nums;
 }
 .slot-empty {
   padding: 8px 0;
