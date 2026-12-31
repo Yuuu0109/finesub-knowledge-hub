@@ -21,10 +21,14 @@ import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
 
 const { settings, go, toast } = useApp();
+// Older team servers predate these two eligibility flags.
+type WorkUnit = MergeUnit & { needs_manual_review?: boolean; can_auto_approve?: boolean };
+type UnitFilter = "manual" | "model" | "ready" | "all";
 const sessions = ref<MergeSession[]>([]);
 const active = ref<MergeSession | null>(null);
-const units = ref<MergeUnit[]>([]);
+const units = ref<WorkUnit[]>([]);
 const bucketFilter = ref("all");
+const unitFilter = ref<UnitFilter>("all");
 const busy = ref(false);
 const error = ref("");
 
@@ -61,19 +65,64 @@ const showRunStatus = computed(
   () => !!runnerState.value && runnerState.value.sessionId === active.value?.id && (runnerState.value.running || !!runnerState.value.message || !!runnerState.value.error),
 );
 
-const filteredUnits = computed(() =>
-  bucketFilter.value === "all"
-    ? units.value
-    : units.value.filter((u) => u.bucket === bucketFilter.value),
-);
-const readyUnits = computed(() => units.value.filter((u) => u.status === "ready"));
-const openUnits = computed(() => units.value.filter((u) => u.status === "open"));
+function stage(unit: WorkUnit) {
+  if (unit.status === "committed" || unit.status === "skipped") return "done";
+  if (unit.status === "open" && ["pending", "leased"].includes(unit.ai_status)) return "model";
+  const proposal = unit.ai_proposal;
+  const needsReview = unit.needs_manual_review ?? (
+    unit.conflicts.some((c) => c.kind === "entity" || c.kind === "absorption") ||
+    (!proposal?.reviewed_by && (proposal?.unresolved_choices?.length ||
+      (unit.bucket === "entity_ambiguity" && proposal?.entity_decision?.verdict !== "same_entity")))
+  );
+  return unit.status === "ready" && !needsReview ? "ready" : "manual";
+}
+function canApprove(unit: WorkUnit) {
+  return stage(unit) === "ready" && (unit.can_auto_approve ??
+    (unit.ai_status === "not_needed" || unit.ai_status === "completed"));
+}
+function stateLabel(unit: WorkUnit) {
+  switch (stage(unit)) {
+    case "model": return unit.ai_status === "leased" ? "模型处理中" : "待模型处理";
+    case "manual": return unit.ai_status === "failed" ? "模型处理失败，待确认" : "待人工确认";
+    case "ready": return canApprove(unit) ? "已就绪" : "需提交审核";
+    case "done": return unit.status === "committed" ? "已提交" : "已跳过";
+  }
+}
+function conflictsFor(unit: WorkUnit): MergeUnit["conflicts"] {
+  const choices = unit.ai_proposal?.unresolved_choices;
+  return stage(unit) === "manual" && Array.isArray(choices) && choices.length ? choices : unit.conflicts;
+}
+function sessionLabel(session: MergeSession) {
+  if (session.status === "committed") return "已提交";
+  if (session.status === "partially_committed") return "部分已提交";
+  if (session.stats.unit_status?.open) return "待处理";
+  if (session.stats.unit_status?.ready || session.status === "ready") return "待提交";
+  return labels[session.status] || "处理中";
+}
+const groups = computed(() => {
+  const result: Record<ReturnType<typeof stage>, WorkUnit[]> = { manual: [], model: [], ready: [], done: [] };
+  for (const unit of units.value) {
+    if (bucketFilter.value === "all" || unit.bucket === bucketFilter.value) result[stage(unit)].push(unit);
+  }
+  return result;
+});
+const filters = computed(() => [
+  { id: "all", label: "全部", count: Object.values(groups.value).reduce((n, group) => n + group.length, 0) },
+  { id: "manual", label: "待确认", count: groups.value.manual.length },
+  { id: "model", label: "待模型处理", count: groups.value.model.length },
+  { id: "ready", label: "已就绪", count: groups.value.ready.length },
+] as const);
+const filteredUnits = computed(() => unitFilter.value === "all"
+  ? Object.values(groups.value).flat()
+  : groups.value[unitFilter.value]);
+const readyUnits = computed(() => filteredUnits.value.filter((u) => stage(u) === "ready"));
+const directUnits = computed(() => readyUnits.value.filter(canApprove));
 const categories = computed(() =>
   ["pure_new", "additive_clean", "field_conflict", "entity_ambiguity", "unstructured_note"]
     .filter((key) => active.value?.stats.buckets[key]),
 );
 const pendingAiCount = computed(() =>
-  units.value.filter((u) => ["pending", "leased", "failed"].includes(u.ai_status)).length,
+  units.value.filter((u) => u.status === "open" && ["pending", "leased", "failed"].includes(u.ai_status)).length,
 );
 const runnerCommand = computed(() => {
   if (!active.value) return "";
@@ -104,14 +153,16 @@ async function openSession(id: string) {
   busy.value = true;
   error.value = "";
   try {
-    const res = await api<{ session: MergeSession; items: MergeUnit[] }>(`/merge-sessions/${id}/units`);
+    const res = await api<{ session: MergeSession; items: WorkUnit[] }>(`/merge-sessions/${id}/units`);
     if (active.value?.id !== id || res.session.status === "committed") {
       clearSource();
       bucketFilter.value = "all";
+      unitFilter.value = "all";
     }
     active.value = res.session;
     units.value = res.items;
     if (!categories.value.includes(bucketFilter.value)) bucketFilter.value = "all";
+    if (!filteredUnits.value.length) unitFilter.value = "all";
     const index = sessions.value.findIndex((s) => s.id === id);
     if (index !== -1) sessions.value[index] = res.session;
   } catch (e) {
@@ -221,7 +272,7 @@ function openSplit(unit: MergeUnit) {
   splitting.value = unit;
 }
 
-async function saveUnit(action: "ready" | "skip" | "edit" | "split", unit?: MergeUnit) {
+async function saveUnit(action: "skip" | "edit" | "split", unit?: MergeUnit) {
   const target = action === "split" ? splitting.value : unit || editing.value;
   if (!active.value || !target || busy.value || (action === "split" && titleHint.value)) return;
   busy.value = true;
@@ -251,42 +302,19 @@ async function saveUnit(action: "ready" | "skip" | "edit" | "split", unit?: Merg
   }
 }
 
-async function markAllReady() {
-  if (!active.value || !openUnits.value.length) return;
-  busy.value = true;
-  let ok = 0;
-  let failed = 0;
-  try {
-    for (const unit of openUnits.value) {
-      try {
-        await api(`/merge-sessions/${active.value.id}/units/${unit.id}/resolve`, {
-          method: "PATCH",
-          body: JSON.stringify({ action: "ready" }),
-        });
-        ok++;
-      } catch {
-        failed++;
-      }
-    }
-    await openSession(active.value.id);
-    toast(failed ? `已确认 ${ok} 项，另有 ${failed} 项需要修改` : `已确认 ${ok} 项`, failed > 0 && ok === 0);
-  } finally {
-    busy.value = false;
-  }
-}
-
 async function commitReady(autoApprove: boolean) {
-  if (!active.value || !readyUnits.value.length) return;
+  const targets = autoApprove ? directUnits.value : readyUnits.value;
+  if (!active.value || busy.value || !targets.length) return;
   busy.value = true;
   try {
     const res = await post<{ created: number; approved?: number }>(
       `/merge-sessions/${active.value.id}/commit`,
       {
-        unit_ids: readyUnits.value.map((u) => u.id),
+        unit_ids: targets.map((u) => u.id),
         auto_approve: autoApprove,
       },
     );
-    toast(autoApprove ? `已直接通过 ${res.approved ?? res.created} 项，可直接发布` : `已提交 ${res.created} 项至待审核`);
+    toast(autoApprove ? `已通过 ${res.approved ?? res.created} 项，待发布` : `已提交 ${res.created} 项至待审核`);
     await openSession(active.value.id);
   } catch (e) {
     toast((e as Error).message, true);
@@ -394,7 +422,7 @@ onUnmounted(() => {
             @click="openSession(s.id)"
           >
             <strong>{{ s.name }}</strong>
-            <small class="muted">{{ s.status === "ready" ? "待提交" : labels[s.status] || "处理中" }} · {{ s.sources.length }} 份资料</small>
+            <small class="muted">{{ sessionLabel(s) }} · {{ s.sources.length }} 份资料</small>
           </button>
           <p v-if="!sessions.length" class="empty-small">暂无汇总任务</p>
         </div>
@@ -407,31 +435,6 @@ onUnmounted(() => {
             <div v-if="active.sources.length && active.status !== 'committed'" class="tools">
               <button class="button small" :disabled="busy" @click="runIndex">
                 重新整理
-              </button>
-              <button
-                v-if="openUnits.length"
-                class="button small"
-                :disabled="busy"
-                @click="markAllReady"
-              >
-                全部确认（{{ openUnits.length }}）
-              </button>
-              <button
-                v-if="readyUnits.length"
-                class="button"
-                :disabled="busy"
-                @click="commitReady(false)"
-              >
-                提交审核（{{ readyUnits.length }}）
-              </button>
-              <button
-                v-if="readyUnits.length"
-                class="button"
-                :class="{ primary: !(desktop && pendingAiCount > 0) }"
-                :disabled="busy"
-                @click="commitReady(true)"
-              >
-                直接入库（{{ readyUnits.length }}）
               </button>
             </div>
           </div>
@@ -549,17 +552,26 @@ onUnmounted(() => {
         </section>
 
         <section v-if="units.length" class="panel block">
-          <div v-if="categories.length > 1" class="queue-tabs">
-            <button :class="{ active: bucketFilter === 'all' }" @click="bucketFilter = 'all'">
-              全部 {{ units.length }}
+          <div class="unit-filters">
+            <div role="group" aria-label="汇总状态" class="queue-tabs">
+              <button v-for="f in filters" :key="f.id"
+                :aria-pressed="unitFilter === f.id" :disabled="busy || !f.count" @click="unitFilter = f.id">
+                {{ f.label }} <b>{{ f.count }}</b>
+              </button>
+            </div>
+            <select v-if="categories.length > 1" v-model="bucketFilter" aria-label="汇总分类"
+              :disabled="busy" @change="unitFilter = 'all'">
+              <option value="all">全部分类</option>
+              <option v-for="b in categories" :key="b" :value="b">{{ labels[b] }}（{{ active.stats.buckets[b] }}）</option>
+            </select>
+          </div>
+          <div v-if="active.status !== 'committed' && readyUnits.length" class="tools unit-actions">
+            <button class="text-button" :disabled="busy" @click="commitReady(false)">
+              提交审核（{{ readyUnits.length }}）
             </button>
-            <button
-              v-for="b in categories"
-              :key="b"
-              :class="{ active: bucketFilter === b }"
-              @click="bucketFilter = b"
+            <button v-if="directUnits.length" class="button primary" :disabled="busy" @click="commitReady(true)"
             >
-              {{ labels[b] }} {{ active.stats.buckets[b] || 0 }}
+              直接入库（{{ directUnits.length }}）
             </button>
           </div>
 
@@ -569,20 +581,20 @@ onUnmounted(() => {
               <div>
                 <strong :title="u.target_path">{{ u.target_path.split("/").pop()?.replace(/\.md$/i, "") }}</strong>
                 <span class="badge">{{ labels[u.bucket] || "其他" }}</span>
-                <span v-if="u.ai_status !== 'not_needed' && u.status === 'open'" class="tag">{{ u.ai_status === "pending" ? "等待模型处理" : labels[u.ai_status] || "处理中" }}</span>
-                <span v-else class="tag">{{ u.status === "ready" ? "待提交" : labels[u.status] || "未处理" }}</span>
+                <span :class="stage(u) === 'manual' ? 'badge needs_changes' : 'tag'">{{ stateLabel(u) }}</span>
               </div>
-              <div class="tools" v-if="u.status !== 'committed'">
-                <button class="button small" :disabled="busy" @click="openEditor(u)">查看 / 编辑</button>
-                <button v-if="active.status !== 'committed' && splitSources(u).length" class="button small" :disabled="busy" @click="openSplit(u)">
+              <div class="tools" v-if="active.status !== 'committed' && u.status !== 'committed'">
+                <button class="button small" :disabled="busy" @click="openEditor(u)">
+                  {{ stage(u) === "manual" || stage(u) === "model" ? "人工核对" : "查看 / 编辑" }}
+                </button>
+                <button v-if="splitSources(u).length" class="button small" :disabled="busy" @click="openSplit(u)">
                   按来源拆分
                 </button>
-                <button v-if="u.status !== 'ready'" class="button small" :disabled="busy" @click="saveUnit('ready', u)">确认</button>
                 <button v-if="u.status !== 'skipped'" class="text-button" :disabled="busy" @click="saveUnit('skip', u)">跳过</button>
               </div>
             </div>
-            <ul v-if="u.conflicts.length" class="conflict-list">
-              <li v-for="(c, idx) in u.conflicts" :key="idx">
+            <ul v-if="(stage(u) === 'manual' || stage(u) === 'model') && conflictsFor(u).length" class="conflict-list">
+              <li v-for="(c, idx) in conflictsFor(u)" :key="idx">
                 <strong>{{ c.section }} · {{ c.key }}</strong>
                 <span v-if="c.errors?.length">：{{ c.errors.join("；") }}</span>
                 <span v-else-if="c.options?.length">：{{ c.options.map((o) => o.body).join(" / ") }}</span>
@@ -612,11 +624,18 @@ onUnmounted(() => {
         </div>
       </form>
     </Modal>
-    <Modal v-if="editing" :title="editing.target_path" @close="editing = null">
-      <textarea v-model="draftText" rows="16" class="mono-editor"></textarea>
+    <Modal v-if="editing" :title="editing.target_path" :busy="busy" @close="editing = null">
+      <ul v-if="conflictsFor(editing).length" class="conflict-list">
+        <li v-for="(conflict, idx) in conflictsFor(editing)" :key="idx">
+          <strong>{{ conflict.section }} · {{ conflict.key }}</strong>
+          <p v-for="err in conflict.errors" :key="err">{{ err }}</p>
+          <p v-for="(option, i) in conflict.options" :key="i">{{ option.body }}</p>
+        </li>
+      </ul>
+      <textarea v-model="draftText" rows="16" class="mono-editor" aria-label="汇总正文"></textarea>
       <div class="modal-actions">
-        <button class="button" @click="editing = null">取消</button>
-        <button class="button primary" :disabled="busy" @click="saveUnit('edit')">保存并确认</button>
+        <button class="button" :disabled="busy" @click="editing = null">取消</button>
+        <button class="button primary" :disabled="busy || !draftText.trim()" @click="saveUnit('edit')">保存并确认</button>
       </div>
     </Modal>
   </section>
@@ -655,10 +674,14 @@ onUnmounted(() => {
 .cli-fallback summary { padding: 2px 0; }
 .cli-row { margin: 8px 0; justify-content: flex-start; }
 .runner-cmd { display: block; padding: 10px 12px; background: var(--surface-1); border: 1px solid var(--line-1); border-radius: var(--r-sm); font-family: var(--font-mono); font-size: var(--text-xs); overflow-wrap: anywhere; }
-.unit-card { padding: 12px 0; border-top: 1px solid var(--line-1); }
+.unit-filters { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.unit-filters .queue-tabs { margin: 0; }
+.unit-filters select { width: auto; max-width: 100%; }
+.unit-actions { justify-content: flex-end; margin-bottom: 12px; }
+.unit-card { padding: 12px 0; border-top: 1px solid var(--line-1); overflow-wrap: anywhere; }
 .unit-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
 .unit-head > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.conflict-list { margin: 8px 0 0 18px; padding: 0; font-size: var(--text-sm); color: var(--ink-2); }
+.conflict-list { margin: 8px 0 12px 18px; padding: 0; font-size: var(--text-sm); color: var(--ink-2); overflow-wrap: anywhere; }
 .split-form { display: grid; gap: 12px; overflow-wrap: anywhere; }
 .split-form label { display: grid; }
 .mono-editor { width: 100%; font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.55; }

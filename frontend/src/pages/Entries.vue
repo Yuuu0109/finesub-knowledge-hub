@@ -10,7 +10,7 @@ const props = defineProps<{
   initialStatus?: string;
   initialQuery?: string;
 }>();
-const { go, toast } = useApp();
+const { go, toast, user } = useApp();
 const categories = ["", "common", "streamer", "style", "translation"];
 const initial = queueParams(props.initialQuery);
 const rows = ref<Entry[]>([]),
@@ -81,7 +81,8 @@ onUnmounted(() => { sequence++; });
       <p v-else-if="initial.get('group_id')">关联变更组</p>
     </div>
     <div class="heading-actions">
-      <button class="button" @click="go('quick')">
+      <button class="button" @click="go('quick')"
+        :title="user?.role === 'admin' ? '处理待确认的改动' : '查看改动并反馈'">
         <Icon name="check" :size="17" />改动审核
       </button>
       <button class="button primary" @click="go('contribute')">
@@ -169,7 +170,7 @@ onUnmounted(() => { sequence++; });
                 labels[entry.status]
               }}</span
               ><small class="cell-note">{{
-                entry.published ? "已发布" : "v" + entry.number
+                entry.published ? "已发布" : "v" + entry.number + (entry.status === "approved" ? " · 待发布" : "")
               }}</small>
             </td>
             <td class="entry-date nowrap muted">{{ date(entry.created_at) }}</td>

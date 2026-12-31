@@ -271,19 +271,51 @@ try {
           }
           return;
         }
-        if (method.includes('LocalKnowledge') || method === 'shell.SaveLocalMerge') {
+        if (method.includes('LocalKnowledge') || method.endsWith('LocalMerge') ||
+            method === 'shell.PreviewTeamMerge' || method === 'shell.SaveLocalMergeBackup') {
           window.localCalls.push([method, ...JSON.parse(JSON.stringify(args))]);
+          if (method === 'shell.PreviewTeamMerge') {
+            window.localPlan = { id: 'team-' + args[1].releaseId, base: '当前知识库', source: args[1].releaseName,
+              target: 'D:\\knowledge', subjects: 24, added: 4, identical: 15, merged: 1, skippedPrivate: 0,
+              preservesHistory: true, modelResolved: 0, modelEligible: 0, conflicts: [] };
+            return window.localPlan;
+          }
           if (method === 'shell.PreviewLocalKnowledge') {
             if (window.scenario.cancelPick) return null;
-            return { id: 'plan', base: args[0] ? '基础库' : '', source: '补充.zip', target: 'D:\\knowledge',
-              subjects: 3, added: 1, identical: 1, skippedPrivate: 0, conflicts: args[0] ? ['common/山海.md'] : [] };
+            const merge = !!args[0], withModel = merge && !args[2];
+            window.localPlan = { id: 'plan', base: merge ? '基础库' : '', source: args[2] ? '补充.sqlite' : '补充.zip', target: 'D:\\knowledge',
+              subjects: 6, added: 1, identical: 1, merged: 2, skippedPrivate: 0,
+              preservesHistory: args[0] === 'current',
+              history: args[0] === 'current' ? { revisions: 12, events: 7, evidence: 4, acks: 2 } : undefined,
+              modelResolved: 0, modelEligible: withModel ? 2 : 0,
+              conflicts: withModel ? ['common/山海.md', 'common/草原.md'] : merge ? ['common/山海.md'] : [] };
+            return window.localPlan;
+          }
+          if (method === 'shell.ResolveLocalMerge') {
+            if (window.scenario.modelFailure) throw new Error('模型暂时不可用，请手动选择或重试');
+            return { ...window.localPlan, id: 'resolved', modelResolved: 1, modelEligible: 0, conflicts: ['common/山海.md'] };
+          }
+          if (method === 'shell.AppendLocalMerge') {
+            if (window.scenario.cancelPick) return null;
+            window.localPlan = { ...window.localPlan, id: 'appended', source: '补充.sqlite ＋ 第三份',
+              subjects: 8, added: 3, merged: 3, conflicts: ['common/山海.md'],
+              warnings: ['山海与已有别名同名，请核对。', '草原与已有别名同名，请核对。'] };
+            return window.localPlan;
           }
           if (method === 'shell.LocalKnowledgeConflict') return {
             base: { path: args[1], body: '原始正文', kind: '作品' },
-            incoming: { path: args[1], body: '新正文', kind: '用语' },
+            incoming: { path: args[1], body: args[0] === 'appended' ? '第三份正文' : '新正文', kind: '用语' },
+            ...(args[0] === 'resolved' ? {
+              suggested: { path: args[1], body: '建议正文', kind: '作品' },
+              reason: '同名词条分类不同，请确认。',
+            } : {}),
           };
-          if (method === 'shell.ApplyLocalKnowledge') return { status: await window.mygo.call('shell.NonokaStatus') };
+          if (method === 'shell.ApplyLocalKnowledge') return {
+            status: await window.mygo.call('shell.NonokaStatus'),
+            learning: window.localPlan.source.includes('.sqlite') ? { events: 4, evidence: 3, skipped: 2 } : undefined,
+          };
           if (method === 'shell.SaveLocalMerge') return 'D:\\merged.zip';
+          if (method === 'shell.SaveLocalMergeBackup') return window.scenario.cancelPick ? '' : 'D:\\backup.zip';
           return;
         }
         if (method === 'shell.ShowEditMenu') {
@@ -555,29 +587,132 @@ try {
   assert.equal(await page.getByRole('button', { name: '确认替换' }).count(), 0);
   await page.evaluate(() => { window.scenario.cancelPick = false; });
   await click('选择并预览');
+  assert.doesNotMatch(await page.getByRole('dialog').innerText(), /用模型处理|基础库历史|另存正文 ZIP|另存完整库|继续合入/);
   await click('确认替换');
   assert.deepEqual(await page.evaluate(() => window.localCalls.at(-1)), ['shell.ApplyLocalKnowledge', 'plan', {}]);
   await click('合并知识库');
   await page.getByLabel('包含仅自己可见的内容').check();
+  await see('应用时会尝试导入匹配的学习记录，本次不使用模型。');
   await click('选择并预览');
   assert.deepEqual(await page.evaluate(() => window.localCalls.find(c => c[0] === 'shell.PreviewLocalKnowledge' && c[1])), [
     'shell.PreviewLocalKnowledge', 'current', 'file', true,
   ]);
   await see('原始正文');
   await see('新正文');
+  const mergeDialog = page.getByRole('dialog', { name: '合并知识库' });
+  assert.match(await mergeDialog.innerText(), /自动整理 2.*待选择 1/);
+  assert.match(await mergeDialog.innerText(), /保留基础库历史（修订 12 · 学习事件 7 · 证据 4 · 人工认可 2）/);
+  assert.match(await mergeDialog.innerText(), /正文 ZIP 不含历史/);
+  assert.match(await mergeDialog.innerText(), /ZIP 可能包含私人内容/);
+  assert.doesNotMatch(await mergeDialog.innerText(), /用模型处理|采用建议/);
   assert.ok(await page.getByRole('button', { name: '合并并应用' }).isDisabled());
-  assert.ok(await page.getByRole('button', { name: '另存为 ZIP' }).isDisabled());
+  assert.ok(await mergeDialog.getByRole('button', { name: '另存正文 ZIP' }).isDisabled());
+  const backup = mergeDialog.getByRole('button', { name: '另存完整库' });
+  assert.ok(await backup.isDisabled());
+  const append = mergeDialog.getByRole('button', { name: '继续合入' });
+  assert.ok(await append.isDisabled());
   await page.setViewportSize({ width: 900, height: 640 });
   await click('采用导入库');
   await page.screenshot({ path: join(evidence, 'local-merge.png') });
-  await click('另存为 ZIP');
+  await click('另存正文 ZIP');
   await see('已保存到 D:\\merged.zip');
   assert.deepEqual(await page.evaluate(() => window.localCalls.at(-1)), ['shell.SaveLocalMerge', 'plan', { 'common/山海.md': 'incoming' }]);
   await click('完成');
   assert.deepEqual(await page.evaluate(() => window.localCalls.at(-1)), ['shell.DiscardLocalKnowledge', 'plan']);
+  await click('合并知识库');
+  await mergeDialog.getByRole('combobox', { name: '基础知识库' }).selectOption('file');
+  await click('选择并预览');
+  await see('原始正文');
+  assert.match(await mergeDialog.innerText(), /基础库没有可保留的历史/);
+  assert.equal(await backup.count(), 0);
+  assert.match(await mergeDialog.innerText(), /2 项冲突的正文.*外部服务.*确认没有私人信息/);
+  await click('保留基础库');
+  assert.doesNotMatch(await mergeDialog.innerText(), /用模型处理/);
+  assert.ok(await mergeDialog.getByRole('button', { name: '合并并应用' }).isDisabled());
+  await click('取消选择');
+  assert.ok(await page.evaluate(() => !window.localCalls.some(([name]) => name === 'shell.ResolveLocalMerge')));
+  await page.evaluate(() => { window.scenario.modelFailure = true; });
+  await click('用模型处理');
+  await alert('模型暂时不可用');
+  await see('原始正文');
+  assert.ok(await mergeDialog.getByRole('button', { name: '采用导入库' }).isEnabled());
+  await page.evaluate(() => { window.scenario.modelFailure = false; });
+  await click('用模型处理');
+  await see('建议正文');
+  await see('同名词条分类不同，请确认。');
+  assert.match(await mergeDialog.innerText(), /模型处理 1.*待选择 1/);
+  assert.doesNotMatch(await mergeDialog.innerText(), /用模型处理|模型暂时不可用/);
+  assert.deepEqual(await page.evaluate(() => window.localCalls.slice(-2)), [
+    ['shell.ResolveLocalMerge', 'plan'], ['shell.LocalKnowledgeConflict', 'resolved', 'common/山海.md'],
+  ]);
+  assert.ok(await mergeDialog.getByRole('button', { name: '合并并应用' }).isDisabled());
+  await page.screenshot({ path: join(evidence, 'local-merge-suggestion.png') });
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const overflow = await mergeDialog.locator('.modal-body, .comparison, .panel-heading, .modal-actions').evaluateAll(
+      boxes => boxes.filter(box => box.scrollWidth > box.clientWidth + 1).map(box => box.className));
+    assert.deepEqual(overflow, [], '合并预览横向溢出 ' + width);
+  }
+  await page.setViewportSize({ width: 900, height: 640 });
+  await click('采用建议');
+  await click('合并并应用');
+  assert.deepEqual(await page.evaluate(() => window.localCalls.at(-1)), ['shell.ApplyLocalKnowledge', 'resolved', { 'common/山海.md': 'suggested' }]);
+  await click('合并知识库');
+  await page.getByLabel('包含仅自己可见的内容').check();
+  await click('选择并预览');
+  await click('保留基础库');
+  await page.evaluate(() => { window.scenario.cancelPick = true; });
+  await append.click();
+  assert.deepEqual(await page.evaluate(() => window.localCalls.at(-1)), ['shell.AppendLocalMerge', 'plan', { 'common/山海.md': 'base' }, 'file']);
+  assert.ok(await mergeDialog.getByRole('button', { name: '合并并应用' }).isEnabled());
+  await page.evaluate(() => { window.scenario.cancelPick = false; });
+  await mergeDialog.getByRole('combobox', { name: '继续合入的来源' }).selectOption('folder');
+  await append.click();
+  await see('第三份正文');
+  await see('山海与已有别名同名，请核对。');
+  await see('草原与已有别名同名，请核对。');
+  assert.deepEqual(await page.evaluate(() => window.localCalls.slice(-2)), [
+    ['shell.AppendLocalMerge', 'plan', { 'common/山海.md': 'base' }, 'folder'],
+    ['shell.LocalKnowledgeConflict', 'appended', 'common/山海.md'],
+  ]);
+  assert.match(await mergeDialog.innerText(), /基础库 ＋ 补充.sqlite ＋ 第三份/);
+  assert.match(await mergeDialog.innerText(), /共 8 个词条.*自动整理 3.*待选择 1/);
+  assert.ok(await append.isDisabled());
+  assert.ok(await mergeDialog.getByRole('button', { name: '合并并应用' }).isDisabled());
+  await click('采用导入库');
+  await click('合并并应用');
+  await see('已切换至 美香字幕组，导入学习事件 4 条、证据 3 条，跳过 2 条');
+  assert.deepEqual(await page.evaluate(() => window.localCalls.at(-1)), ['shell.ApplyLocalKnowledge', 'appended', { 'common/山海.md': 'incoming' }]);
+  await click('合并知识库');
+  assert.ok(!await mergeDialog.getByLabel('包含仅自己可见的内容').isChecked());
+  await click('选择并预览');
+  await click('保留基础库');
+  await click('下一个待选');
+  await click('采用导入库');
+  const confirmation = page.getByRole('dialog', { name: '另存完整库' });
+  const beforeBackup = await page.evaluate(() => window.localCalls.length);
+  await backup.click();
+  assert.match(await confirmation.innerText(), /即使未勾选.*全部历史和私人内容.*勿上传/);
+  await confirmation.getByRole('button', { name: '取消' }).click();
+  assert.equal(await page.evaluate(() => window.localCalls.length), beforeBackup);
+  await page.evaluate(() => { window.scenario.cancelPick = true; });
+  await backup.click();
+  await click('确认保存');
+  assert.doesNotMatch(await mergeDialog.innerText(), /已保存到/);
+  await page.evaluate(() => { window.scenario.cancelPick = false; });
+  await backup.click();
+  await confirmation.screenshot({ path: join(evidence, 'local-merge-backup.png') });
+  await click('确认保存');
+  await see('已保存到 D:\\backup.zip');
+  const backupCall = ['shell.SaveLocalMergeBackup', 'plan', { 'common/山海.md': 'base', 'common/草原.md': 'incoming' }];
+  assert.deepEqual(await page.evaluate(start => window.localCalls.slice(start), beforeBackup), [backupCall, backupCall]);
+  await click('完成');
+  checks.push('仅保留历史的预览可另存完整库，未勾选私人内容也须确认，取消无副作用，备份不切换知识库');
   assert.deepEqual(await page.evaluate(() => window.requests), []);
   assert.deepEqual(await page.evaluate(() => window.sessionCalls), [['shell.RestoreReviewSession', serverAddress]]);
   checks.push('默认本地首页，云端路由和搜索受限，提取、替换与合并另存均无需团队服务，冲突须明确选择');
+  checks.push('本地合并区分应用与 ZIP 的历史范围，仅手动启动模型，失败可重试，更新预览后可选择合并建议');
+  checks.push('继续合入仅在上轮选择完成后可用，取消保留原预览，追加来源后同名冲突单独处理并显示学习记录统计');
   await page.setViewportSize({ width: 1200, height: 900 });
   const queriesBeforeModelTest = await page.evaluate(() => window.modelQueries.length);
   const statusReads = await page.evaluate(() => window.counts.nonoka);
@@ -1220,6 +1355,8 @@ try {
   await see('缺少有效的发布包校验值');
   for (const card of [legacy, native])
     assert.ok(await card.getByRole('button', { name: '替换到本机 Nonoka', exact: true }).isDisabled());
+  assert.equal(await legacy.getByRole('button', { name: '合并到本机' }).count(), 0);
+  assert.ok(await native.getByRole('button', { name: '合并到本机' }).isEnabled());
   checks.push('校验不符时不保存，缺少预编译包校验值及需要专用工具时禁止替换');
   await page.evaluate(() => {
     window.corruptDownload = false;
@@ -1303,6 +1440,32 @@ try {
   ]);
   assert.deepEqual(await page.evaluate(() => window.replacements.slice(2)), [replacements[0], replacements[0]]);
   await page.locator('.toast').waitFor({ state: 'hidden' });
+  for (const [i, scope] of [current, native].entries()) {
+    const row = await page.evaluate(index => window.releases[index], i);
+    await scope.getByRole('button', { name: '合并到本机', exact: true }).click();
+    await see('当前知识库 ＋ ' + row.name);
+    assert.equal(await mergeDialog.getByRole('combobox').count(), 0);
+    const privateContent = mergeDialog.getByLabel('包含仅自己可见的内容');
+    assert.ok(await privateContent.isChecked());
+    if (i) await privateContent.uncheck();
+    await click('预览合并');
+    await mergeDialog.getByRole('button', { name: '合并并应用' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.localCalls.at(-1)), [
+      'shell.PreviewTeamMerge', serverAddress, {
+        releaseId: row.id, releaseName: row.name, profile: row.profile, subjects: row.count,
+        sha256: row.report.sha256, independent: row.report.distribution === 'independent-package',
+      }, !i,
+    ]);
+    assert.match(await mergeDialog.innerText(), /保留基础库历史/);
+    assert.doesNotMatch(await mergeDialog.innerText(), /继续合入|用模型处理/);
+    if (i) await mergeDialog.getByRole('button', { name: '关闭弹窗' }).click();
+    else await click('合并并应用');
+    await mergeDialog.waitFor({ state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => window.localCalls.at(-1)), i
+      ? ['shell.DiscardLocalKnowledge', 'team-' + row.id] : ['shell.ApplyLocalKnowledge', 'team-' + row.id, {}]);
+  }
+  assert.equal(await page.evaluate(() => window.replacements.length), 4);
+  checks.push('普通成员可合并当前与历史团队版本，使用正文包校验值并默认保留个人内容，不触发替换');
   await native.locator('.package-info summary').click();
   for (const width of [1024, 900, 761, 760, 390, 320]) {
     await page.setViewportSize({ width, height: 840 });

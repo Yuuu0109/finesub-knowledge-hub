@@ -160,6 +160,40 @@ def verify_merge(page, captures):
         expect(page.locator('.source-tags')).to_contain_text(label)
         if label == '来源甲':
             expect(split).to_have_count(0)
+    expect(page.get_by_role('button', name=re.compile('全部确认|直接入库'))).to_have_count(0)
+    expect(button(page, '人工核对')).to_be_visible()
+    expect(button(page, '待模型处理 1')).to_be_enabled()
+    # One independent entry can proceed while the two earlier sources disagree.
+    page.get_by_label('选择来源文件').set_input_files({
+        'name': '灯塔.md', 'mimeType': 'text/markdown', 'buffer': '# 灯塔\n海岸地标。\n## 档案\n- [颜色] 白色\n'.encode()})
+    with page.expect_response(re.compile(r'/merge-sessions/[^/]+/units$')) as refresh:
+        button(page, '上传到团队').click()
+    units = refresh.value.json()['items']
+    disputed, = [u for u in units if u['status'] == 'open']
+    clean, = [u for u in units if u['can_auto_approve']]
+    button(page, '待模型处理 1').click()
+    expect(button(page, '直接入库（1）')).to_have_count(0)
+    # Simulate a runner that cannot resolve the identity, without calling a model.
+    base = refresh.value.url
+    csrf = page.request.get(page.url.split('#')[0].rstrip('/') + '/api/auth/me').json()['csrf']
+    result = page.request.post(f'{base}/{disputed["id"]}/proposal', headers={'X-CSRF-Token': csrf}, data={
+        'unit_stamp': disputed['unit_stamp'], 'proposal': {'operations': [], 'entity_decision': {'verdict': 'uncertain'}}})
+    assert result.ok and result.json()['unit']['needs_manual_review']
+    button(page, '刷新').click()
+    expect(button(page, '待确认 1')).to_be_enabled()
+    expect(page.locator('.unit-head strong').first).to_have_text('山海')
+    expect(page.locator('.unit-card').first).to_contain_text('待人工确认')
+    capture(page, captures, 'web-mixed-merge')
+    with page.expect_request(re.compile(r'/merge-sessions/[^/]+/commit$')) as commit:
+        button(page, '直接入库（1）').click()
+    assert commit.value.post_data_json == {'unit_ids': [clean['id']], 'auto_approve': True}
+    expect(page.locator('.unit-card .tag').filter(has_text='已提交')).to_have_count(1)
+    button(page, '待确认 1').click()
+    expect(page.locator('.unit-card')).to_have_count(1)
+    expect(page.get_by_role('button', name=re.compile('提交审核|直接入库'))).to_have_count(0)
+    button(page, '人工核对').click()
+    expect(page.get_by_role('dialog')).to_contain_text('是否为同一词条')
+    button(page, '取消').click()
     split.click()
     dialog = page.get_by_role('dialog')
     expect(dialog).to_contain_text('不会保留手动编辑的内容')
@@ -175,9 +209,16 @@ def verify_merge(page, captures):
     capture(page, captures, 'web-split')
     submit_split.click()
     expect(dialog).to_have_count(0)
+    button(page, '已就绪 2').click()
     expect(page.locator('.unit-card')).to_have_count(2)
     assert sorted(page.locator('.unit-head strong').all_text_contents()) == ['山海', '山海角色']
     expect(split).to_have_count(0)
+    expect(button(page, '提交审核（2）')).to_be_visible()
+    button(page, '直接入库（2）').click()
+    expect(page.locator('.unit-card .tag').filter(has_text='已提交')).to_have_count(3)
+    navigate(page, '共享与同步')
+    expect(page.get_by_label('选择全部可发布变更（3）')).to_be_checked()
+    expect(page.locator('.package-info')).to_have_count(3)
 
 
 def web(browser, origin, captures, metrics):
@@ -263,6 +304,8 @@ def web(browser, origin, captures, metrics):
         button(admin, '改动审核').click()
         expect(admin.locator('.task')).to_contain_text('需要出处')
         expect(admin.locator('.task')).to_contain_text('不确定')
+        expect(admin.locator('.task input[type=checkbox]')).to_have_count(0)
+        expect(button(admin, '需逐项确认 1')).to_be_enabled()
         capture(admin, captures, 'web-triage')
         button(admin, '通过').click()
         admin.get_by_text('暂无待审核内容').wait_for()
@@ -276,6 +319,8 @@ def web(browser, origin, captures, metrics):
         admin.get_by_text('全选本页（0/1）').click()
         button(admin, '批量通过 · 1').click()
         admin.get_by_text('暂无待审核内容').wait_for()
+        navigate(admin, '团队知识库')
+        expect(admin.locator('.entry-status .cell-note').filter(has_text='待发布')).to_have_count(2)
         navigate(admin, '共享与同步')
         expect(admin.get_by_label('选择全部可发布变更（2）')).to_be_checked()
         button(admin, '创建发布 · 2').click()
@@ -288,6 +333,7 @@ def web(browser, origin, captures, metrics):
         expect(member.locator('a[href*="archive=true"]')).to_have_count(0)
         expect(member.locator('.release-candidates')).to_have_count(0)
         expect(member.get_by_role('button', name='替换到本机 Nonoka')).to_have_count(0)
+        expect(button(member, '合并到本机')).to_have_count(0)
         member.locator('.package-info summary').first.click()
         capture(member, captures, 'phone-release')
         checksum = member.locator('.package-info code').first.inner_text().split()[-1]

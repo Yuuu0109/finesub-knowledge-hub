@@ -77,6 +77,7 @@ export type NonokaApplyResult = {
   previous: string;
   savedPreviousEdits: boolean;
   backedUpPersonal: boolean;
+  learning?: { events: number; evidence: number; skipped: number };
   bundleSha256?: string;
   subjects?: number;
   status: NonokaStatusView;
@@ -190,11 +191,23 @@ export type LocalKnowledgePreview = {
   subjects: number;
   added: number;
   identical: number;
+  merged: number;
+  modelResolved: number;
+  modelEligible: number;
+  preservesHistory: boolean;
+  history?: { revisions: number; events: number; evidence: number; acks: number };
+  warnings?: string[];
   conflicts: string[];
   skippedPrivate: number;
 };
-export type LocalChoices = Record<string, "base" | "incoming">;
-export type LocalConflict = Record<"base" | "incoming", { path: string; body: string; kind: string }>;
+type LocalDocument = { path: string; body: string; kind: string };
+export type LocalChoices = Record<string, "base" | "incoming" | "suggested">;
+export type LocalConflict = {
+  base: LocalDocument;
+  incoming: LocalDocument;
+  suggested?: LocalDocument;
+  reason?: string;
+};
 
 export function previewLocalKnowledge(base: NonokaSourceOrigin | "", incoming: NonokaSourceOrigin, includeLocal: boolean) {
   return call<LocalKnowledgePreview | null>("shell.PreviewLocalKnowledge", base, incoming, includeLocal);
@@ -208,8 +221,20 @@ export function localKnowledgeConflict(id: string, path: string) {
   return call<LocalConflict>("shell.LocalKnowledgeConflict", id, path);
 }
 
+export function resolveLocalMerge(id: string) {
+  return call<LocalKnowledgePreview>("shell.ResolveLocalMerge", id);
+}
+
+export function appendLocalMerge(id: string, choices: LocalChoices, incoming: "file" | "folder") {
+  return call<LocalKnowledgePreview | null>("shell.AppendLocalMerge", id, choices, incoming);
+}
+
 export function saveLocalMerge(id: string, choices: LocalChoices) {
   return call<string>("shell.SaveLocalMerge", id, choices);
+}
+
+export function saveLocalMergeBackup(id: string, choices: LocalChoices) {
+  return call<string>("shell.SaveLocalMergeBackup", id, choices);
 }
 
 export function applyLocalKnowledge(id: string, choices: LocalChoices) {
@@ -253,14 +278,24 @@ export function applyNonokaRelease(releaseId: string, expectedSha256: string, sl
   return call<NonokaApplyResult>("shell.ApplyNonokaRelease", DEFAULT_SERVER, releaseId, expectedSha256, slotName);
 }
 
-export function applyNonokaPackage(row: Release, team: { slug?: string; name?: string }): Promise<NonokaApplyResult> {
-  return call<NonokaApplyResult>("shell.ApplyNonokaPackage", DEFAULT_SERVER, {
+function nonokaPackageInput(row: Release) {
+  return {
     releaseId: row.id,
     releaseName: row.name,
     profile: row.profile || "",
     sha256: row.report.sha256,
     subjects: row.count,
     independent: row.report.distribution === "independent-package",
+  };
+}
+
+export function previewTeamMerge(row: Release, includeLocal: boolean) {
+  return call<LocalKnowledgePreview>("shell.PreviewTeamMerge", DEFAULT_SERVER, nonokaPackageInput(row), includeLocal);
+}
+
+export function applyNonokaPackage(row: Release, team: { slug?: string; name?: string }): Promise<NonokaApplyResult> {
+  return call<NonokaApplyResult>("shell.ApplyNonokaPackage", DEFAULT_SERVER, {
+    ...nonokaPackageInput(row),
     teamSlug: team.slug || "default",
     teamName: team.name || "团队知识库",
   });

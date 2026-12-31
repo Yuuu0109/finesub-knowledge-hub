@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from "vue";
 import { api, post, date, labels, type ReleaseCandidate, type Release } from "../api";
 import { useApp } from "../context";
 import Icon from "../components/Icon.vue";
@@ -17,6 +17,7 @@ import {
   switchNonokaSlot,
   type NonokaStatusView,
 } from "../desktopLocal";
+const LocalKnowledgeDialog = defineAsyncComponent(() => import("../components/LocalKnowledgeDialog.vue"));
 const { user, settings, go, toast, refresh } = useApp();
 const rows = ref<Release[]>([]),
   candidates = ref<ReleaseCandidate[]>([]),
@@ -24,6 +25,7 @@ const rows = ref<Release[]>([]),
   busy = ref(false),
   nonokaBusyId = ref(""),
   nonokaStatus = ref<NonokaStatusView | null>(null),
+  mergeRelease = ref<Release | null>(null),
   publishOpen = ref(false),
   rollback = ref<Release | null>(null),
   name = ref(""),
@@ -68,6 +70,11 @@ function nonokaBlocker(row: Release): string {
   }
   const checksum = report.nonoka_ready ? report.nonoka_bundle_sha256 : report.sha256;
   return /^[0-9a-f]{64}$/i.test(checksum || "") ? "" : "缺少有效的发布包校验值";
+}
+function canMerge(row: Release): boolean {
+  // Merging reads the published documents, independently of the replacement bundle.
+  return desktop && !!nonokaStatus.value?.hasLiveDb && row.status === "ready" && row.count > 0 &&
+    !row.report.native_import_requires_compat_tool && /^[0-9a-f]{64}$/i.test(row.report.sha256 || "");
 }
 function knowledgePath(row: Release) {
   const endpoint = row.report.distribution === "independent-package" ? "package" : "download";
@@ -201,7 +208,7 @@ onUnmounted(() => {
   <div class="page-heading">
     <div>
       <h1>共享与同步</h1>
-      <p class="muted small-text">{{ desktop ? "替换前会保存原库，个人改动不会自动合入团队版本。" : "下载已发布的团队知识库，或核对手上的版本。" }}</p>
+      <p class="muted small-text">{{ desktop ? "替换会先保存原库。要保留当前库的改动，可选择合并到本机。" : "下载已发布的团队知识库，或核对手上的版本。" }}</p>
     </div>
     <button class="button" @click="load">
       <Icon name="refresh" :size="17" />刷新
@@ -221,6 +228,10 @@ onUnmounted(() => {
       >
         <Icon name="refresh" :size="16" />
         {{ nonokaBusyId === latest.id ? "正在替换到 Nonoka…" : "一键替换到本机 Nonoka" }}
+      </button>
+      <button v-if="canMerge(latest)" type="button" class="button"
+        :disabled="!!nonokaBusyId" @click="mergeRelease = latest">
+        <Icon name="merge" :size="16" />合并到本机
       </button>
       <span v-if="desktop && nonokaBlocker(latest)" class="muted small-text">{{ nonokaBlocker(latest) }}</span>
       <DownloadLink
@@ -425,11 +436,15 @@ onUnmounted(() => {
         >
           <Icon name="download" :size="15" />{{ knowledgeLabel(row) }}
         </DownloadLink>
-        <div v-if="admin" class="release-management">
-          <DownloadLink class="text-button" :path="'/releases/' + row.id + '/download?archive=true'">
+        <div v-if="admin || canMerge(row)" class="release-management">
+          <button v-if="canMerge(row)" type="button" class="text-button"
+            :disabled="!!nonokaBusyId" @click="mergeRelease = row">
+            <Icon name="merge" :size="15" />合并到本机
+          </button>
+          <DownloadLink v-if="admin" class="text-button" :path="'/releases/' + row.id + '/download?archive=true'">
             审核归档
           </DownloadLink>
-          <button v-if="!row.current" class="text-button" :disabled="busy || processing || loading" @click="startRollback(row)">
+          <button v-if="admin && !row.current" class="text-button" :disabled="busy || processing || loading" @click="startRollback(row)">
             回退到此版本
           </button>
         </div>
@@ -447,6 +462,14 @@ onUnmounted(() => {
       <span v-else class="muted">正在生成…</span>
     </div>
   </article>
+  <LocalKnowledgeDialog
+    v-if="mergeRelease"
+    :team="mergeRelease"
+    :merge="true"
+    :current="true"
+    @applied="toast"
+    @close="mergeRelease = null"
+  />
   <Modal
     v-if="publishOpen"
     :title="rollback ? '回退正式知识库' : '创建发布版本'"

@@ -35,15 +35,16 @@ const returning = ref<string>(""),
   returnReason = ref("");
 const selected = ref<string[]>([]);
 
-const canSelect = (r: Row) => !r.errors.length && !r.risks.includes("发布基线冲突");
+const canApprove = (r: Row) => !r.errors.length && !r.risks.includes("发布基线冲突");
+const canSelect = (r: Row) => canApprove(r) && !r.risks.length;
 const selectable = computed(() => data.value.items.filter(canSelect));
 const chosen = computed(() =>
   selectable.value.filter((r) => selected.value.includes(r.id)),
 );
 const filters = computed(() => [
   { id: "all", label: "全部", count: data.value.total },
-  { id: "risk", label: "有提示", count: data.value.risk },
-  { id: "normal", label: "无提示", count: data.value.total - data.value.risk },
+  { id: "risk", label: "需逐项确认", count: data.value.risk },
+  { id: "normal", label: "可批量通过", count: data.value.total - data.value.risk },
 ]);
 const target = (row: Row) => ({ id: row.id, stamp: row.stamp });
 
@@ -86,7 +87,7 @@ function filter(id: string, p = 1) {
 function quickDecide(row: Row, action: "approved" | "needs_changes", reason = "") {
   run(async () => {
     await post("/quick/final", { ...target(row), action, reason });
-    toast(action === "approved" ? "已通过" : "已退回");
+    toast(action === "approved" ? "已通过，待发布" : "已退回");
     await reload();
   });
 }
@@ -115,7 +116,7 @@ function saveEdit() {
       content: draft.value,
     });
     editing.value = null;
-    toast("已修改并通过");
+    toast("已修改并通过，待发布");
     await reload();
   });
 }
@@ -125,15 +126,15 @@ function bulkApprove(publishNow: boolean) {
   run(async () => {
     const res = await post<{ approved: number; release_id?: string | null }>("/quick/bulk", {
       items: chosen.value.map(target),
-      allow_risks: true,
+      allow_risks: false,
       publish: publishNow,
     });
     if (publishNow && res.release_id) {
-      toast(`已通过 ${res.approved} 项并创建发布`);
+      toast(`已通过 ${res.approved} 项，已创建发布任务`);
       go("releases");
       return;
     }
-    toast(`已批量通过 ${res.approved} 项`);
+    toast(`已通过 ${res.approved} 项，待发布`);
     await reload();
   });
 }
@@ -188,7 +189,7 @@ onMounted(() => run(reload));
               chosen.length === selectable.length ? [] : selectable.map((r) => r.id)
           "
         />
-        全选本页（{{ chosen.length }}/{{ selectable.length }}）
+        {{ data.items.length === selectable.length ? "全选本页" : "全选本页可批量通过项" }}（{{ chosen.length }}/{{ selectable.length }}）
       </label>
       <div class="tools">
         <button
@@ -292,7 +293,7 @@ onMounted(() => run(reload));
           </button>
           <button
             class="button primary"
-            :disabled="busy || !!error || !canSelect(r)"
+            :disabled="busy || !!error || !canApprove(r)"
             @click="quickDecide(r, 'approved')"
           >
             通过
