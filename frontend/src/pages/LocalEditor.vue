@@ -8,7 +8,7 @@ import { readDraft, writeDraft } from "../workflow";
 
 const {
   library, entry, scope, draft, dirty, stale, tab, prompt, changes, busy, error, restored,
-  draftError, pendingIds, status, switchLibrary, canLeave, edit, load, reload, acceptBase, save,
+  draftError, pendingIds, status, selected, switchLibrary, canLeave, edit, load, reload, acceptBase, save,
 } = useLocalEditor();
 defineExpose({ canLeave });
 
@@ -22,15 +22,20 @@ const visible = computed(() => {
     (!filter || [row.name, row.intro].some(text => text?.toLowerCase().includes(filter))));
 });
 const list = ref<HTMLElement>();
-const active = computed(() => status.value?.active || "");
-const choices = computed(() => status.value?.slots || []);
-const currentName = computed(() => status.value?.activeLabel || library.value?.label ||
-  (status.value?.hasLiveDb ? "当前知识库" : "选择知识库"));
+const choices = computed(() => {
+  const current = status.value;
+  if (!current) return [];
+  // Before the first activation the working library has no saved slot yet.
+  return current.hasLiveDb && !current.active
+    ? [{ name: "", label: current.activeLabel || "本机知识库" }, ...current.slots]
+    : current.slots;
+});
+const selectedChoice = computed(() => choices.value.find(slot => slot.name === selected.value));
+const currentName = computed(() => selectedChoice.value?.label || library.value?.label || "选择知识库");
 function changeLibrary(event: Event) {
   const select = event.target as HTMLSelectElement;
   const target = select.value;
-  // Wait for the desktop to confirm the switch before changing the label.
-  select.value = active.value;
+  select.value = selected.value;
   void switchLibrary(target);
 }
 watch(scope, () => {
@@ -69,10 +74,10 @@ function viewChanges() {
 <template>
   <Teleport to="#editor-library-picker">
     <select class="library-picker" aria-label="切换编辑的知识库"
-      :title="currentName + '（同时切换 Nonoka X 使用的知识库）'"
-      :value="active" :disabled="!!busy || !choices.some(slot => slot.name !== active)"
+      :title="currentName + '（仅切换编辑对象）'"
+      :value="selected" :disabled="!!busy || !choices.some(slot => slot.name !== selected)"
       @change="changeLibrary">
-      <option v-if="!active" value="" disabled>{{ currentName }}</option>
+      <option v-if="!selectedChoice" :value="selected" disabled>{{ currentName }}</option>
       <option v-for="slot in choices" :key="slot.name" :value="slot.name">{{ slot.label }}</option>
     </select>
   </Teleport>
@@ -142,7 +147,7 @@ function viewChanges() {
           <p class="form-error" role="alert">{{ error }}</p>
           <button class="button" @click="load()">重试</button>
         </template>
-        <template v-else><Icon name="book" :size="32" />当前知识库暂无词条</template>
+        <template v-else><Icon name="book" :size="32" />{{ library ? '当前知识库暂无词条' : '请选择要编辑的知识库' }}</template>
       </div>
     </section>
     <Modal v-if="prompt === 'confirm'" title="确认保存修改？" @close="prompt = ''">

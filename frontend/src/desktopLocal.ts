@@ -161,15 +161,16 @@ export type LocalEntrySave = {
   changes?: string[];
 };
 
-export function listLocalEntries() {
-  return call<LocalEntryList>("shell.ListLocalEntries");
+export function listLocalEntries(slotName: string) {
+  return call<LocalEntryList>("shell.ListLocalEntries", slotName);
 }
 
-export function readLocalEntry(libraryKey: string, id: string) {
-  return call<LocalEntry>("shell.ReadLocalEntry", libraryKey, id);
+export function readLocalEntry(slotName: string, libraryKey: string, id: string) {
+  return call<LocalEntry>("shell.ReadLocalEntry", slotName, libraryKey, id);
 }
 
 export function saveLocalEntry(input: Pick<LocalEntry, "id" | "version" | "content"> & {
+  slotName: string;
   libraryKey: string;
   confirmed: boolean;
 }) {

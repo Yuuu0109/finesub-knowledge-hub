@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import {
   getNonokaStatus, listLocalEntries, notifyDesktopLocalChanged, readLocalEntry, saveLocalEntry,
-  switchNonokaSlot, type LocalEntry, type LocalEntryList, type NonokaStatusView,
+  type LocalEntry, type LocalEntryList, type NonokaStatusView,
 } from "./desktopLocal";
 import { readDraft, removeDraft, writeDraft } from "./workflow";
 
@@ -19,7 +19,8 @@ function sameDraft(a: Draft | null, b: Draft | null) {
 // team login or the library's display name. Never send them to the server.
 export function useLocalEditor() {
   const status = shallowRef<NonokaStatusView>();
-  const library = shallowRef<LocalEntryList>();
+  const library = shallowRef<LocalEntryList & { slotName: string }>();
+  const selected = computed(() => library.value?.slotName ?? status.value?.active ?? "");
   const entry = shallowRef<LocalEntry>();
   const scope = computed(() => libraryScope(library.value?.libraryKey ?? ""));
   const draft = ref("");
@@ -120,55 +121,32 @@ export function useLocalEditor() {
     tab.value = "edit";
   }
 
-  async function readLibrary(current: NonokaStatusView) {
-    if (disposed) return;
-    // The working library may have changed even if opening its entries fails.
-    // Never leave a previous library's document under the new selection.
-    if (status.value?.active !== current.active || status.value?.nonokaDir !== current.nonokaDir ||
-        !current.hasLiveDb) clearLibrary();
-    status.value = current;
-    const list = await listLocalEntries();
+  async function readLibrary(slotName: string) {
+    const list = await listLocalEntries(slotName);
     if (disposed) return;
     const key = libraryScope(list.libraryKey);
     const last = readDraft<{ id: string }>(key);
     const target = list.entries.find(row => row.id === last?.id)?.id || list.entries[0]?.id;
-    if (library.value?.libraryKey !== list.libraryKey || !target) clearLibrary();
-    library.value = list;
+    // Only commit the editor selection once both reads succeed. The previous
+    // document and its draft stay together if opening the new library fails.
+    const next = target ? await readLocalEntry(slotName, list.libraryKey, target) : undefined;
+    if (disposed) return;
+    if (!next) clearLibrary();
+    library.value = { ...list, slotName };
     const prefix = draftKey(key, "");
     try {
       pendingIds.value = new Set(Object.keys(localStorage)
         .filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
     } catch { pendingIds.value.clear(); }
-    if (target) {
-      const next = await readLocalEntry(list.libraryKey, target);
-      if (!disposed) select(next);
-    }
+    if (next) select(next);
   }
 
   async function switchLibrary(name: string) {
-    const previous = status.value;
-    if (busy.value || !previous || !name || name === previous.active || !flush()) return;
-    if (previous.hasLiveDb && (previous.active
-      ? !previous.slots.some(slot => slot.name === previous.active)
-      : previous.slots.some(slot => slot.name === "personal"))) {
-      error.value = "无法确认当前知识库的保存位置，请先在「我的知识库」检查后再切换。";
-      return;
-    }
+    if (busy.value || name === selected.value || !flush()) return;
     busy.value = "switching";
     error.value = "";
     try {
-      let current: NonokaStatusView;
-      try {
-        current = (await switchNonokaSlot(name)).status;
-      } catch (e) {
-        // The switch may have committed before the desktop failed to return
-        // its status. Reconcile before allowing any further edits.
-        const actual = await getNonokaStatus().catch(() => undefined);
-        if (!actual || actual.active === previous.active) throw e;
-        current = actual;
-      }
-      notifyDesktopLocalChanged();
-      await readLibrary(current);
+      await readLibrary(name);
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e);
     } finally {
@@ -183,10 +161,20 @@ export function useLocalEditor() {
     prompt.value = "";
     try {
       if (id && library.value) {
-        const next = await readLocalEntry(library.value.libraryKey, id);
+        const next = await readLocalEntry(library.value.slotName, library.value.libraryKey, id);
         if (!disposed) select(next, discard);
       } else {
-        await readLibrary(await getNonokaStatus());
+        const current = await getNonokaStatus();
+        if (disposed) return;
+        status.value = current;
+        if (!library.value && !current.hasLiveDb && current.slots.length) return;
+        // An unnamed working library has no fixed slot to reopen after an
+        // activation in another window. Never redirect it to the new one.
+        if (library.value?.slotName === "" && current.active) {
+          error.value = "本机使用的知识库已更改，请重新选择要编辑的知识库。";
+          return;
+        }
+        await readLibrary(selected.value);
       }
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e);
@@ -222,7 +210,7 @@ export function useLocalEditor() {
     busy.value = "saving";
     try {
       const result = await saveLocalEntry({
-        id: current.id, version: baseVersion.value, libraryKey: list.libraryKey,
+        slotName: list.slotName, id: current.id, version: baseVersion.value, libraryKey: list.libraryKey,
         content: draft.value, confirmed,
       });
       if (result.state === "confirm") {
@@ -262,7 +250,7 @@ export function useLocalEditor() {
   });
 
   return {
-    status, switchLibrary, library, entry, scope, draft, dirty, stale, tab, prompt, changes,
+    status, selected, switchLibrary, library, entry, scope, draft, dirty, stale, tab, prompt, changes,
     busy, error, restored, draftError, pendingIds, canLeave, edit, load, reload, acceptBase, save,
   };
 }
