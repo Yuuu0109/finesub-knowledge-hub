@@ -25,8 +25,7 @@ const paths: Record<string, string> = {
   close: "m6 6 12 12 M6 18 18 6",
   file: "M14 2H4v20h16V8z M14 2v6h6 M8 13h8 M8 17h6",
   shield: "m12 2 9 4v6c0 5-9 10-9 10S3 17 3 12V6z m-4 10 3 3 5-6",
-  refresh:
-    "M20 7v5h-5 M4 17v-5h5 M5 7a8 8 0 0 1 14-2l1 2 M4 17l1 2a8 8 0 0 0 14-2",
+  refresh: "M21 3v6h-6 M21 9l-3-3a8.5 8.5 0 1 0 2 9",
   edit: "m16 3 5 5-12 12H4v-5z M13 6l5 5",
   menu: "M4 6h16 M4 12h16 M4 18h16",
   link: "M10 13a5 5 0 0 0 7 .2l3-3a5 5 0 0 0-7-7l-2 2 M14 11a5 5 0 0 0-7-.2l-3 3a5 5 0 0 0 7 7l2-2",

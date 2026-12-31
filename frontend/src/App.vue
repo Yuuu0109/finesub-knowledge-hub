@@ -357,25 +357,23 @@ onUnmounted(() => {
   <div v-else class="app-shell">
     <div v-if="sidebar" class="sidebar-overlay" @click="sidebar = false"></div>
     <aside id="app-navigation" class="sidebar" :class="{ expanded: sidebar }">
-      <button
-        class="brand-home"
-        :aria-label="desktop ? '返回我的知识库' : '返回团队知识库'"
-        @click="go(home)"
-      >
-        <Brand />
-      </button>
-      <div class="workspace-label">{{ user ? settings.name : "本地模式" }}</div>
-      <button
-        class="icon-button mobile-only sidebar-close"
-        aria-label="关闭导航"
-        @click="sidebar = false"
-      >
-        <Icon name="close" :size="18" />
-      </button>
+      <div class="sidebar-header">
+        <button
+          class="brand-home"
+          :aria-label="desktop ? '返回我的知识库' : '返回团队知识库'"
+          @click="go(home)"
+        >
+          <Brand compact />
+        </button>
+        <button class="icon-button mobile-only" aria-label="关闭导航" @click="sidebar = false">
+          <Icon name="close" :size="18" />
+        </button>
+      </div>
       <nav aria-label="主导航">
         <button
           v-for="item in nav"
           :key="item.id"
+          :title="item.id === 'entries' ? settings.name : undefined"
           :class="{ active: section === item.id }"
           :aria-current="section === item.id ? 'page' : undefined"
           @click="go(item.id)"
