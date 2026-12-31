@@ -21,7 +21,10 @@ func listCLIModels(ctx context.Context, cfg LocalLLMConfig) ([]LLMModelOption, e
 	}
 	defer os.RemoveAll(dir)
 	if cfg.Provider == "agy" {
-		code, stdout, _, err := runCommandTree(ctx, exe, []string{"models"}, dir, sanitizedCLIEnv(nil), "")
+		// The background updater can open its own Windows console even when
+		// the parent CLI is hidden. Skip it only for model discovery.
+		env := sanitizedCLIEnv(map[string]string{"AGY_CLI_DISABLE_AUTO_UPDATE": "true"})
+		code, stdout, _, err := runCommandTree(ctx, exe, []string{"models"}, dir, env, "")
 		if err != nil || code != 0 {
 			return nil, errors.New("无法获取 Antigravity 模型，请检查 CLI 版本和登录状态")
 		}
