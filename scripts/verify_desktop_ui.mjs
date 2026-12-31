@@ -197,7 +197,7 @@ try {
               return;
             }
             const data = {
-              '/api/users': [user], '/api/notices': [], '/api/settings': { name: 'FineSub 知识库' }, '/api/teams': [],
+              '/api/users': [user], '/api/notices': [], '/api/settings': { name: '美香字幕组知识库' }, '/api/teams': [],
               '/api/auth/me': { user: member, csrf: 'member' },
               '/api/auth/logout': { user: member, csrf: 'member' },
               '/api/quick/cards': { items: [], done: 0, total: 0 },
@@ -367,10 +367,20 @@ try {
 
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   const nav = page.getByRole('navigation', { name: '主导航' });
+  const sidebar = page.locator('#app-navigation');
   await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   assert.equal(await page.title(), 'FineSub Knowledge Hub · 知识库中心');
   assert.equal(await page.locator('.desktop-caption').textContent(), 'FineSub Knowledge Hub');
   assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库']);
+  assert.doesNotMatch(await sidebar.innerText(), /本地模式|知识库中心/);
+  await page.evaluate(() => { window.scenario.failNonoka = true; });
+  await click('刷新本地知识库');
+  await alert('知识库状态读取失败');
+  await page.evaluate(() => { window.scenario.failNonoka = false; });
+  await click('刷新本地知识库');
+  await page.getByRole('heading', { name: '美香字幕组', exact: true }).waitFor();
+  assert.equal(await page.getByRole('alert').count(), 0);
+  checks.push('侧栏不显示模式说明，刷新本地知识库失败后可重试并恢复显示');
   assert.equal(await page.locator('.login-screen, dialog[open], .global-search, .user-card').count(), 0);
   await page.evaluate(() => { location.hash = '#/entries'; });
   await page.keyboard.press('Control+k');
@@ -738,6 +748,8 @@ try {
   assert.equal(await page.evaluate(() => window.requests.filter(p => p === '/api/auth/enter').length), 1);
   assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.RememberDevice', serverAddress, true]);
   assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库', '团队知识库', '整理与合并', '共享与同步']);
+  assert.doesNotMatch(await sidebar.innerText(), /本地模式|知识库中心|美香字幕组知识库/);
+  assert.equal(await nav.getByRole('button', { name: '团队知识库' }).getAttribute('title'), '美香字幕组知识库');
   await nav.getByRole('button', { name: '团队知识库' }).click();
   await page.getByRole('heading', { name: '知识条目', exact: true }).waitFor();
   await click('改动审核');
@@ -765,6 +777,14 @@ try {
         .map(el => ({ tag: el.tagName, className: String(el.className), right: el.getBoundingClientRect().right })).slice(0, 25) }));
     assert.ok(overflow.scrollWidth <= width, `overflow at ${width}: ${JSON.stringify(overflow)}`);
     await page.screenshot({ path: join(evidence, `entries-${width}.png`), fullPage: true });
+    if (width === 390) {
+      await click('打开导航');
+      await nav.waitFor();
+      assert.equal(await nav.getByRole('button', { name: '团队知识库' }).getAttribute('aria-current'), 'page');
+      await sidebar.screenshot({ path: join(evidence, 'sidebar-mobile.png') });
+      await click('关闭导航');
+      await sidebar.waitFor({ state: 'hidden' });
+    }
   }
   checks.push('Ctrl+K聚焦、提交搜索、1280/900/390布局无页面横向溢出');
   await page.setViewportSize({ width: 1280, height: 860 });

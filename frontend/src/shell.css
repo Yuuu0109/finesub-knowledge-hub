@@ -18,7 +18,6 @@ input, select, textarea, .file-picker { border-color: var(--line-1); }
 .sidebar { border-right: 1px solid var(--line-1); }
 .sidebar .brand { font-size: 21px; }
 .sidebar .brand-art { width: 36px; height: 36px; }
-.sidebar .workspace-label { margin: 28px 12px 12px; padding-top: 18px; }
 .sidebar nav { gap: 5px; }
 .sidebar nav button, .sidebar .sidebar-action { min-height: 42px; border: 1px solid transparent; border-radius: var(--r-md); }
 .sidebar nav button.active, .sidebar .sidebar-action.active { color: var(--brand-800); background: var(--surface-1); border-color: var(--line-1); box-shadow: var(--shadow-sm); }
