@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
-// Run inside verify_desktop_ui's offline session. Only these three calls
-// change for the duration of this check. No native folders are opened.
+// Run inside verify_desktop_ui's offline session. No native folders are opened.
 export async function verifyStorageUI(page, evidence) {
   const home = page.locator('.library-home');
   const dialog = name => page.getByRole('dialog', { name, exact: true });
   const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+  const slotRow = (scope, label) => scope.locator('.slot-row').filter({ hasText: label });
   const panel = dialog('本地副本');
   const row = label => panel.locator('.copy-row').filter({ hasText: label });
   const selected = name => panel.getByRole('checkbox', { name: '选择 ' + name, exact: true });
@@ -17,7 +17,7 @@ export async function verifyStorageUI(page, evidence) {
   await page.evaluate(async () => {
     const original = window.mygo.call;
     const status = await original('shell.NonokaStatus');
-    const probe = window.copyProbe = { original, calls: [], scans: 0 };
+    const probe = window.copyProbe = { original, calls: [], switches: [], scans: 0 };
     const copy = (name, label, size, options = {}) => ({
       name, label, kind: 'team', releaseName: '', updatedAt: '2026-12-29T00:00:00Z',
       reason: '', revision: name + '-1', active: false, previous: false, modified: false,
@@ -33,10 +33,19 @@ export async function verifyStorageUI(page, evidence) {
       copy('local-import', '本机导入库', 3, { kind: 'local' }),
       copy('merged-local', '合并结果', 12, { kind: 'merged' }),
     ];
+    const currentStatus = () => {
+      const active = slots.find(slot => slot.active);
+      return { ...status, slots, active: active.name, activeLabel: active.label,
+        previous: slots.find(slot => slot.previous)?.name || '' };
+    };
     window.mygo.call = async (method, ...args) => {
-      if (method === 'shell.NonokaStatus') return {
-        ...status, slots, previous: slots.find(slot => slot.previous)?.name || '',
-      };
+      if (method === 'shell.NonokaStatus') return currentStatus();
+      if (method === 'shell.SwitchNonokaSlot') {
+        const [name] = args;
+        probe.switches.push(name);
+        slots = slots.map(slot => ({ ...slot, previous: slot.active, active: slot.name === name }));
+        return { active: name, status: currentStatus(), savedPreviousEdits: true };
+      }
       if (method === 'shell.NonokaStorage') {
         probe.scans++;
         if (probe.empty) return { slotsDir: status.slotsDir, slots: [], totalBytes: 0 };
@@ -62,7 +71,24 @@ export async function verifyStorageUI(page, evidence) {
   });
   try {
     await button(home, '刷新本地知识库').click();
-    await home.getByText('旧版团队库', { exact: true }).waitFor();
+    const previous = slotRow(home, '旧版团队库');
+    await previous.waitFor();
+    assert.equal(await button(home, '切回上一个').count(), 0);
+    await button(previous, '切换').click();
+    await previous.getByText('使用中').waitFor();
+    await home.getByText('已切换至 旧版团队库（原改动已自动保存）').waitFor();
+
+    const settings = dialog('本机配置');
+    await button(page, '本机配置').click();
+    await settings.getByRole('tab', { name: 'Nonoka 知识库' }).click();
+    await slotRow(settings, '旧版团队库').getByText('使用中').waitFor();
+    assert.equal(await button(settings, '切回上一个').count(), 0);
+    await button(slotRow(settings, '美香字幕组'), '切换').click();
+    await slotRow(settings, '美香字幕组').getByText('使用中').waitFor();
+    await button(settings, '关闭弹窗').click();
+    await slotRow(home, '美香字幕组').getByText('使用中').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.copyProbe.switches), ['team-old', 'team-default']);
+
     await button(home, '管理副本').click();
     await row('个人知识库').waitFor();
     const total = panel.locator('.storage-total strong');
@@ -111,11 +137,9 @@ export async function verifyStorageUI(page, evidence) {
     assert.match(await panel.getByRole('status').innerText(), /释放 6 MB/);
     assert.ok(await quick.isDisabled());
     await button(panel, '关闭弹窗').click();
-    assert.equal(await button(home, '切回上一个').count(), 0);
     assert.equal(await home.getByText('旧版团队库', { exact: true }).count(), 0);
 
     await button(page, '本机配置').click();
-    const settings = dialog('本机配置');
     await settings.getByRole('tab', { name: 'Nonoka 知识库' }).click();
     await button(settings, '管理副本').click();
     const confirm = dialog('确认删除副本');
@@ -167,6 +191,6 @@ export async function verifyStorageUI(page, evidence) {
     });
   }
   await button(home, '刷新本地知识库').click();
-  await button(home, '切回上一个').waitFor();
-  return '本地副本空间、保护项、一键清理、单项和多选删除、取消、过期重试及首页与配置回显';
+  await slotRow(home, '美香字幕组').getByText('v1.0').waitFor();
+  return '首页与配置逐项切换、自动保存提示、本地副本空间、保护项、一键清理、单项和多选删除、取消及过期重试';
 }

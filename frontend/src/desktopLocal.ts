@@ -241,10 +241,6 @@ export function switchNonokaSlot(slotName: string): Promise<NonokaApplyResult> {
   return call<NonokaApplyResult>("shell.SwitchNonokaSlot", slotName);
 }
 
-export function rollbackNonokaSlot(): Promise<NonokaApplyResult> {
-  return call<NonokaApplyResult>("shell.RollbackNonokaSlot");
-}
-
 export type NonokaStorageItem = Pick<NonokaSlotItem, "name" | "kind" | "label" | "releaseName" | "updatedAt" | "active"> & {
   previous: boolean;
   modified: boolean;

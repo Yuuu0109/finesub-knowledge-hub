@@ -4,7 +4,6 @@ import { date } from "../api";
 import {
   getNonokaStatus,
   notifyDesktopLocalChanged,
-  rollbackNonokaSlot,
   switchNonokaSlot,
   type NonokaStatusView,
 } from "../desktopLocal";
@@ -28,16 +27,16 @@ async function copiesChanged() {
   notifyDesktopLocalChanged();
 }
 
-async function switchTo(slotName?: string) {
-  switching.value = slotName || "__rollback__";
+async function switchTo(slotName: string) {
+  switching.value = slotName;
   emit("error", "");
   emit("notice", "");
   try {
-    const result = slotName ? await switchNonokaSlot(slotName) : await rollbackNonokaSlot();
+    const result = await switchNonokaSlot(slotName);
     status.value = result.status;
     const name = result.status.activeLabel || result.active;
     const saved = result.savedPreviousEdits ? "（原改动已自动保存）" : "";
-    emit("notice", (slotName ? "已切换至 " : "已切回 ") + name + saved);
+    emit("notice", "已切换至 " + name + saved);
     notifyDesktopLocalChanged();
   } catch (e) {
     emit("error", e instanceof Error ? e.message : String(e));
@@ -51,15 +50,9 @@ async function switchTo(slotName?: string) {
   <section class="slot-section">
     <div class="slot-head">
       <h3>已保存的知识库</h3>
-      <div class="slot-tools">
-        <button v-if="status?.previous" type="button" class="text-button"
-          :disabled="busy || !!switching" @click="switchTo()">
-          {{ switching === "__rollback__" ? "切换中…" : "切回上一个" }}
-        </button>
-        <button type="button" class="text-button" :disabled="busy || !!switching" @click="managing = true">
-          <Icon name="restore" :size="16" />管理副本
-        </button>
-      </div>
+      <button type="button" class="text-button" :disabled="busy || !!switching" @click="managing = true">
+        <Icon name="restore" :size="16" />管理副本
+      </button>
     </div>
     <div v-if="status?.slots.length" class="slot-list">
       <div v-for="slot in status.slots" :key="slot.name" class="slot-row">
@@ -98,12 +91,8 @@ async function switchTo(slotName?: string) {
   justify-content: space-between;
   gap: 12px;
 }
-.slot-head, .slot-tools {
+.slot-head {
   flex-wrap: wrap;
-}
-.slot-tools {
-  display: flex;
-  gap: 8px;
 }
 .slot-row {
   padding: 10px 0;
