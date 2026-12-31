@@ -21,7 +21,7 @@ func (s *shellService) RenameNonokaCopy(name, currentLabel, label string) error 
 // as a file name, even when renaming the active or protected personal copy.
 func renameNonokaCopy(slotsDir, name, currentLabel, label string) error {
 	if !nonokaSlotNameRe.MatchString(name) || !filepath.IsLocal(name) || strings.HasSuffix(name, ".") {
-		return errors.New("副本标识无效")
+		return errors.New("知识库标识无效")
 	}
 	label = strings.TrimSpace(label)
 	if label == "" || utf8.RuneCountInString(label) > 100 || strings.IndexFunc(label, unicode.IsControl) >= 0 {
@@ -46,7 +46,7 @@ func renameNonokaCopy(slotsDir, name, currentLabel, label string) error {
 	}
 	rec, ok := state.Slots[name]
 	if !ok || rec.displayLabel(name) != currentLabel {
-		return errors.New("副本已变化，请刷新列表后重试")
+		return errors.New("知识库已变化，请刷新列表后重试")
 	}
 	if label == currentLabel {
 		return nil
@@ -62,7 +62,7 @@ func renameNonokaCopy(slotsDir, name, currentLabel, label string) error {
 	slots, _ := doc["slots"].(map[string]any)
 	slot, ok := slots[name].(map[string]any)
 	if !ok {
-		return errors.New("无法读取副本信息")
+		return errors.New("无法读取知识库信息")
 	}
 	rec.LocalLabel = ""
 	if label == rec.displayLabel(name) {

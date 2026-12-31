@@ -144,14 +144,14 @@ func storagePathsOverlap(a, b string) bool {
 func (item *NonokaStorageItem) inspect(slotsDir string, rec NonokaSlotRecord, refs map[string][]string) error {
 	name := item.Name
 	if !nonokaSlotNameRe.MatchString(name) || !filepath.IsLocal(name) || strings.HasSuffix(name, ".") {
-		return errors.New("副本名称异常")
+		return errors.New("知识库名称异常")
 	}
 	// Never use paths from slots-state.json as traversal roots.
 	root := filepath.Join(slotsDir, name)
 	live, base := filepath.Join(root, "live"), filepath.Join(root, "base")
 	if !strings.EqualFold(filepath.Clean(rec.Path), live) ||
 		(name != "personal" && !strings.EqualFold(filepath.Clean(rec.BasePath), base)) {
-		return errors.New("副本位置异常")
+		return errors.New("知识库位置异常")
 	}
 	for owner, paths := range refs {
 		if owner != name {
@@ -174,31 +174,31 @@ func (item *NonokaStorageItem) inspect(slotsDir string, rec NonokaSlotRecord, re
 		return errors.New("个人知识库备份")
 	}
 	if rec.Kind != "team" && rec.Kind != "local" && rec.Kind != "merged" {
-		return errors.New("未知副本类型")
+		return errors.New("未知的知识库类型")
 	}
 	for _, dir := range []string{live, base} {
 		db, _, err := locateNonokaSource(dir)
 		if err != nil || db != filepath.Join(dir, "knowledge.sqlite") {
-			return errors.New("副本文件不完整")
+			return errors.New("知识库文件不完整")
 		}
 	}
 	current, err := checkInventory(live, &rec)
 	if err != nil || current != rec.Inventory {
 		item.Modified = true
-		return errors.New("副本与保存记录不符")
+		return errors.New("知识库内容与保存记录不符")
 	}
 	original, err := inventoryKnowledge(base)
 	if err != nil {
-		return errors.New("无法检查原始副本")
+		return errors.New("无法检查知识库原始版")
 	}
 	if manifest != nil {
 		var m NonokaBundleManifest
 		if json.Unmarshal(manifest, &m) != nil || m.Format != nonokaBundleFormat {
-			return errors.New("原始副本清单异常")
+			return errors.New("知识库原始版清单异常")
 		}
 		files, _ := json.Marshal(m.Files)
 		if sha256Hex(files) != original {
-			return errors.New("原始副本校验失败")
+			return errors.New("知识库原始版校验失败")
 		}
 	}
 	item.Modified = item.Modified || current != original
@@ -227,7 +227,7 @@ func (item *NonokaStorageItem) measure(root string) ([]byte, error) {
 	var manifest []byte
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || isRegularEntry(p) != nil {
-			return errors.New("无法安全读取副本")
+			return errors.New("无法安全读取知识库")
 		}
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
@@ -250,7 +250,7 @@ func (item *NonokaStorageItem) measure(root string) ([]byte, error) {
 		}
 		if dir == "base" && path == "finesub-review-team-manifest.json" {
 			if info.Size() > 4<<20 {
-				return errors.New("副本清单过大")
+				return errors.New("知识库清单过大")
 			}
 			manifest, err = os.ReadFile(p)
 			if err != nil {

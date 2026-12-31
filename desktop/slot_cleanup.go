@@ -36,7 +36,7 @@ func (s *shellService) RemoveNonokaCopies(request NonokaCleanupRequest) (NonokaC
 func removeNonokaCopies(nonokaDir, slotsDir string, request NonokaCleanupRequest) (NonokaCleanupResult, error) {
 	var result NonokaCleanupResult
 	if len(request.Items) == 0 {
-		return result, errors.New("请选择要删除的副本")
+		return result, errors.New("请选择要删除的知识库")
 	}
 	if err := checkStorageRoot(slotsDir); err != nil {
 		return result, err
@@ -74,7 +74,7 @@ func removeNonokaCopies(nonokaDir, slotsDir string, request NonokaCleanupRequest
 		slot, ok := available[item.Name]
 		if !ok || !nonokaSlotNameRe.MatchString(item.Name) || !filepath.IsLocal(item.Name) ||
 			item.Name == "personal" || item.Name == st.Active || item.Revision == "" || slot.Revision != item.Revision {
-			return result, errors.New("所选副本已变化或受保护，请重新核对后再试")
+			return result, errors.New("所选知识库已变化或受保护，请重新核对后再试")
 		}
 		delete(available, item.Name) // Reject duplicate requests before moving any files.
 		selected = append(selected, slot)

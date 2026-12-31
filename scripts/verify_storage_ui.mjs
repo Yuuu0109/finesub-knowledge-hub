@@ -49,10 +49,10 @@ export async function verifyStorageUI(page, evidence) {
       if (method === 'shell.RenameNonokaCopy') {
         const [name, currentLabel, label] = args;
         probe.renames.push(args);
-        if (!slots.some(slot => slot.name === name && slot.label === currentLabel)) throw new Error('副本已变化');
+        if (!slots.some(slot => slot.name === name && slot.label === currentLabel)) throw new Error('知识库已变化');
         if (probe.rejectRename) {
           probe.rejectRename = false;
-          throw new Error('未能保存副本名称');
+          throw new Error('未能保存知识库名称');
         }
         slots = slots.map(slot => slot.name === name ? { ...slot, label } : slot);
         return;
@@ -61,7 +61,7 @@ export async function verifyStorageUI(page, evidence) {
         probe.scans++;
         if (probe.empty) return { slotsDir: status.slotsDir, slots: [], totalBytes: 0 };
         if (probe.incomplete) return { slotsDir: status.slotsDir, slots: [
-          copy('team-unreadable', '无法读取', 0, { incomplete: true, canDelete: false, reason: '副本位置异常' }),
+          copy('team-unreadable', '无法读取', 0, { incomplete: true, canDelete: false, reason: '知识库位置异常' }),
         ], totalBytes: 0 };
         return { slotsDir: status.slotsDir, slots, totalBytes: slots.reduce((sum, slot) => sum + slot.bytes, 0) };
       }
@@ -71,7 +71,7 @@ export async function verifyStorageUI(page, evidence) {
         if (probe.stale) {
           probe.stale = false;
           slots = slots.map(slot => slot.modified ? { ...slot, revision: slot.name + '-2' } : slot);
-          throw new Error('副本已变化，请刷新列表');
+          throw new Error('知识库已变化，请刷新列表');
         }
         const targets = slots.filter(slot => input.items.some(item => item.name === slot.name));
         slots = slots.filter(slot => !targets.includes(slot));
@@ -108,12 +108,13 @@ export async function verifyStorageUI(page, evidence) {
     assert.doesNotMatch(await panel.innerText(), /personal|team-default|team-old|local-import|merged-local/);
     const total = panel.locator('.storage-total strong');
     assert.equal(await total.innerText(), '36 MB');
+    await panel.getByText('7 个知识库', { exact: true }).waitFor();
     assert.match(await row('本机修订版').innerText(), /原始版 4 MB · 本地版 4 MB/);
     for (const label of ['美香字幕组', '个人知识库']) {
       assert.equal(await button(row(label), '删除').count(), 0);
       assert.ok(await selected(label).isDisabled());
     }
-    const sort = panel.getByLabel('副本排序');
+    const sort = panel.getByLabel('知识库排序');
     await sort.selectOption('size');
     assert.deepEqual(await panel.locator('.copy-size strong').allTextContents(),
       ['12 MB', '8 MB', '6 MB', '4 MB', '3 MB', '2 MB', '1 MB']);
@@ -122,7 +123,7 @@ export async function verifyStorageUI(page, evidence) {
     await location.click();
     assert.match(await panel.locator('.location code').innerText(), /nonoka-slots$/);
     await location.click();
-    const all = panel.getByRole('checkbox', { name: '选择全部可删除副本' });
+    const all = panel.getByRole('checkbox', { name: '选择全部可删除的知识库' });
     await all.check();
     assert.equal(await panel.locator('.copy-row input:checked').count(), 5);
     await all.uncheck();
@@ -133,14 +134,15 @@ export async function verifyStorageUI(page, evidence) {
     await page.setViewportSize(viewport);
 
     const quick = button(panel, '一键清理');
-    const clean = dialog('确认清理副本');
+    const clean = dialog('确认清理知识库');
     await quick.click();
     await clean.getByText(/旧版团队库/).waitFor();
     const summary = await clean.innerText();
     assert.match(summary, /旧版术语库/);
     assert.match(summary, /团队库/);
     assert.doesNotMatch(summary, /team-old|team-extra/);
-    assert.match(summary, /预计释放 6 MB/);
+    assert.match(summary, /将从本机永久删除 2 个知识库，预计释放 6 MB/);
+    assert.match(summary, /不影响 Nonoka X 当前知识库和云端数据/);
     assert.match(summary, /无法切回上一个/);
     assert.doesNotMatch(summary, /本机修订版|本机导入库|合并结果/);
     await clean.screenshot({ path: join(evidence, 'copies-clean.png') });
@@ -151,10 +153,10 @@ export async function verifyStorageUI(page, evidence) {
     await row('旧版团队库').waitFor({ state: 'detached' });
     assert.deepEqual(await removed(), [{ items: [item('team-old'), item('team-extra')], quick: true }]);
     assert.equal(await total.innerText(), '30 MB');
-    assert.match(await panel.getByRole('status').innerText(), /释放 6 MB/);
+    assert.match(await panel.getByRole('status').innerText(), /已删除 2 个知识库，释放 6 MB/);
     assert.ok(await quick.isDisabled());
 
-    const rename = dialog('重命名副本');
+    const rename = dialog('重命名知识库');
     const field = rename.getByRole('textbox', { name: '本机显示名称' });
     const save = button(rename, '保存');
     const renameActive = button(panel, '重命名 美香字幕组');
@@ -183,7 +185,7 @@ export async function verifyStorageUI(page, evidence) {
     await field.fill('我的备份');
     await page.evaluate(() => { window.copyProbe.rejectRename = true; });
     await save.click();
-    await rename.getByRole('alert').filter({ hasText: '未能保存副本名称' }).waitFor();
+    await rename.getByRole('alert').filter({ hasText: '未能保存知识库名称' }).waitFor();
     assert.equal(await field.inputValue(), '我的备份');
     await save.click();
     await row('我的备份').waitFor();
@@ -193,7 +195,7 @@ export async function verifyStorageUI(page, evidence) {
       ['personal', '个人知识库', '我的备份'],
       ['personal', '个人知识库', '我的备份'],
     ]);
-    const confirm = dialog('确认删除副本');
+    const confirm = dialog('确认删除知识库');
     await button(panel, '重命名 合并结果').click();
     await field.fill('本机导入库');
     await save.click();
@@ -222,10 +224,10 @@ export async function verifyStorageUI(page, evidence) {
     await removeEdited.click();
     await confirm.getByText(/本机修订版/).waitFor();
     await button(confirm, '确认删除').click();
-    await panel.getByText(/副本已变化/).waitFor();
+    await panel.getByText(/知识库已变化/).waitFor();
     assert.ok(await row('本机修订版').isVisible());
     const scans = await page.evaluate(() => window.copyProbe.scans);
-    await button(panel, '刷新副本列表').click();
+    await button(panel, '刷新知识库列表').click();
     await page.waitForFunction(count => window.copyProbe.scans > count, scans);
     await removeEdited.click();
     await button(confirm, '确认删除').click();
@@ -236,12 +238,12 @@ export async function verifyStorageUI(page, evidence) {
     ]);
     assert.equal(await total.innerText(), '7 MB');
     await page.evaluate(() => { window.copyProbe.incomplete = true; });
-    await button(panel, '刷新副本列表').click();
+    await button(panel, '刷新知识库列表').click();
     await row('无法读取').getByText('未知').waitFor();
     assert.ok(await all.isDisabled() && await quick.isDisabled());
     await page.evaluate(() => { window.copyProbe.empty = true; });
-    await button(panel, '刷新副本列表').click();
-    await panel.getByText('暂无本地副本').waitFor();
+    await button(panel, '刷新知识库列表').click();
+    await panel.getByText('暂无本地知识库').waitFor();
     assert.equal(await total.innerText(), '0 B');
     await button(panel, '关闭弹窗').click();
     await slotRow(home, '我的备份').waitFor();
@@ -256,5 +258,5 @@ export async function verifyStorageUI(page, evidence) {
   }
   await button(home, '刷新本地知识库').click();
   await slotRow(home, '美香字幕组').getByText('v1.0').waitFor();
-  return '我的知识库支持逐项切换、自动保存提示、副本改名与回显、占用统计、保护项、清理和删除，当前库状态读取失败时仍可管理本地知识库';
+  return '我的知识库支持逐项切换、自动保存提示、知识库改名与回显、占用统计、保护项、清理和删除，当前库状态读取失败时仍可管理本地知识库';
 }

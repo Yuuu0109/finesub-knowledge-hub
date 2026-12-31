@@ -111,7 +111,7 @@ async function remove() {
   notice.value = error.value = "";
   try {
     const result = await removeNonokaCopies(items, quick);
-    notice.value = `已删除 ${result.removed} 个副本，释放 ${size(result.freedBytes)}`;
+    notice.value = `已删除 ${result.removed} 个知识库，释放 ${size(result.freedBytes)}`;
     error.value = result.warning;
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
@@ -130,14 +130,14 @@ async function remove() {
           <div class="storage-total">
             <span>{{ partial ? "已统计" : "总占用" }}</span>
             <strong>{{ storage ? size(storage.totalBytes) : "—" }}</strong>
-            <span v-if="storage" class="muted">{{ slots.length }} 个副本</span>
+            <span v-if="storage" class="muted">{{ slots.length }} 个知识库</span>
           </div>
           <div class="tools">
-            <button type="button" class="icon-button" aria-label="刷新副本列表" :disabled="busy" @click="refresh">
+            <button type="button" class="icon-button" aria-label="刷新知识库列表" :disabled="busy" @click="refresh">
               <Icon name="refresh" :size="16" />
             </button>
             <button type="button" class="button small primary" :disabled="busy || !quick.length"
-              title="只清理没有本地改动的闲置团队副本"
+              title="只清理当前未使用且没有本地改动的团队知识库"
               @click="plan = { items: quick, quick: true }">一键清理</button>
           </div>
         </div>
@@ -153,19 +153,19 @@ async function remove() {
         </div>
         <p v-if="notice" role="status" class="success">{{ notice }}</p>
         <p v-if="error" role="alert" class="form-error">{{ error }}</p>
-        <p v-if="partial" class="muted">未能完整读取的副本不计入总占用，已禁止删除。</p>
+        <p v-if="partial" class="muted">无法完整读取的知识库不计入总占用，也不能删除。</p>
         <p v-if="!storage && busy" class="empty-small" role="status">正在统计占用空间…</p>
-        <p v-else-if="storage && !slots.length" class="empty-small">暂无本地副本</p>
+        <p v-else-if="storage && !slots.length" class="empty-small">暂无本地知识库</p>
         <div v-if="slots.length" class="copy-list">
           <div class="list-header">
             <label class="checkbox-label">
-              <input type="checkbox" aria-label="选择全部可删除副本" :disabled="busy || !eligible.length"
+              <input type="checkbox" aria-label="选择全部可删除的知识库" :disabled="busy || !eligible.length"
                 :checked="!!eligible.length && chosen.length === eligible.length"
                 :indeterminate="!!chosen.length && chosen.length < eligible.length"
                 @change="selected = ($event.target as HTMLInputElement).checked ? eligible.map(s => s.name) : []" />
               全选可删除项
             </label>
-            <select v-model="order" aria-label="副本排序">
+            <select v-model="order" aria-label="知识库排序">
               <option value="default">默认排序</option>
               <option value="size">按占用从大到小</option>
               <option value="name">按名称排序</option>
@@ -210,7 +210,7 @@ async function remove() {
         </div>
       </div>
     </Modal>
-    <Modal v-if="editing" class="message-dialog" title="重命名副本" :busy="busy" @close="editing = undefined">
+    <Modal v-if="editing" class="message-dialog" title="重命名知识库" :busy="busy" @close="editing = undefined">
       <form @submit.prevent="saveName">
         <label>本机显示名称
           <input v-model="editing.label" required autofocus autocomplete="off" :disabled="busy"
@@ -226,9 +226,9 @@ async function remove() {
         </div>
       </form>
     </Modal>
-    <Modal v-if="plan" :title="plan.quick ? '确认清理副本' : '确认删除副本'" @close="plan = undefined">
+    <Modal v-if="plan" :title="plan.quick ? '确认清理知识库' : '确认删除知识库'" @close="plan = undefined">
       <div class="removal">
-        <p>将永久删除 {{ plan.items.length }} 个副本，预计释放 <strong>{{ size(sum(plan.items)) }}</strong>。</p>
+        <p>将从本机永久删除 {{ plan.items.length }} 个知识库，预计释放 <strong>{{ size(sum(plan.items)) }}</strong>。</p>
         <ul>
           <li v-for="slot in plan.items" :key="slot.name">
             <div class="info">
@@ -238,7 +238,7 @@ async function remove() {
             <span>{{ size(slot.bytes) }}</span>
           </li>
         </ul>
-        <p v-if="plan.items.some(s => !s.canClean)" class="form-error">所选副本包含本机保存的内容或改动，删除后无法恢复。请先确认已备份。</p>
+        <p v-if="plan.items.some(s => !s.canClean)" class="form-error">所选知识库包含本机保存的内容或改动，删除后无法恢复。请先确认已备份。</p>
         <p>原始版和本地版将一起删除，不影响 Nonoka X 当前知识库和云端数据。</p>
         <p v-if="plan.items.some(s => s.previous)">删除后将无法切回上一个知识库。</p>
       </div>
