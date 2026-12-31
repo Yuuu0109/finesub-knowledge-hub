@@ -5,6 +5,7 @@ import { useApp } from "../context";
 import FormValidation from "../components/FormValidation.vue";
 import NonokaExtract from "../components/NonokaExtract.vue";
 import { desktop } from "../transport";
+import { redactDefaultServer } from "../server";
 import {
   formatLLMSummary,
   getLocalConfig,
@@ -528,7 +529,7 @@ onUnmounted(() => {
                   <template v-if="runnerState.failed"> · 失败 {{ runnerState.failed }} 项</template>
                 </span>
               </div>
-              <p v-if="runnerState.error" class="form-error" role="alert">{{ runnerState.error }}</p>
+              <p v-if="runnerState.error" class="form-error" role="alert">{{ redactDefaultServer(runnerState.error) }}</p>
             </div>
 
           </template>

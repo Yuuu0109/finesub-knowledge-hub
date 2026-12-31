@@ -22,7 +22,8 @@ import {
   type NonokaStatusView,
 } from "../desktopLocal";
 
-const emit = defineEmits<{ checkUpdate: [] }>();
+defineProps<{ canSwitchServer: boolean }>();
+const emit = defineEmits<{ checkUpdate: []; switchServer: [] }>();
 const open = ref(false);
 const tab = ref<"llm" | "nonoka">("llm");
 const showLocation = ref(false);
@@ -236,7 +237,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
     type="button"
     class="desktop-tool-button"
     aria-label="本机配置"
-    title="模型和知识库设置"
+    title="本机配置"
     @click="openDialog('llm')"
   >
     <Icon name="settings" :size="16" />
@@ -267,9 +268,15 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
               Nonoka 知识库
             </button>
           </div>
-          <button type="button" class="text-button" :disabled="busy || testing || !!switchingSlot" @click="emit('checkUpdate')">
-            检查更新
-          </button>
+          <div class="local-actions">
+            <button v-if="canSwitchServer" type="button" class="text-button server-switch"
+              :disabled="busy || testing || !!switchingSlot" @click="emit('switchServer')">
+              <Icon name="link" :size="16" />更换服务器
+            </button>
+            <button type="button" class="text-button" :disabled="busy || testing || !!switchingSlot" @click="emit('checkUpdate')">
+              检查更新
+            </button>
+          </div>
         </div>
 
         <p v-if="error && tab === 'nonoka'" class="form-error" role="alert">{{ error }}</p>
@@ -445,11 +452,19 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
 }
 .local-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 0 12px;
   border-bottom: 1px solid var(--line-1);
   margin: -4px 0 0;
+}
+.local-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-left: auto;
+  min-height: var(--control-h);
 }
 .advanced-opts {
   border-top: 1px solid var(--line-1);

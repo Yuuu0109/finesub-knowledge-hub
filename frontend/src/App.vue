@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { api, post, setCsrf, type User, type Notice, type TeamInfo, date } from "./api";
-import { desktop, forgetReviewSession, rememberDevice, request, restoreReviewSession, savedServer } from "./transport";
+import { customServer, desktop, forgetReviewSession, rememberDevice, request, restoreReviewSession } from "./transport";
+import { redactDefaultServer } from "./server";
 import Icon from "./components/Icon.vue";
 import Brand from "./components/Brand.vue";
 import WelcomePanel from "./components/WelcomePanel.vue";
@@ -9,6 +10,7 @@ import Modal from "./components/Modal.vue";
 import FormValidation from "./components/FormValidation.vue";
 import TeamAccessFields from "./components/TeamAccessFields.vue";
 const emit = defineEmits<{ signedIn: [value: boolean] }>();
+const loginServer = desktop ? customServer() : "";
 const LocalLibrary = defineAsyncComponent(() => import("./pages/LocalLibrary.vue"));
 const Entries = defineAsyncComponent(() => import("./pages/Entries.vue"));
 const ReviewPage = defineAsyncComponent(() => import("./pages/ReviewPage.vue"));
@@ -78,7 +80,7 @@ const title = computed(() => {
 });
 const unread = computed(() => notices.value.filter((n) => !n.read).length);
 function toast(message: string, error = false) {
-  toastMessage.value = message;
+  toastMessage.value = desktop && error ? redactDefaultServer(message) : message;
   toastError.value = error;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (toastMessage.value = ""), 5500);
@@ -512,7 +514,7 @@ onUnmounted(() => {
       </main>
     </div>
     <Modal v-if="loginOpen" :title="user ? '管理员登录' : '登录'" :busy="loginBusy" @close="closeLogin">
-      <p v-if="desktop" class="entry-server muted small-text">{{ savedServer() }}</p>
+      <p v-if="loginServer" class="entry-server muted small-text">{{ loginServer }}</p>
       <p v-if="connecting" role="status">正在连接团队…</p>
       <div v-else-if="!user && !accessConfigured">
         <p class="callout" role="alert">{{ loginError || "访问口令尚未设置，请联系管理员。" }}</p>

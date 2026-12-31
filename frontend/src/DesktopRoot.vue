@@ -2,14 +2,15 @@
 import { ref } from "vue";
 import App from "./App.vue";
 import Icon from "./components/Icon.vue";
-import { probeServer, savedServer, selectServer, scopedDraftKey } from "./transport";
-import { normalizeServer } from "./server";
+import { customServer, probeServer, selectServer, scopedDraftKey } from "./transport";
+import { DEFAULT_SERVER, normalizeServer, redactDefaultServer } from "./server";
 import DesktopUpdate from "./components/DesktopUpdate.vue";
 import DesktopLocalTools from "./components/DesktopLocalTools.vue";
 import FormValidation from "./components/FormValidation.vue";
 import WelcomePanel from "./components/WelcomePanel.vue";
 import WindowControls from "./components/WindowControls.vue";
-const address = ref(savedServer());
+const currentCustomServer = customServer();
+const address = ref(currentCustomServer);
 const updater = ref<InstanceType<typeof DesktopUpdate>>();
 const updateBusy = ref(false);
 const serverSetupKey = "finesub-review.server-setup";
@@ -25,30 +26,30 @@ if (!setup.value) {
     location.hash = resume;
   localStorage.removeItem(key);
 }
-async function connect() {
+async function connect(event: SubmitEvent) {
+  if (busy.value) return;
   busy.value = true;
   error.value = "";
   try {
-    const value = normalizeServer(address.value);
+    const restore = event.submitter?.getAttribute("value") === "default";
+    const value = restore ? DEFAULT_SERVER : normalizeServer(address.value);
     await probeServer(value);
     selectServer(value);
-    address.value = value;
     setup.value = false;
   } catch (e) {
     error.value =
-      e instanceof Error ? e.message : "连接失败，请检查服务器地址和网络";
+      e instanceof Error ? redactDefaultServer(e.message) : "连接失败，请检查服务器地址和网络";
   } finally {
     busy.value = false;
   }
 }
 function switchServer() {
-  if (window.confirm("返回服务器设置？请先保存当前编辑内容。")) {
+  if (window.confirm("前往服务器设置？请先保存当前编辑内容。")) {
     sessionStorage.setItem(serverSetupKey, "true");
     location.reload();
   }
 }
 function backHome() {
-  address.value = savedServer();
   location.hash = "/local";
   setup.value = false;
 }
@@ -57,13 +58,12 @@ function backHome() {
   <div class="desktop-bar" :class="{ 'with-sidebar': !setup }">
     <span class="desktop-caption">FineSub <span>Knowledge Hub</span></span>
     <div class="desktop-bar-actions">
-      <template v-if="!setup">
-        <span v-if="signedIn" class="server-status"><span></span>已连接</span>
-        <button class="server-switch" type="button" :title="address" :disabled="updateBusy" @click="switchServer">
-          <Icon name="link" :size="16" />更换服务器
-        </button>
-      </template>
-      <DesktopLocalTools @check-update="updater?.openDialog()" />
+      <span v-if="!setup && signedIn" class="server-status"><span></span>已连接</span>
+      <DesktopLocalTools
+        :can-switch-server="!setup && !updateBusy"
+        @switch-server="switchServer"
+        @check-update="updater?.openDialog()"
+      />
       <DesktopUpdate ref="updater" @busy="updateBusy = $event" />
     </div>
     <WindowControls :close-disabled="updateBusy" />
@@ -89,7 +89,7 @@ function backHome() {
                 autofocus
                 :disabled="busy"
                 placeholder="https://hub.example.com"
-                autocomplete="url"
+                autocomplete="off"
                 spellcheck="false"
               />
             </div>
@@ -99,7 +99,10 @@ function backHome() {
               >{{ busy ? "正在连接…" : "连接"
               }}<Icon v-if="!busy" name="arrow" :size="18" />
             </button>
-            <button type="button" class="text-button" :disabled="busy" @click="backHome">返回我的知识库</button>
+            <div class="server-actions">
+              <button type="button" class="text-button" :disabled="busy" @click="backHome">返回我的知识库</button>
+              <button v-if="currentCustomServer" type="submit" value="default" formnovalidate class="text-button" :disabled="busy">恢复默认</button>
+            </div>
           </form>
         </div>
 
@@ -107,4 +110,13 @@ function backHome() {
     </div>
   </main>
 </template>
+
+<style scoped>
+.server-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+}
+</style>
 

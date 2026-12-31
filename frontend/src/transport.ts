@@ -19,6 +19,12 @@ export function savedServer(): string {
   return localStorage.getItem(serverKey) || DEFAULT_SERVER;
 }
 
+/** Only an explicit override belongs in the address field and login dialog. */
+export function customServer(): string {
+  const value = savedServer();
+  return value === DEFAULT_SERVER || value === DEFAULT_SERVER + "/" ? "" : value;
+}
+
 export function restoreReviewSession(): Promise<boolean> {
   return call<boolean>("shell.RestoreReviewSession", server);
 }
@@ -32,9 +38,12 @@ export function forgetReviewSession(adminOnly: boolean): Promise<void> {
 }
 
 export function selectServer(value: string): void {
-  server = normalizeServer(value);
-  if (savedServer() !== server) location.hash = "";
-  localStorage.setItem(serverKey, server);
+  const next = normalizeServer(value);
+  const changed = savedServer() !== next;
+  if (next === DEFAULT_SERVER) localStorage.removeItem(serverKey);
+  else localStorage.setItem(serverKey, next);
+  server = next;
+  if (changed) location.hash = "";
 }
 
 export function scopedDraftKey(key: string): string {

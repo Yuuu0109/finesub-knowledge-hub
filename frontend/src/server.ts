@@ -1,5 +1,12 @@
 export const DEFAULT_SERVER = "https://49.234.185.63";
 
+const defaultHost = new URL(DEFAULT_SERVER).hostname;
+
+/** Connection errors can include both the request URL and the dialled host. */
+export function redactDefaultServer(message: string): string {
+  return message.replaceAll(DEFAULT_SERVER, "团队服务器").replaceAll(defaultHost, "团队服务器");
+}
+
 /** Desktop servers are origin-only; never accept credentials or URL paths. */
 export function normalizeServer(value: string): string {
   let url: URL;

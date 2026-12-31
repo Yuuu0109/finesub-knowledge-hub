@@ -28,8 +28,9 @@ async function checkDesktop({origin, gate, doc}) {
   await waitFor(() => $(".desktop-connected .topbar"), "home");
   click("登录");
   const access = await waitFor(() => $("#access-passphrase"), "access");
-  if (!$(".desktop-connected") || $(".server-switch").title !== origin)
-    throw Error("Not the local desktop client");
+  if (!$(".desktop-connected") || localStorage.getItem("finesub-review.server") ||
+      $(".desktop-bar .server-switch, .entry-server") || document.body.innerHTML.includes(new URL(origin).host))
+    throw Error("Expected a clean desktop profile with the default address hidden");
   access.value = gate;
   access.dispatchEvent(new Event("input", { bubbles: true }));
   await Promise.resolve();

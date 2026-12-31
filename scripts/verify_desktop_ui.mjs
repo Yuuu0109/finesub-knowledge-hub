@@ -50,7 +50,10 @@ try {
   page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(({ version, newer, serverAddress }) => {
-    localStorage.setItem('finesub-review.server', serverAddress);
+    if (!sessionStorage.getItem('mock-server-initialized')) {
+      localStorage.setItem('finesub-review.server', serverAddress);
+      sessionStorage.setItem('mock-server-initialized', '1');
+    }
     // The scenario the mock answers with, and what the page was seen asking for.
     window.scenario = { check: 'new', install: 'ok' };
     window.counts = { startup: 0, check: 0, install: 0, apply: 0, minimize: 0, close: 0 };
@@ -161,6 +164,7 @@ try {
             return;
           }
           if (path === '/api/bootstrap') {
+            window.bootstrapOrigin = new URL(request.url).origin;
             // Held until the test releases it, so the update check is observed
             // while the shell is still connecting.
             if (!window.connectionFinished)
@@ -415,7 +419,7 @@ try {
   await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   assert.equal(await page.title(), 'FineSub Knowledge Hub · 知识库中心');
   await checkDesktopBrand();
-  await checkIcon(bar.locator('.server-switch'), 'link', 16);
+  assert.equal(await bar.locator('.server-switch').count(), 0);
   await checkIcon(bar.locator('.desktop-tool-button'), 'sliders-horizontal', 16);
   await windowButton('最小化').click();
   assert.equal(await page.evaluate(() => window.counts.minimize), 1);
@@ -490,6 +494,9 @@ try {
   await page.setViewportSize({ width: 1200, height: 900 });
   await click('本机配置');
   const local = page.getByRole('dialog', { name: '本机配置' });
+  const switchServer = local.getByRole('button', { name: '更换服务器', exact: true });
+  await checkIcon(switchServer, 'link', 16);
+  assert.equal(await switchServer.getAttribute('title'), null);
   const model = local.getByRole('combobox', { name: '模型名称' });
   const modelList = local.getByRole('listbox', { name: '可选模型' });
   const provider = local.getByRole('combobox', { name: '模型提供方' });
@@ -1210,9 +1217,19 @@ try {
   await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   assert.equal(await page.locator('.global-search, .login-screen, dialog[open]').count(), 0);
   await page.setViewportSize({ width: 900, height: 640 });
-  await page.evaluate(() => sessionStorage.setItem('finesub-review.server-setup', '1'));
-  await page.reload();
+  async function openServerSettings() {
+    await click('本机配置');
+    page.once('dialog', dialog => dialog.accept());
+    await Promise.all([page.waitForEvent('load'), switchServer.click()]);
+  }
+  await click('本机配置');
+  page.once('dialog', dialog => dialog.dismiss());
+  await switchServer.click();
+  assert.ok(await local.isVisible());
+  await click('关闭弹窗');
+  await openServerSettings();
   const serverInput = page.getByLabel('服务器地址', { exact: true });
+  assert.equal(await serverInput.inputValue(), serverAddress);
   await serverInput.fill('');
   assert.equal((await bar.boundingBox()).x, 0);
   assert.match((await bar.innerText()).replace(/\s+/g, ' '), /FineSub Knowledge Hub/);
@@ -1228,6 +1245,7 @@ try {
   assert.equal(await updateButton.count(), 0);
   assert.equal(await page.locator('dialog[open]').count(), 0);
   await click('本机配置');
+  assert.equal(await switchServer.count(), 0);
   await local.getByRole('button', { name: '检查更新' }).click();
   await see('已是最新版本');
   assert.equal(await page.evaluate(() => window.counts.check), 1);
@@ -1235,6 +1253,44 @@ try {
   await local.getByRole('button', { name: '关闭弹窗' }).click();
   assert.equal(await updateButton.count(), 0);
   checks.push('后台检查中、无新版或检查失败时标题栏隐藏更新入口，本机配置可手动检查');
+  await page.evaluate(() => window.scenario.offline = true);
+  await click('恢复默认');
+  await alert('连接失败');
+  assert.equal(await page.evaluate(() => localStorage.getItem('finesub-review.server')), serverAddress);
+  await page.evaluate(() => window.scenario.offline = false);
+  await click('恢复默认');
+  await gated('finishConnect');
+  await page.getByRole('heading', { name: '知识库配置' }).waitFor();
+  const defaultHost = await page.evaluate(() => new URL(window.bootstrapOrigin).hostname);
+  assert.notEqual(defaultHost, new URL(serverAddress).hostname);
+  assert.equal(await page.evaluate(() => localStorage.getItem('finesub-review.server')), null);
+  const defaultHidden = () => page.evaluate(host =>
+    !document.body.innerHTML.includes(host) && ![...document.querySelectorAll('input')].some(el => el.value.includes(host)),
+  defaultHost);
+  await click('登录');
+  await passphrase.waitFor();
+  assert.equal(await login.locator('.entry-server').count(), 0);
+  assert.ok(await defaultHidden());
+  await click('取消');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await click('本机配置');
+  assert.ok(await defaultHidden());
+  await local.screenshot({ path: join(evidence, 'server-tools-mobile.png') });
+  await click('关闭弹窗');
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await openServerSettings();
+  assert.equal(await serverInput.inputValue(), '');
+  assert.ok(await defaultHidden());
+  assert.equal(await page.getByRole('button', { name: '恢复默认' }).count(), 0);
+  await page.screenshot({ path: join(evidence, 'server-settings.png') });
+  await serverInput.fill(serverAddress + '/');
+  await click('连接');
+  await gated('finishConnect');
+  await page.getByRole('heading', { name: '知识库配置' }).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem('finesub-review.server')), serverAddress);
+  await click('登录');
+  assert.equal(await login.locator('.entry-server').innerText(), serverAddress);
+  checks.push('从本机配置更换服务器，取消或连接失败保留原设置，恢复默认后不展示内置地址，自定义地址可保存和核对');
   assert.deepEqual(errors, []);
   await writeFile(join(evidence, 'result.json'), JSON.stringify({
     mode: 'mocked window.mygo, no native execution', version, offered: newer, checks, notes, pageErrors: errors

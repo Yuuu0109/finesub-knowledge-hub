@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { downloadFilename } from "../src/server.ts";
+import { DEFAULT_SERVER, downloadFilename } from "../src/server.ts";
 
 // A minimal stand-in for the MyGo runtime that Go injects as window.mygo.
 // The transport talks to the fetch plugin through it, so mocking here
@@ -42,7 +42,11 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
   Object.assign(globalThis, {
     window: globalThis,
     location: { hash: "" },
-    localStorage: { getItem: (k: string) => store.get(k) || null, setItem: (k: string, v: string) => store.set(k, v) },
+    localStorage: {
+      getItem: (k: string) => store.get(k) || null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    },
   });
   // The Go-side fetch: records the request, streams a head then two chunks,
   // one of which holds 0xFF to prove the bytes survive base64.
@@ -82,7 +86,8 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
   };
 
   try {
-    const { request, savedServer, selectServer, scopedDraftKey, desktop, saveDesktopDownload } = await import("../src/transport.ts");
+    const { request, savedServer, customServer, selectServer, scopedDraftKey, desktop, saveDesktopDownload } = await import("../src/transport.ts");
+    assert.equal(customServer(), "");
     assert.equal(desktop, true, "the MyGo runtime must make the transport choose the desktop path");
     assert.equal(savedServer(), "https://49.234.185.63");
     const form = new FormData();
@@ -122,7 +127,14 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
     const oldKey = scopedDraftKey("same-user-and-entry");
     selectServer("https://another.example.com");
     assert.equal(savedServer(), "https://another.example.com");
+    assert.equal(customServer(), "https://another.example.com");
     assert.notEqual(scopedDraftKey("same-user-and-entry"), oldKey);
+    selectServer(DEFAULT_SERVER);
+    assert.equal(store.has("finesub-review.server"), false);
+    assert.equal(savedServer(), DEFAULT_SERVER);
+    assert.equal(scopedDraftKey("same-user-and-entry"), oldKey);
+    store.set("finesub-review.server", DEFAULT_SERVER);
+    assert.equal(customServer(), "");
   } finally {
     delete (globalThis as any).mygo;
   }

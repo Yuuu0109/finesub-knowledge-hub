@@ -92,7 +92,7 @@ button:disabled { filter: none; }
 }
 
 @media (max-width: 520px) {
-  .desktop-caption, .desktop-bar .server-switch { display: none; }
+  .desktop-caption { display: none; }
   .desktop-bar-actions { margin-right: auto; }
   .window-controls button { width: 38px; }
 }

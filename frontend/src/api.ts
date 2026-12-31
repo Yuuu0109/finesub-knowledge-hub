@@ -1,4 +1,5 @@
-import { request } from "./transport";
+import { desktop, request } from "./transport";
+import { redactDefaultServer } from "./server";
 export type User = {
   id: string;
   username: string;
@@ -216,7 +217,7 @@ export async function apiResponse(
         detail.startsWith("会话校验失败"))
     )
       window.dispatchEvent(new Event("session-expired"));
-    const error = new Error(detail) as Error & { status?: number };
+    const error = new Error(desktop ? redactDefaultServer(detail) : detail) as Error & { status?: number };
     error.status = result.status;
     throw error;
   }

@@ -1,6 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeServer, apiUrl, downloadFilename } from "../src/server.ts";
+import { DEFAULT_SERVER, normalizeServer, apiUrl, downloadFilename, redactDefaultServer } from "../src/server.ts";
+
+test("desktop errors hide the default URL and host, but keep custom addresses", () => {
+  const host = new URL(DEFAULT_SERVER).hostname;
+  const message = redactDefaultServer(`Get "${DEFAULT_SERVER}/api/bootstrap": dial tcp ${host}:443: timeout`);
+  assert.ok(!message.includes(host));
+  assert.match(message, /timeout/);
+  assert.equal(redactDefaultServer("https://team.example.com"), "https://team.example.com");
+});
 
 test("server origins: HTTPS and loopback-only HTTP", () => {
   assert.equal(normalizeServer(" https://review.example.com/ "), "https://review.example.com");
