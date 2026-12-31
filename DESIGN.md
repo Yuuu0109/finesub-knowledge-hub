@@ -1,6 +1,6 @@
 # FineSub Knowledge Hub 设计规范
 
-本文档记录项目已确认并落地的前端视觉与交互规范，对应实际样式令牌位于 [frontend/src/style.css](frontend/src/style.css)、[frontend/src/shell.css](frontend/src/shell.css) 与 [frontend/src/workflow.css](frontend/src/workflow.css)。后续新增或改版页面须复用此体系。
+本文档记录项目已确认并落地的前端视觉与交互规范，对应样式位于 [style.css](frontend/src/style.css)、[controls.css](frontend/src/controls.css)、[shell.css](frontend/src/shell.css) 与 [workflow.css](frontend/src/workflow.css)。后续新增或改版页面须复用此体系。
 
 ## 1. 产品定位与视觉方向
 
@@ -53,10 +53,13 @@
 - **间距刻度**：`4 / 8 / 12 / 16 / 20 / 24px`。相关元素靠近，不同任务区用 1px `--line-1` 或 `16–24px` 留白分开。
 - **圆角** 小标签使用 `4px`，顶栏工具使用 `6px`，普通按钮、输入框与面板使用 `8px`，大型面板使用 `12px`，弹窗使用 `18px`。
 - **组件高度** 标准按钮至少 `38px`，紧凑按钮至少 `34px`，图标按钮 `34px` 见方。手机页头主要操作至少 `44px`。桌面标题栏高 `42px`，应用顶栏高 `62px`。
+- **表单** 单行输入、下拉、搜索和文件框共用 `--control-h`（38px），独立入口页统一为 46px。文字与左边框间隔 12px，默认描边为 `--line-2`。组合输入框只在外层显示悬停、焦点与错误样式。
+- **下拉选择** 普通字段使用原生 `select`，可输入字段使用 `.select-control` 和 `.select-input`。箭头、选项、选中标记和滚动条在 `controls.css` 中维护。支持 `base-select` 的浏览器使用共用菜单外观，其余浏览器保留系统选择菜单。
+- **切换与展开** 分类筛选、模式选择共用 `.queue-tabs`，内容页签共用 `.tabs`。普通折叠项用 `details` 和 `summary`，版本详情保留行尾展开图标。
 - **主按钮唯一性**：同一页面与同一弹窗内最多保留 1 个实心柑橘橙主按钮（`.button.primary`），其余动作降级为描边按钮（`.button`）或文字按钮（`.text-button`）。例如：
   - 桌面端「共享与同步」页：唯一主操作为「一键替换到本机 Nonoka」，下载与历史版本操作均为描边按钮。
   - 桌面端「多源汇总」页：有待汇总 AI 分片时唯一主操作为「开始本机汇总」；待全部处理就绪后，「直接通过入库」才升为主按钮。
-- **文件选择器**：全站统一使用 `.file-picker` 包装原生 `<input type="file">`，配合全局 `::file-selector-button` 兜底，保留原生焦点与无障碍属性。
+- **文件选择器** 带文件名的字段使用 `.file-picker`，拖放区的文件和目录入口使用紧凑按钮。两者共用覆盖整个点击区的原生文件输入，保留键盘焦点与无障碍属性。
 - **状态呈现**：统一使用 `.badge`（6px 实心小方块 + 中文状态文本），不依赖纯颜色传达状态；所有交互控件必须覆盖 `hover`、`focus-visible`（`2px solid var(--brand-600)`）、`disabled`、`loading`、`empty` 与 `error` 态。
 - **响应式**：
   - 桌面端最小窗口 `900×640`，标准工作区 `1280×860`。

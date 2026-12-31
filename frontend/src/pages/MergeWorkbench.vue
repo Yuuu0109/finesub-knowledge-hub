@@ -639,7 +639,6 @@ onUnmounted(() => {
 .source-file .file-picker { flex: 1; }
 .source-options { grid-column: 1 / -1; }
 .source-options .tools { margin-top: 8px; }
-.source-options summary, .unit-reasons summary { cursor: pointer; font-size: var(--text-xs); color: var(--ink-3); }
 .unit-reasons { margin-top: 8px; }
 @media (max-width: 640px) { .source-file { grid-column: span 1; } }
 .source-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
@@ -652,7 +651,7 @@ onUnmounted(() => {
 .runner-counts { margin-left: auto; }
 .cli-fallback { border-top: 1px solid var(--line-1); padding-top: 8px; }
 .cli-fallback:only-child { border-top: 0; padding-top: 0; }
-.cli-fallback summary { cursor: pointer; font-size: var(--text-xs); color: var(--ink-3); padding: 2px 0; }
+.cli-fallback summary { padding: 2px 0; }
 .cli-row { margin: 8px 0; justify-content: flex-start; }
 .runner-cmd { display: block; padding: 10px 12px; background: var(--surface-1); border: 1px solid var(--line-1); border-radius: var(--r-sm); font-family: var(--font-mono); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .unit-card { padding: 12px 0; border-top: 1px solid var(--line-1); }
@@ -660,7 +659,7 @@ onUnmounted(() => {
 .unit-head > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .conflict-list { margin: 8px 0 0 18px; padding: 0; font-size: var(--text-sm); color: var(--ink-2); }
 .split-form { display: grid; gap: 12px; overflow-wrap: anywhere; }
-.split-form label { display: grid; gap: 6px; }
+.split-form label { display: grid; }
 .mono-editor { width: 100%; font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.55; }
 @media (max-width: 900px) { .merge-grid { grid-template-columns: 1fr; } }
 @media (max-width: 720px) {

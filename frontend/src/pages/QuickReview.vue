@@ -293,23 +293,9 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
   white-space: nowrap;
 }
 progress {
-  appearance: none;
-  border: none;
-  background: var(--line-1);
-  border-radius: 9px;
   flex: 1;
   min-width: 30px;
   width: auto;
-  height: 7px;
-  accent-color: var(--brand-500);
-}
-progress::-webkit-progress-bar {
-  background: var(--line-1);
-  border-radius: 9px;
-}
-progress::-webkit-progress-value {
-  background: var(--brand-500);
-  border-radius: 9px;
 }
 .sheet {
   padding: 26px 28px 14px;
@@ -340,10 +326,6 @@ progress::-webkit-progress-value {
   justify-content: space-between;
   gap: 12px;
   margin-top: 6px;
-}
-.source summary {
-  cursor: pointer;
-  color: var(--brand-700);
 }
 .more {
   min-height: 44px;

@@ -237,10 +237,9 @@ async function send(submit: boolean) {
           >
         </div>
         <p>团队规则 · {{ settings.profiles?.[settings.profile]?.name }}</p>
-        <div class="line">
+        <div class="queue-tabs" role="group" aria-label="提交方式">
           <button
             type="button"
-            class="button"
             :aria-pressed="mode === 'file'"
             @click="mode = 'file'"
           >
@@ -248,7 +247,6 @@ async function send(submit: boolean) {
           </button>
           <button
             type="button"
-            class="button"
             :aria-pressed="mode === 'material'"
             @click="mode = 'material'"
           >
@@ -256,7 +254,6 @@ async function send(submit: boolean) {
           </button>
           <button
             type="button"
-            class="button"
             :aria-pressed="mode === 'delete'"
             @click="mode = 'delete'"
           >
@@ -502,11 +499,6 @@ footer {
   align-items: center;
   flex-wrap: wrap;
 }
-.line button[aria-pressed="true"] {
-  background: var(--brand-50);
-  border-color: var(--brand-300);
-  color: var(--brand-800);
-}
 p {
   line-height: 1.7;
   color: var(--ink-3);
@@ -517,7 +509,6 @@ p.form-error {
 }
 fieldset label {
   display: grid;
-  gap: 6px;
   margin: 15px 0;
 }
 fieldset input,
@@ -529,11 +520,6 @@ select {
 article {
   border-top: 1px solid var(--line-1);
   padding: 14px 0;
-}
-summary {
-  color: var(--brand-700);
-  cursor: pointer;
-  padding: 9px 0;
 }
 .seed {
   margin: 10px 0 18px;

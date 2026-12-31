@@ -1,5 +1,6 @@
 import { createApp } from "vue";
 import "./style.css";
+import "./controls.css";
 import "./workflow.css";
 import "./shell.css";
 import { call } from "mygo-runtime";

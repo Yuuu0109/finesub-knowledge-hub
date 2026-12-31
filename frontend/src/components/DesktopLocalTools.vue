@@ -451,22 +451,11 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
   border-bottom: 1px solid var(--line-1);
   margin: -4px 0 0;
 }
-.local-tabs button {
-  padding: 10px 0;
-  transition: none;
-}
-.local-tabs button.active {
-  color: var(--brand-600);
-  border-bottom-color: var(--brand-500);
-}
 .advanced-opts {
   border-top: 1px solid var(--line-1);
   padding-top: 8px;
 }
 .advanced-opts summary {
-  cursor: pointer;
-  font-size: var(--text-xs);
-  color: var(--ink-3);
   padding: 2px 0;
 }
 .advanced-fields {
@@ -533,12 +522,6 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
 }
 .location {
   min-width: 0;
-}
-.location summary {
-  cursor: pointer;
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--ink-3);
 }
 .location .mono-path {
   margin: 8px 0;

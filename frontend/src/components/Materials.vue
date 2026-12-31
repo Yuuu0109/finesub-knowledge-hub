@@ -230,7 +230,6 @@ async function read(file?: File) {
 }
 label:not(.checkbox-label) {
   display: grid;
-  gap: 6px;
   margin: 14px 0;
 }
 input:not([type="checkbox"]),
@@ -241,8 +240,6 @@ textarea {
 }
 .checkbox-label {
   margin: 10px 0;
-  line-height: 1.6;
-  cursor: pointer;
 }
 p,
 small {
@@ -252,10 +249,5 @@ small {
 }
 .form-error {
   color: var(--red-600);
-}
-summary {
-  cursor: pointer;
-  color: var(--brand-700);
-  padding: 10px 0;
 }
 </style>

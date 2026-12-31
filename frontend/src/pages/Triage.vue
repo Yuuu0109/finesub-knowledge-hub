@@ -154,7 +154,7 @@ onMounted(() => run(reload));
       </div>
     </div>
 
-    <nav aria-label="筛选待审项" class="filters">
+    <nav aria-label="筛选待审项" class="queue-tabs filters">
       <button
         v-for="f in filters"
         :key="f.id"
@@ -338,7 +338,6 @@ onMounted(() => run(reload));
 }
 .tools,
 .subject,
-.filters,
 .tags,
 header,
 footer,
@@ -354,29 +353,6 @@ header,
 footer,
 .bar {
   justify-content: space-between;
-}
-.filters {
-  margin-bottom: 16px;
-  gap: 5px;
-}
-.filters button {
-  padding: 9px 14px;
-  border: 1px solid transparent;
-  border-radius: var(--r-md);
-  background: transparent;
-  color: var(--ink-2);
-}
-.filters button:hover:not(:disabled):not([aria-pressed="true"]) {
-  background: var(--surface-3);
-  color: var(--ink-1);
-}
-.filters button[aria-pressed="true"] {
-  background: var(--brand-50);
-  color: var(--brand-700);
-  border-color: var(--brand-200);
-}
-.filters b {
-  margin-left: 5px;
 }
 .bar {
   position: sticky;
@@ -430,19 +406,11 @@ footer,
   padding: 48px 20px;
   text-align: center;
 }
-summary {
-  cursor: pointer;
-  padding: 6px 0;
-  color: var(--brand-700);
-}
 textarea {
   width: 100%;
   margin: 10px 0;
 }
 @media (max-width: 620px) {
-  .filters button {
-    padding: 9px 8px;
-  }
   .task {
     padding: 14px;
   }

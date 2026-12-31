@@ -139,9 +139,6 @@ async function run(kind: "extract" | "save" | "use") {
   gap: 8px;
   overflow-wrap: anywhere;
 }
-.extract-result summary {
-  cursor: pointer;
-}
 .extract-result details p {
   margin-top: 6px;
 }

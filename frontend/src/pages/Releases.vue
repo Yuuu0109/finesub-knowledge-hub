@@ -501,7 +501,7 @@ onUnmounted(() => {
 
 <style scoped>
 .rollback-items {max-height:36vh; overflow:auto; overflow-wrap:anywhere;}
-.rollback-items summary {padding:12px 0; cursor:pointer; font-weight:600;}
+.rollback-items summary {padding:12px 0;}
 .rollback-items pre {white-space:pre-wrap; font:inherit; margin:6px 0 12px; color:var(--ink-2);}
 .team-version {padding:20px; margin-bottom:20px; overflow-wrap:anywhere;}
 .team-downloads {display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:12px 0;}
@@ -509,12 +509,8 @@ onUnmounted(() => {
 .nonoka-bar-info {display:flex; align-items:center; gap:12px; flex-wrap:wrap;}
 .team-version p {margin:9px 0; line-height:1.65; color:var(--ink-2);}
 .package-info summary {
-  list-style: none;
   width: fit-content;
-  cursor: pointer;
-  border-radius: var(--r-xs);
 }
-.package-info summary::-webkit-details-marker {display:none;}
 .release-toggle {
   display: inline-flex;
   align-items: center;

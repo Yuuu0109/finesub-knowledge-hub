@@ -3,13 +3,9 @@ button, a, summary { touch-action: manipulation; }
 button { transition: background-color .16s ease, color .16s ease, border-color .16s ease, box-shadow .16s ease; }
 button:active:not(:disabled) { filter: brightness(.97); }
 button:disabled { filter: none; }
-:focus-visible { outline: 2px solid var(--brand-600); outline-offset: 3px; }
-input, select, textarea, .file-picker { border-color: var(--line-1); }
 .panel, .document-panel { box-shadow: var(--shadow-sm); }
 .panel-heading { min-height: 60px; }
 .page { max-width: 1720px; margin-inline: auto; }
-.global-search:focus-within { border-color: var(--brand-400); box-shadow: 0 0 0 3px var(--brand-50); }
-.global-search input { background: transparent; box-shadow: none; }
 .global-search kbd { border: 1px solid var(--line-1); border-radius: var(--r-xs); padding: 1px 5px; color: var(--ink-3); white-space: nowrap; }
 .workflow-overview { border-radius: var(--r-lg); margin-bottom: 24px; box-shadow: var(--shadow-sm); }
 .workflow-overview > button { position: relative; padding: 22px 20px; gap: 14px; }
@@ -22,11 +18,6 @@ input, select, textarea, .file-picker { border-color: var(--line-1); }
 .entry-preview:hover .entry-file, .quick-links button:hover .quick-link-icon { background: var(--brand-50); color: var(--brand-600); }
 .entry-preview, .batch-preview { transition: background .15s; }
 .entry-preview:hover, .batch-preview:hover, tbody tr:hover { background: var(--surface-2); }
-.queue-tabs { gap: 4px; }
-.queue-tabs > button { border-radius: var(--r-md); padding: 8px 13px; }
-.queue-tabs > button.active { color: var(--brand-700); background: var(--brand-50); border-color: var(--brand-100); box-shadow: none; }
-.queue-tabs > button:not(.active):hover { background: var(--surface-3); }
-.filter-bar { gap: 10px; background: var(--surface-1); }
 .table-scroll { scrollbar-gutter: stable; }
 .table-title:hover { color: var(--brand-600); }
 .review-stage i { border-radius: 50%; }
@@ -51,7 +42,6 @@ input, select, textarea, .file-picker { border-color: var(--line-1); }
 .account-login .login-roles { margin-bottom: 18px; border-bottom: 1px solid var(--line-1); }
 .account-login label[for] { margin-bottom: 8px; }
 .account-login > select, .account-login .entry-input { width: 100%; margin-bottom: 18px; }
-.account-login .remember-device { cursor: pointer; }
 .desktop-caption { display: inline-flex; gap: 6px; align-items: center; font-size: var(--text-sm); font-weight: 600; margin-right: auto; }
 .desktop-caption > span { color: var(--ink-3); font-weight: 400; }
 @media (max-width: 1000px) {
@@ -98,7 +88,7 @@ input, select, textarea, .file-picker { border-color: var(--line-1); }
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
 @media (forced-colors: active) {
-  .sidebar nav button.active, .queue-tabs > button.active { outline: 2px solid Highlight; }
+  .sidebar nav button.active, .queue-tabs > button:is(.active, [aria-pressed="true"]) { outline: 2px solid Highlight; }
 }
 
 @media (max-width: 520px) {

@@ -113,11 +113,9 @@ onUnmounted(() => {
 .update-status, .update-ready { display: flex; align-items: center; gap: 8px; }
 .update-ready { color: var(--green-700); }
 .update-notes { border-top: 1px solid var(--line-1); border-bottom: 1px solid var(--line-1); padding: 12px 0; }
-.update-notes summary { cursor: pointer; color: var(--ink-2); font-size: var(--text-sm); }
 .update-transfer, .update-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .update-transfer { font-size: var(--text-sm); margin: 8px 0; }
 .update-footer { flex-wrap: wrap; padding-top: 4px; }
 .update-footer a { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); }
 .update-footer .modal-actions { margin: 0; padding: 0; border: 0; }
-progress { display: block; width: 100%; height: 6px; accent-color: var(--brand-500); }
 </style>

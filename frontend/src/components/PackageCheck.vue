@@ -81,11 +81,6 @@ async function check(file?: File) {
 details {
   margin-top: 12px;
 }
-summary {
-  color: var(--brand-700);
-  cursor: pointer;
-  padding: 8px 0;
-}
 p {
   margin: 8px 0;
   line-height: 1.7;

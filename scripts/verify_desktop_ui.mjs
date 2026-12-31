@@ -14,7 +14,7 @@ import { createServer } from 'node:http';
 import { readFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { resolve, join, extname, sep } from 'node:path';
 import assert from 'node:assert/strict';
-import { checkNumericFont } from './ui_assertions.mjs';
+import { checkFieldSizes, checkNumericFont, controlStyle } from './ui_assertions.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = resolve(import.meta.dirname, '..'), dist = join(root, 'frontend/dist');
@@ -495,8 +495,40 @@ try {
   const provider = local.getByRole('combobox', { name: '模型提供方' });
   const key = local.getByLabel('API Key', { exact: true });
   await see('5 个模型');
+  await page.mouse.move(0, 0);
+  const fieldProps = ['width', 'height', 'padding', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight',
+    'border', 'borderRadius', 'backgroundColor', 'backgroundImage', 'backgroundSize', 'backgroundPosition', 'boxShadow'];
+  const menuProps = ['width', 'padding', 'border', 'borderRadius', 'backgroundColor', 'boxShadow', 'scrollbarWidth'];
+  const rowProps = ['height', 'padding', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'color', 'borderRadius'];
+  const closed = await controlStyle(provider, fieldProps);
+  assert.notEqual(closed.backgroundImage, 'none');
+  assert.deepEqual(await controlStyle(model, fieldProps), closed);
+  await local.screenshot({ path: join(evidence, 'llm-fields.png'), animations: 'disabled' });
+  const customPicker = await page.evaluate(() =>
+    CSS.supports('appearance: base-select') && CSS.supports('selector(::picker(select))'));
+  let opened, menu, selected;
+  if (customPicker) {
+    assert.equal(await provider.evaluate(el => getComputedStyle(el).appearance), 'base-select');
+    assert.equal(await provider.evaluate(el => getComputedStyle(el).alignItems), 'center');
+    await provider.click();
+    await provider.locator('option:checked').waitFor();
+    opened = await controlStyle(provider, fieldProps);
+    assert.notEqual(opened.border, closed.border);
+    menu = await controlStyle(provider, menuProps, '::picker(select)');
+    selected = await controlStyle(provider.locator('option:checked'), rowProps);
+    await local.screenshot({ path: join(evidence, 'llm-provider.png') });
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Escape');
+    assert.equal(await provider.inputValue(), 'codex');
+  }
   await model.click();
   await local.getByRole('option', { name: /codex-a/ }).waitFor();
+  if (customPicker) {
+    assert.deepEqual(await controlStyle(model, fieldProps), opened);
+    assert.deepEqual(await controlStyle(modelList, menuProps), menu);
+    assert.deepEqual(await controlStyle(modelList.locator('[aria-selected=true]'), rowProps), selected);
+  }
+  checks.push('本机模型的两种下拉框共用外观，支持自定义菜单时比对展开样式并检查 Esc 取消选择');
   await local.screenshot({ path: join(evidence, 'llm-codex.png') });
   await model.fill('BeTa');
   assert.equal(await modelList.getByRole('option').count(), 1);
@@ -508,7 +540,12 @@ try {
   assert.equal(await model.inputValue(), '');
   assert.equal(await page.evaluate(() => window.modelQueries.length), 1);
   await page.evaluate(() => { window.scenario.holdModels = 'agy'; });
-  await provider.selectOption('agy');
+  if (customPicker) {
+    await provider.click();
+    await provider.locator('option[value=agy]').click();
+  } else {
+    await provider.selectOption('agy');
+  }
   await page.waitForFunction(() => !!window.finishModels);
   await model.fill('manual-agy');
   await provider.selectOption('openai_compat');
@@ -814,6 +851,7 @@ try {
   await click('登录');
   await login.getByRole('button', { name: '管理员', exact: true }).click();
   assert.ok(await login.getByLabel('记住此设备（成员 30 天，管理员 12 小时）').isChecked());
+  await checkFieldSizes(login.locator('.entry-input, label > input:not([type=checkbox])'));
   await login.screenshot({ path: join(evidence, 'admin-login.png') });
   await passphrase.fill('test-passphrase');
   await login.getByLabel('管理员账号').fill('mika');
@@ -849,6 +887,7 @@ try {
   await page.getByRole('button', { name: '木漏れ日', exact: true }).waitFor();
   for (const [width, height] of [[1280, 860], [900, 640], [390, 844]]) {
     await page.setViewportSize({ width, height });
+    await checkFieldSizes(page.locator('.filter-bar :is(.search-field, select, .button)'));
     if (width >= 900) {
       await checkDesktopBrand();
       await page.keyboard.press('Control+k');
@@ -941,6 +980,7 @@ try {
   await click('用于汇总');
   await see('知识库提取.zip');
   assert.equal(await page.getByLabel('来源名称').inputValue(), '本机知识库');
+  await checkFieldSizes(page.locator('.source-form > :is(input, select, .button), .source-form .file-picker'));
   await click('移除文件');
   assert.equal(await page.getByLabel('来源名称').count(), 0);
   assert.ok(await page.getByRole('button', { name: '上传到团队' }).isDisabled());

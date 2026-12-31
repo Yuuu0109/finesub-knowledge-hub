@@ -229,18 +229,11 @@ onUnmounted(() => { sequence++; });
     flex-wrap: wrap;
     align-items: center;
   }
-  .library-heading .button,
-  .library-categories button {
+  .library-heading .button {
     min-height: 44px;
-  }
-  .library-categories {
-    gap: 2px;
   }
   .library-categories button {
     flex: 1 0 auto;
-    justify-content: center;
-    padding-inline: 4px;
-    font-size: var(--text-sm);
   }
   .filter-bar select {
     flex: 1 0 40%;
