@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import load_only
 
-from . import compat, contributions, materials, merges, native, quick
+from . import compat, contributions, materials, merges, native, quick, structured_push
 from .db import (AccessGate, AccessSession, Asset, Audit, Batch, DEFAULT_TEAM_ID, Decision, Entry, ImportItem,
                  Job, LoginSession, Notice, Release, Review, Revision, Team, TeamAdmin, User, Workspace, init_db, now)
 from .security import (access_session, admin, can_manage_team, current_team_id, current_user, db_session,
@@ -549,8 +549,12 @@ def entry_detail(entry_id: str, request: Request, revision_id: str = '', compare
             if aliases.intersection(set(re.split(r'[,、，]', other.aliases)) | {other.title}):
                 warnings.append(f'别名与「{other.title}」有重叠，请核实是否同一对象')
     answers = quick.votes_for(db, [revision.id])[revision.id]
+    summaries = {}
+    if revision.origin.get('format') == structured_push.FORMAT and can_manage_team(db, user, team_id):
+        summaries = structured_push.review_summaries(db, team_id, [revision.id])
     return {'quick_votes': [{'part': v.part, 'choice': v.choice, 'reason': v.reason} for v in answers],
             'entry': {**revision_view(revision), 'content': revision.content, 'origin': revision.origin, 'current_revision': entry.current_revision, 'assignee_id': entry.assignee_id,
+                      **({'push_summary': summaries[revision.id]} if revision.id in summaries else {}),
                       'published': entry.published_revision == revision.id},
             'versions': [revision_view(r) for r in versions], 'diff': diff, 'warnings': warnings, 'errors': errors,
             'comparison': {'kind': compare_to, 'number': old.number if old else None, 'id': base_id},

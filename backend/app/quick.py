@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from . import compat, delta, native, node_markdown
+from . import compat, delta, native, node_markdown, structured_push
 from .db import DEFAULT_TEAM_ID, Entry, QuickVote, Release, Review, Revision, User
 from .security import admin, current_team_id, current_user, db_session
 from .services import (approve_together, audit, compatibility_baseline, current_revisions, decide, get_team, new_revision,
@@ -259,6 +259,10 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
             risks.append('手工修订')
         if r.origin.get('format') == 'FineSub JSONL':
             risks.append('原生提案')
+        if r.origin.get('format') == structured_push.FORMAT and not r.origin.get('edited_from'):
+            summary = r.origin.get('summary', {})
+            if summary.get('misheard_count') or summary.get('links_count'):
+                risks.append('误听词或内部关系待核对')
         if r.group_id or len(rows) > (1 if r.base_published else 5):
             risks.append('关联或多处变更')
         if r.category == 'style':
@@ -326,7 +330,12 @@ def queue(request: Request, scope: Literal['all', 'risk', 'normal'] = 'all', pag
     items = assess(db, team_id=current_team_id(request))
     risk = sum(bool(i['risks']) for i in items)
     selected = [i for i in items if scope == 'all' or bool(i['risks']) == (scope == 'risk')]
-    return {'total': len(items), 'risk': risk, 'count': len(selected), 'items': selected[(page - 1) * 20:page * 20]}
+    visible = selected[(page - 1) * 20:page * 20]
+    summaries = structured_push.review_summaries(db, current_team_id(request), [i['id'] for i in visible])
+    for item in visible:
+        if item['id'] in summaries:
+            item['push_summary'] = summaries[item['id']]
+    return {'total': len(items), 'risk': risk, 'count': len(selected), 'items': visible}
 
 
 def checked(db, targets, team_id=DEFAULT_TEAM_ID):

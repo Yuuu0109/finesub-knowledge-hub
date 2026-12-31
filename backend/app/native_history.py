@@ -3,6 +3,7 @@
 The caller owns the copy, refreshes rendered/ once and discards the whole copy
 on failure. This module is also loaded directly by the isolated desktop host.
 """
+from difflib import SequenceMatcher
 from pathlib import Path
 import re
 from types import FunctionType
@@ -24,16 +25,17 @@ def _read_only(store, envelope, **options):
     raise ValueError('与原生知识库回读不一致')
 
 
-def _with_writer(function, writer):
-    """Give the pinned engine an isolated apply callback.
+def _with_writer(function, writer, **bindings):
+    """Give the pinned engine isolated callbacks for this merge.
 
     FineSub 0.9/0.10 hard-code user (editor) or harness (proposal) evidence.
-    Bind just the final apply call in a private namespace so the official diff,
-    validation and CAS run unchanged. Never patch the shared engine globals.
+    Bind the final apply call and optional publication matcher in a private
+    namespace. Never patch the shared engine globals.
     """
-    if 'apply_envelope' not in function.__code__.co_names:
+    bindings['apply_envelope'] = writer
+    if not bindings.keys() <= set(function.__code__.co_names):
         raise ValueError('当前 FineSub 引擎不支持保留历史的合并')
-    bound = FunctionType(function.__code__, dict(function.__globals__, apply_envelope=writer),
+    bound = FunctionType(function.__code__, dict(function.__globals__, **bindings),
                          function.__name__, function.__defaults__, function.__closure__)
     bound.__kwdefaults__ = function.__kwdefaults__
     return bound
@@ -135,12 +137,82 @@ def _keep_private(repo, path, ident, content, protected):
     return '\n'.join(lines) + '\n'
 
 
-def _propose(repo, proposals):
+def _publication_editor(store, ident):
+    """Keep FineSub's move detection, but don't reassign hidden data by position."""
+    from finesub.llm.knowledge.base import _match_normalize
+    from finesub.llm.knowledge.node.edit import edit_subject
+    from finesub.llm.knowledge.node.importer import split_label
+    from finesub.llm.knowledge.node.render import format_line, node_aliases
+
+    protected = {}
+    for edge in store.children(ident):
+        child = store.node(edge.child_id)
+        if (store.links_from(edge.child_id) or store.links_to(edge.child_id)
+                or any(i.field == 'misheard' for i in store.items_of(edge.child_id))):
+            line = format_line(child, aliases=node_aliases(store, child)).strip()
+            # A prose row can contain pipes without being a term. When two
+            # identical projections have different kinds, split conservatively.
+            protected[line] = child.kind == 'term' and protected.get(line, True)
+    if not protected:
+        return _with_writer(edit_subject, _write)
+
+    def term_key(line):
+        label, body = split_label(line)
+        if body.count('|') >= 3:
+            return label, _match_normalize(body.partition('|')[0])
+        return None
+
+    class PublishMatcher(SequenceMatcher):
+        def get_opcodes(self):
+            for tag, a, end_a, b, end_b in super().get_opcodes():
+                if tag != 'replace':
+                    yield tag, a, end_a, b, end_b
+                    continue
+                # FineSub pairs replacements by position. Split a changed
+                # identity into deletion + insertion so its own editor can
+                # recognize moves, unlink shared rows, and cascade retirement.
+                while a < end_a and b < end_b:
+                    old, new = self.a[a], self.b[b]
+                    key = term_key(old) if protected.get(old) else None
+                    if old in protected and not (key and key == term_key(new)):
+                        yield 'delete', a, a + 1, b, b
+                        yield 'insert', a + 1, a + 1, b, b + 1
+                    else:
+                        yield 'replace', a, a + 1, b, b + 1
+                    a, b = a + 1, b + 1
+                if a < end_a or b < end_b:
+                    yield 'delete' if a < end_a else 'insert', a, end_a, b, end_b
+
+    return _with_writer(edit_subject, _write, SequenceMatcher=PublishMatcher)
+
+
+def _propose(repo, proposals, *, retiring=()):
+    from finesub.llm.knowledge.node.envelope import Binding
     from finesub.llm.knowledge.node.proposals import apply_proposals
 
     if not proposals:
         return
-    report = _with_writer(apply_proposals, _write)(
+
+    def apply(store, envelope, **options):
+        # FineSub closes incoming memberships on retirement. Close outgoing
+        # edges too, retiring a row only if it loses its last parent.
+        children = {m.child_id for parent in retiring for m in store.children(parent)}
+        for child in sorted(children):
+            parents = store.parents(child)
+            if all(m.parent_id in retiring for m in parents):
+                handle = f'@k{len(envelope.handle_bindings) + 1}'
+                envelope.handle_bindings.append(Binding(handle, 'node', child, store.node(child).valid_from_rev))
+                envelope.ops.append({'op': 'retire', 'id': handle})
+            else:
+                for edge in parents:
+                    if edge.parent_id in retiring:
+                        handle = f'@m{len(envelope.handle_bindings) + 1}'
+                        envelope.handle_bindings.append(Binding(handle, 'membership', edge.membership_id,
+                                                                edge.valid_from_rev))
+                        envelope.ops.append({'op': 'remove_membership', 'membership': handle})
+        return _write(store, envelope, **options)
+
+    report = _with_writer(apply_proposals, apply)(
         proposals, repo=repo, allow_categories=('common', 'streamer', 'style'),
         task_id='knowledge-hub-merge', knowledge_read_rev=repo.rev)
     if report.skipped or report.rolled_back or report.conflicts or report.parked:
@@ -218,7 +290,7 @@ def apply_documents(repo, documents, *, previous=None, allow_delete=False, prese
             if not resolved or resolved.subject_id != original[path]:
                 raise ValueError(f'{path} 无法唯一定位待移除的条目')
             retire.append(dict(op='retire_entry', category=category, entry=parsed.h1, reason='移除已确认删除的条目'))
-    _propose(repo, retire)
+    _propose(repo, retire, retiring={original[p] for p in retiring})
     create = []
     for path, (category, parsed, _, kind) in target.items():
         if path not in original:
@@ -239,7 +311,9 @@ def apply_documents(repo, documents, *, previous=None, allow_delete=False, prese
         before = repo.rev
         _set_kind(repo, repo.store.node(ident), kind)
         try:
-            result = edit(repo, repo.store.node(ident), content, refresh=False, on_invalid='reject')
+            write = (_publication_editor(repo.store, ident)
+                     if has_previous and allow_delete and path in original else edit)
+            result = write(repo, repo.store.node(ident), content, refresh=False, on_invalid='reject')
         except (ValueError, EditError) as exc:
             raise ValueError(f'{path}：{exc}') from exc
         if result.rejected or result.staged:

@@ -193,3 +193,68 @@ def test_preserve_imported_fact_history(repo, tmp_path):
         assert '类型: 游戏' in legacy.entry_text(ident)
     finally:
         KnowledgeRepo.forget(root)
+
+
+@pytest.mark.parametrize('replacement', ['replace', 'line', 'subject'])
+def test_cloud_retire_hidden_associations_with_replaced_or_removed_rows(repo, replacement):
+    before = DOC + '- Alpha|阿尔法|旧别名|旧术语\n- Beta|贝塔||保留术语\n- Gamma|伽马||关联目标\n'
+    apply_documents(repo, docs(before))
+    store = repo.store
+    ident = repo.resolve('云岸').subject_id
+
+    def terms():
+        return {n.payload['surface']: n.local_id for edge in store.children(ident)
+                if (n := store.node(edge.child_id)).kind == 'term'}
+
+    ids = terms()
+    old, survivor, target = ids['Alpha'], ids['Beta'], ids['Gamma']
+    note = next(m.child_id for m in store.children(ident) if store.node(m.child_id).payload.get('label') == '天气')
+    with store.begin('import') as tx:
+        tx.create_item('old', old, 'misheard', '甲误听', fuzzy_enabled=True)
+        tx.create_item('kept', survivor, 'misheard', '乙误听', fuzzy_enabled=True)
+        tx.create_item('note', note, 'misheard', '笔记误听', fuzzy_enabled=True)
+        tx.create_link('outgoing', old, 'see_also', target)
+        tx.create_link('incoming', survivor, 'see_also', old)
+        tx.create_link('unchanged', survivor, 'see_also', target)
+        tx.create_link('note-edge', note, 'see_also', target)
+    rev = repo.rev
+    after = before.replace('- Alpha|阿尔法|旧别名|旧术语\n',
+                           '- Delta|德尔塔|新别名|另一术语\n' if replacement == 'replace' else '')
+    after = after.replace('[天气] 晴', '[交通] 步行')
+    current = {} if replacement == 'subject' else docs(after)
+    apply_documents(repo, current, previous=docs(before), allow_delete=True)
+    assert store.node(old, rev).payload['surface'] == 'Alpha'
+    assert any(i.value == '甲误听' for i in store.items_of(old, rev))
+    assert store.links_from(old, rev) and store.links_to(old, rev)
+    assert store.node(old) is None and not store.items_of(old)
+    assert not store.links_from(old) and not store.links_to(old)
+    assert not store.items_of(note) and not store.links_from(note)
+    if replacement == 'subject':
+        assert not store.node(survivor) and not store.items_of(survivor) and not store.links_from(survivor)
+    else:
+        assert terms()['Beta'] == survivor and terms()['Gamma'] == target
+        assert [i.item_id for i in store.items_of(survivor)] == ['kept']
+        assert [edge.link_id for edge in store.links_from(survivor)] == ['unchanged']
+        if replacement == 'replace':
+            new = terms()['Delta']
+            assert new != old and [i.value for i in store.items_of(new)] == ['新别名']
+            assert not store.links_from(new) and not store.links_to(new)
+        edited = docs(after.replace('保留术语', '更新了说明'))
+        apply_documents(repo, edited, previous=current, allow_delete=True)
+        assert terms()['Beta'] == survivor
+        assert [i.item_id for i in store.items_of(survivor)] == ['kept']
+        assert [edge.link_id for edge in store.links_from(survivor)] == ['unchanged']
+
+
+def test_cloud_deleting_a_parent_does_not_retire_a_shared_line(repo):
+    other = {'common/另一条.md': dict(content='# 另一条\n合成场景。\n## 背景\n- [天气] 晴\n')}
+    apply_documents(repo, docs() | {'common/另一条.md': dict(content='# 另一条\n合成场景。\n## 背景\n')})
+    first, second = (repo.resolve(title).subject_id for title in ('云岸', '另一条'))
+    shared = next(m.child_id for m in repo.store.children(first) if m.section == '背景')
+    with repo.store.begin('import') as txn:
+        txn.create_membership('second-edge', second, shared, '背景', 0)
+        txn.create_item('shared-item', shared, 'misheard', '晴', fuzzy_enabled=True)
+    apply_documents(repo, other, previous=docs() | other, allow_delete=True)
+    assert repo.store.node(first) is None
+    assert [m.parent_id for m in repo.store.parents(shared)] == [second]
+    assert [i.item_id for i in repo.store.items_of(shared)] == ['shared-item']

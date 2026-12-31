@@ -274,15 +274,23 @@ def decide(db, entry_id, revision_id, status, reason, user, team_id=None, *, pre
 
 def publication_candidates(db, team_id=DEFAULT_TEAM_ID):
     """Explain existing publication constraints before the user starts a job."""
+    from .structured_push import profile_blockers, review_summaries
+
     revisions = current_revisions(db, team_id)
     entries = {e.id: e for e in db.scalars(select(Entry).where(Entry.team_id == team_id)).all()}
     base = snapshot(db, team_id)
     published = published_revision_ids(db, team_id)
     profile = get_team(db, team_id).profile
     candidates = [r for r in revisions if r.status == 'approved' and entries[r.entry_id].published_revision != r.id]
+    # Editing a contribution copies its origin, but only the original revision
+    # still corresponds to a graph the contributor submitted for publication.
+    structured = review_summaries(db, team_id, [r.id for r in candidates])
+    incompatible = profile_blockers(db, team_id, profile, list(structured))
     blockers = {}
     for rev in candidates:
         reasons = []
+        if rev.id in incompatible:
+            reasons.append(incompatible[rev.id])
         if base.get(rev.entry_id) != rev.base_published:
             reasons.append('正式版本已变化，需重新修订和审核')
         if rev.operation != 'delete':
@@ -298,7 +306,8 @@ def publication_candidates(db, team_id=DEFAULT_TEAM_ID):
                 reasons.append(f'关联词条「{other.title}」尚未通过')
             elif other.id != rev.id and blockers.get(other.id):
                 reasons.append(f'关联词条「{other.title}」需先解决发布问题')
-        result.append({**revision_view(rev), 'blockers': reasons, 'published': False,
+        result.append({**revision_view(rev), 'blockers': reasons, 'published': False, 'structured_push': rev.id in structured,
+                       **({'push_summary': structured[rev.id]} if rev.id in structured else {}),
                        'related': [revision_view(r) for r in related if r.id != rev.id]})
     return result
 
@@ -308,17 +317,34 @@ def rollback_plan(db, ws, old, *, show_content=False):
     team_id = ws.id
     if old.team_id != team_id or old.status != 'ready' or old.profile != ws.profile or old.id == ws.latest_release:
         raise HTTPException(409, '请选择同一引擎的历史成功版本')
-    base = snapshot(db, team_id)
+    current = require_in_team(db, Release, ws.latest_release, team_id) if ws.latest_release else None
+    base = current.snapshot if current else {}
+    # A contribution can update only misheard terms or links. These live in
+    # the released store, and identical re-submissions need no compensation.
+    # Revision origins alone cannot tell the two cases apart.
+    before_extras, after_extras = {}, {}
+    if current and ws.profile in node_markdown.MODERN:
+        before_extras = (current.report.get('native') or {}).get('extra_digests', {})
+        after_extras = (old.report.get('native') or {}).get('extra_digests', {})
+    changed_paths = {path for path in before_extras.keys() | after_extras.keys()
+                     if before_extras.get(path) != after_extras.get(path)}
+    changed_ids = set()
+    if changed_paths:
+        changed_ids = set(db.scalars(select(Revision.id).where(
+            Revision.team_id == team_id, Revision.path.in_(changed_paths), Revision.id.in_(base.values()))))
     items = []
     for eid in sorted(base.keys() | old.snapshot.keys()):
         prior, desired = base.get(eid), old.snapshot.get(eid)
-        if prior == desired:
+        if prior == desired and prior not in changed_ids:
             continue
         before = db.get(Revision, prior) if prior else None
         after = db.get(Revision, desired) if desired else None
-        if (prior and not before) or (desired and not after):
+        if (prior and not before) or (desired and not after) or any(
+                rev and (rev.team_id != team_id or rev.entry_id != eid) for rev in (before, after)):
             raise HTTPException(409, '历史版本记录不全，无法安全撤销')
-        if before and after and (before.path, before.digest, before.kind) == (after.path, after.digest, after.kind):
+        extras_changed = any(r and r.path in changed_paths for r in (before, after))
+        if (not extras_changed and before and after
+                and (before.path, before.digest, before.kind) == (after.path, after.digest, after.kind)):
             continue
         entry = require_in_team(db, Entry, eid, team_id)
         if ws.profile in node_markdown.MODERN:
@@ -327,6 +353,8 @@ def rollback_plan(db, ws, old, *, show_content=False):
                 raise HTTPException(409, f'「{entry.path}」存在未合并修订或改名，请先人工处理')
         items.append({'entry_id': eid, 'path': (after or before).path, 'prior': prior, 'desired': desired,
                       'operation': 'deleted' if not desired else 'changed' if prior else 'new'})
+        if extras_changed:
+            items[-1]['native_extras_changed'] = True
         if show_content:
             items[-1].update(before=before.content if before else '', after=after.content if after else '')
     if not items:
@@ -366,6 +394,8 @@ def compensate(db, ws, release):
 
 
 def prepare_release(db, user, name, notes, revision_ids=None, rollback_id=None, expected_parent=None, team_id=DEFAULT_TEAM_ID):
+    from .structured_push import profile_blockers
+
     ws = workspace_lock(db, team_id)
     if db.scalar(select(Release.id).where(Release.team_id == team_id, Release.status.in_(['queued', 'processing']))):
         raise HTTPException(409, '已有发布任务正在执行，请稍后再试')
@@ -392,6 +422,7 @@ def prepare_release(db, user, name, notes, revision_ids=None, rollback_id=None, 
         revisions = db.scalars(select(Revision).where(Revision.team_id == team_id, Revision.id.in_(selected))).all()
         if len(revisions) != len(selected):
             raise HTTPException(422, '包含无效版本')
+        incompatible = profile_blockers(db, team_id, ws.profile, selected)
         for rev in revisions:
             entry = db.get(Entry, rev.entry_id)
             if not entry or entry.team_id != team_id:
@@ -400,6 +431,8 @@ def prepare_release(db, user, name, notes, revision_ids=None, rollback_id=None, 
                 raise HTTPException(409, f'「{rev.title}」不是最新的已通过版本')
             if entry.published_revision == rev.id:
                 raise HTTPException(409, f'「{rev.title}」已经发布')
+            if rev.id in incompatible:
+                raise HTTPException(409, f'「{rev.title}」{incompatible[rev.id]}')
             if base.get(entry.id) != rev.base_published:
                 raise HTTPException(409, f'「{rev.title}」的发布基线已变化，请重新修订和审核')
             if rev.group_id:

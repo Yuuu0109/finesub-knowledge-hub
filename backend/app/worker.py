@@ -3,6 +3,7 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
+from functools import partial
 
 from sqlalchemy import delete, select, update
 
@@ -11,6 +12,7 @@ from .db import (Asset, Audit, Batch, DEFAULT_TEAM_ID, Decision, Entry, ImportIt
                  Review, Revision, Session, init_db, now)
 from .services import (admins, compensate, current_revisions, export_baseline, get_team, notify,
                        published_revision_ids, sync_default_workspace, workspace_lock)
+from .share_receipts import record_published_pushes
 
 log = logging.getLogger('finesub-review.worker')
 
@@ -160,10 +162,12 @@ def publish(db, release):
                 report['warnings'].append('上一版只有 Markdown 发布包，本次开始记录原生修订历史')
             else:
                 history = {'parent': parent_release, 'previous': _documents(prior_rows)}
+        indexes = {cat: files[f'{cat}/index.md'] for cat in ('common', 'streamer')}
         nonoka_zip, native_report = native.build_nonoka_bundle(
             release.profile,
             _documents(revisions),
-            package_indexes={cat: files[f'{cat}/index.md'] for cat in ('common', 'streamer')},
+            package_indexes=indexes,
+            before_pack=partial(record_published_pushes, db, release, revisions, indexes),
             team_meta={'id': ws.id, 'slug': ws.slug, 'name': ws.name},
             release_meta={'id': release.id, 'name': release.name, 'parent_id': release.parent_id},
             **history,

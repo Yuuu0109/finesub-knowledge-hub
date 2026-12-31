@@ -676,6 +676,9 @@ def _migrate_entries_unique_constraint():
 
 
 def init_db():
+    # Command-line upgrades can enter here without loading the API or worker.
+    from . import share_receipts, structured_push  # noqa: F401
+
     with _schema_lock(timeout=_schema_lock_timeout()):
         _create_missing_tables()
         with engine.begin() as connection:

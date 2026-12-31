@@ -176,7 +176,7 @@ def _published_store(parent, profile, team_id, release_id):
 
 
 def build_nonoka_bundle(profile, documents, *, team_meta=None, release_meta=None, src=None, package_indexes=None,
-                        parent=None, previous=None, personal_snapshot=None):
+                        parent=None, previous=None, personal_snapshot=None, before_pack=None):
     """Validate in an isolated native store and package knowledge.sqlite + rendered/ for Nonoka Sub X."""
     with tempfile.TemporaryDirectory(prefix='finesub-nonoka-bundle-') as directory:
         stage = Path(directory) / 'knowledge'
@@ -203,6 +203,8 @@ def build_nonoka_bundle(profile, documents, *, team_meta=None, release_meta=None
                                        'parent_rev': parent.report['native']['native_rev']},
                              src=src, target=stage, parent_store=store)
             report.update(verification='native-roundtrip', shared_snapshot=False, inherited_from=parent.id)
+        if before_pack is not None:
+            before_pack(stage, report)
         files = {}
         digests = {}
         for current, _, names in os.walk(stage):

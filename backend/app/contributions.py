@@ -3,10 +3,10 @@ from collections import Counter
 import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from sqlalchemy import select
 
-from . import compat, delta, materials, native, node_markdown
+from . import compat, delta, materials, native, node_markdown, structured_push
 from .db import DEFAULT_TEAM_ID, Decision, Entry, Release, Revision, uid
 from .security import can_manage_team, current_team_id, current_user, db_session
 from .services import audit, current_revisions, get_team, new_revision, require, require_in_team, workspace_lock
@@ -124,7 +124,13 @@ def plan(db, user, ws, base_id, baseline, documents, kinds, origin, source):
         else:
             warnings, errors = compat.validate(path, content, ws.profile,
                                                baseline=old.content if old else None)
-            kind = compat.metadata(path, content)['kind'] or kind
+            declared = compat.metadata(path, content)['kind']
+            if origin['format'] == structured_push.FORMAT:
+                kind = kinds[path]
+                if declared and declared != kind:
+                    errors.append('正文类型与结构化投稿的类型不一致')
+            else:
+                kind = declared or kind
             if len(kind) > 80:
                 errors.append('类型过长')
             if ws.profile in native.SOURCES and kind and kind not in ('动画', '其他', '社区', '游戏') and path.startswith('common/'):
@@ -136,8 +142,14 @@ def plan(db, user, ws, base_id, baseline, documents, kinds, origin, source):
             if old and old.kind != kind:
                 rows.append({'section': '索引类型', 'before': old.kind, 'after': kind, 'kind': 'document'})
             if old and not rows and not errors:
-                duplicates += 1
-                continue
+                if origin['format'] == structured_push.FORMAT:
+                    # A matching title and text alone cannot establish ownership
+                    # of the published graph. Have this source reviewed as well.
+                    warnings.append('正文与已发布版本一致，仍需核对本次投稿来源后才能关联本机词条')
+                    rows.append({'section': '核对投稿来源', 'before': old.content, 'after': content, 'kind': 'document'})
+                else:
+                    duplicates += 1
+                    continue
             if not rows and not errors:
                 errors.append('无有效正文')
         same_source = (head and origin.get('external') and head.origin.get('external')
@@ -146,7 +158,8 @@ def plan(db, user, ws, base_id, baseline, documents, kinds, origin, source):
         if head and (head.status in ('pending', 'approved') or same_source) and not errors:
             same = (head.operation == 'delete') if deleted else (
                 head.operation != 'delete' and head.kind == kind and not delta.changes(head.content, content, category, projections))
-            if same and head.id != getattr(live, 'id', None) and getattr(old, 'id', None) == getattr(live, 'id', None):
+            if (same and origin['format'] != structured_push.FORMAT
+                    and head.id != getattr(live, 'id', None) and getattr(old, 'id', None) == getattr(live, 'id', None)):
                 duplicates += 1
                 continue
         if getattr(old, 'id', None) != getattr(live, 'id', None):
@@ -169,7 +182,7 @@ def plan(db, user, ws, base_id, baseline, documents, kinds, origin, source):
     return items, duplicates
 
 
-def commit(db, user, items, selected, documents, origin, source, base_id, team_id=DEFAULT_TEAM_ID):
+def commit(db, user, items, selected, documents, origin, source, base_id, team_id=DEFAULT_TEAM_ID, *, pushes=None):
     chosen = [i for i in items if i['stamp'] in selected]
     if not chosen or len(chosen) != len(selected) or any(i['errors'] for i in chosen):
         raise HTTPException(409, '预览已变化或选择无效，请重新预览')
@@ -178,7 +191,7 @@ def commit(db, user, items, selected, documents, origin, source, base_id, team_i
         if len(chosen) != len(items):
             raise HTTPException(409, '跨条目提案须整组提交并逐项审核')
         group = uid()
-    ids = []
+    ids, records = [], []
     for item in chosen:
         path, head = item['path'], item['head']
         if head:
@@ -190,9 +203,12 @@ def commit(db, user, items, selected, documents, origin, source, base_id, team_i
         revision = new_revision(db, entry, documents[path] or '', user, source, operation=(
             'delete' if item['action'] == 'deleted' else 'upsert'), group_id=group, kind_hint=item['kind'])
         revision.origin = {**origin, 'base': base_id}
+        if pushes is not None:
+            row = structured_push.save(db, revision, item, pushes[path])
+            records.append(structured_push.descriptor(row))
         ids.append(revision.id)
     audit(db, user, 'contribution.submit', ids[0], team_id=team_id, revisions=ids, base=base_id, format=origin['format'])
-    return {'created': len(ids), 'ids': ids}
+    return {'created': len(ids), 'ids': ids, **({'pushes': records} if records else {})}
 
 
 def can_seed(db, user, ws, file, origin, items):
@@ -238,6 +254,18 @@ def seed(db, user, ws, file, origin, items, selected, source, expected):
     return {**result, 'baseline': True}
 
 
+@router.get('/receipts')
+def receipts(request: Request, page: int = Query(1, ge=1, le=1_000_000),
+             user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
+    return structured_push.list_receipts(db, current_team_id(request), user.id, page)
+
+
+@router.get('/receipts/{push_id}')
+def receipt(push_id: str, request: Request, user=Depends(current_user, scope='function'),
+            db=Depends(db_session, scope='function')):
+    return structured_push.get_receipt(db, current_team_id(request), user.id, push_id)
+
+
 @router.post('/{action}')
 def contribute(action: Literal['preview', 'submit', 'baseline'], request: Request, base: str = Form('', max_length=32),
                category: Literal['common', 'streamer', 'style'] = Form('common'),
@@ -254,9 +282,12 @@ def contribute(action: Literal['preview', 'submit', 'baseline'], request: Reques
         raise HTTPException(403, '只有管理员可以接入历史版本')
     ws = workspace_lock(db, team_id) if action != 'preview' else get_team(db, team_id)
     base_id = base or None
-    if ws.latest_release and not base_id:
+    is_push = file is not None and (file.filename or '').lower().endswith('.finesub.json')
+    if ws.latest_release and not base_id and not is_push:
         raise HTTPException(409, '请选择已发布的基准版本后重新预览')
     baseline = published(db, base_id, team_id)
+    pushes = None
+    previous = {}
     try:
         if selection_json:
             # One field also works above Starlette's 1000-part form limit.
@@ -267,7 +298,25 @@ def contribute(action: Literal['preview', 'submit', 'baseline'], request: Reques
             selected = values
         if sum(map(bool, (file, folder, material, delete_path))) != 1:
             raise ValueError('请选择一种提交方式')
-        if material:
+        if is_push:
+            if action == 'baseline':
+                raise HTTPException(409, '结构化投稿须经审核，不能用作历史正式包')
+            pushes = structured_push.read(file, ws.profile)
+            previous = structured_push.existing(db, ws, user, pushes)
+            if action == 'submit' and selected:
+                retried = [r for r in previous.values() if r.stamp in selected and r.source == source
+                           and r.base_release_id == base_id]
+                if len(retried) == len(selected):
+                    return {'created': 0, 'ids': [r.revision_id for r in retried],
+                            'pushes': [structured_push.descriptor(r) for r in retried], 'replayed': True}
+            if base_id != ws.latest_release:
+                raise HTTPException(409, '团队知识库已更新，请基于最新发布版本重新预览')
+            documents = {p: v['content'] for p, v in pushes.items() if p not in previous}
+            kinds = {p: v['kind'] for p, v in pushes.items()}
+            origin, notices = {'format': structured_push.FORMAT, 'profile': ws.profile}, []
+            if previous:
+                notices.append(f'已跳过 {len(previous)} 项提交过的记录，可在「发布回执」中查看')
+        elif material:
             documents, kinds, origin, notices, evidence = materials.material_documents(
                 db, user, material, facts, title, baseline, ws.profile, team_id=team_id)
             origin['note'] = source
@@ -279,6 +328,13 @@ def contribute(action: Literal['preview', 'submit', 'baseline'], request: Reques
         else:
             documents, kinds, origin, notices = read_files(file, category, ws.profile, baseline)
         items, duplicates = plan(db, user, ws, base_id, baseline, documents, kinds, origin, source)
+        if pushes is not None:
+            duplicates += len(previous)
+            for item in items:
+                push = pushes[item['path']]
+                if action == 'preview':
+                    item['push_summary'] = structured_push.review_summary(push['summary'], push['bundle'])
+                item['stamp'] = digest(item['stamp'], team_id, push['bundle']['idempotency_key'], push['digest'])
     except (ValueError, TypeError, RecursionError) as exc:
         raise HTTPException(422, str(exc)[:500]) from exc
     if action == 'baseline':
@@ -289,4 +345,4 @@ def contribute(action: Literal['preview', 'submit', 'baseline'], request: Reques
                 'duplicates': duplicates, 'notices': notices[:10], 'origin': origin,
                 'evidence': source if material else '',
                 'profile': ws.profile, 'base': base_id, 'summary': Counter(i['action'] for i in items)}
-    return commit(db, user, items, set(selected), documents, origin, source, base_id, team_id=team_id)
+    return commit(db, user, items, set(selected), documents, origin, source, base_id, team_id=team_id, pushes=pushes)
