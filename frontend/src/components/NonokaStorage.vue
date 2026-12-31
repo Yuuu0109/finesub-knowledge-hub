@@ -296,8 +296,4 @@ code { display: block; overflow-wrap: anywhere; color: var(--ink-3); font: var(-
 .removal ul { margin: 0; padding: 0; max-height: 30dvh; overflow: auto; }
 .removal li { padding: 10px 0; border-block-start: 1px solid var(--line-1); overflow-wrap: anywhere; }
 .removal li span { white-space: nowrap; }
-@media (max-width: 680px) {
-  .copy-row { gap: 8px; padding: 10px; }
-  .list-header { padding: 8px 10px; flex-wrap: wrap; }
-}
 </style>

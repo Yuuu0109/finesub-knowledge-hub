@@ -411,16 +411,4 @@ textarea {
   width: 100%;
   margin: 10px 0;
 }
-@media (max-width: 620px) {
-  .task {
-    padding: 14px;
-  }
-  footer .tools {
-    width: 100%;
-    justify-content: flex-end;
-  }
-  .bar {
-    top: 58px;
-  }
-}
 </style>

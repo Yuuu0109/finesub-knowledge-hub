@@ -42,6 +42,9 @@ def auth(role):
 
 
 admin, member = auth('admin'), auth('member')
+assert member.get('/api/health').json()['status'] == 'ok'
+for path in ('/', '/index.html', '/entries', '/favicon.png', '/assets/index.js'):
+    assert member.get(path).status_code == 404, path
 title = f'容器验收-{suffix}'
 content = f'# {title}\n验收专用词条。\n\n## 档案\n本名: {title}\n别名: 测试术语\n类型: 梗\n\n## 依据\n来源：第 20 期 12:34。\n\n## 元数据\n最近更新日期: 2026-09-17\n'
 response = admin.post('/api/imports', data={'name': title}, files={'files': (title + '.md', content.encode(), 'text/markdown')})

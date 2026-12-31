@@ -35,18 +35,8 @@ with httpx.Client(base_url=base_url, trust_env=False) as client:
     assert all(e['status'] == 'pending' for e in entries)
     first = client.get('/api/entries/' + entries[0]['entry_id']).json()
     assert first['entry']['content']
-    homepage = client.get('/')
-    assert homepage.status_code == 200, homepage.text
-    assert 'text/html' in homepage.headers.get('content-type', '')
-    assert 'id="app"' in homepage.text
-    assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', homepage.text)
-    assert any(asset.endswith('.js') for asset in assets), '首页缺少 JavaScript 入口'
-    assert any(asset.endswith('.css') for asset in assets), '首页缺少样式入口'
-    for asset in assets:
-        resource = client.get(asset)
-        assert resource.status_code == 200, asset
-        expected = 'text/javascript' if asset.endswith('.js') else 'text/css'
-        assert resource.headers.get('content-type', '').split(';')[0] == expected, asset
+    for path in ('/', '/index.html', '/entries', '/favicon.png', '/assets/index.js'):
+        assert client.get(path).status_code == 404, path
     response = client.post('/api/auth/logout', json={})
     response.raise_for_status()
     assert response.json()['user']['id'] == member_id

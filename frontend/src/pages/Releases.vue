@@ -8,7 +8,6 @@ import FormValidation from "../components/FormValidation.vue";
 import DownloadLink from "../components/DownloadLink.vue";
 import PackageCheck from "../components/PackageCheck.vue";
 import { toggleGroup } from "../workflow";
-import { desktop } from "../transport";
 import {
   applyNonokaPackage,
   applyNonokaRelease,
@@ -54,7 +53,6 @@ const processing = computed(() => rows.value.some(r => ['queued', 'processing'].
 const loading = ref(false), error = ref('');
 const hasPersonalSlot = computed(() => !!nonokaStatus.value?.slots.some(s => s.name === "personal"));
 async function loadNonoka() {
-  if (!desktop) return;
   try {
     nonokaStatus.value = await getNonokaStatus();
   } catch (e) {
@@ -73,7 +71,7 @@ function nonokaBlocker(row: Release): string {
 }
 function canMerge(row: Release): boolean {
   // Merging reads the published documents, independently of the replacement bundle.
-  return desktop && !!nonokaStatus.value?.hasLiveDb && row.status === "ready" && row.count > 0 &&
+  return !!nonokaStatus.value?.hasLiveDb && row.status === "ready" && row.count > 0 &&
     !row.report.native_import_requires_compat_tool && /^[0-9a-f]{64}$/i.test(row.report.sha256 || "");
 }
 function knowledgePath(row: Release) {
@@ -84,7 +82,7 @@ function knowledgeLabel(row: Release) {
   return row.report.native_import_requires_compat_tool ? "兼容知识库包" : "知识库包";
 }
 async function syncReleaseToNonoka(row: Release) {
-  if (!desktop || nonokaBusyId.value || nonokaBlocker(row)) return;
+  if (nonokaBusyId.value || nonokaBlocker(row)) return;
   nonokaBusyId.value = row.id;
   try {
     const res = row.report.nonoka_ready
@@ -105,7 +103,7 @@ async function syncReleaseToNonoka(row: Release) {
   }
 }
 async function restorePersonalSlot() {
-  if (!desktop || nonokaBusyId.value) return;
+  if (nonokaBusyId.value) return;
   nonokaBusyId.value = "__personal__";
   try {
     const res = await switchNonokaSlot("personal");
@@ -208,7 +206,7 @@ onUnmounted(() => {
   <div class="page-heading">
     <div>
       <h1>共享与同步</h1>
-      <p class="muted small-text">{{ desktop ? "替换会先保存原库。要保留当前库的改动，可选择合并到本机。" : "下载已发布的团队知识库，或核对手上的版本。" }}</p>
+      <p class="muted small-text">替换会先保存原库。要保留当前库的改动，可选择合并到本机。</p>
     </div>
     <button class="button" @click="load">
       <Icon name="refresh" :size="17" />刷新
@@ -219,7 +217,6 @@ onUnmounted(() => {
     <p>{{ latest.count }} 个词条 · {{ latest.report.delta?.length || 0 }} 项变化</p>
     <div v-if="latest.status === 'ready'" class="team-downloads">
       <button
-        v-if="desktop"
         type="button"
         class="button primary"
         :disabled="!!nonokaBusyId || !!nonokaBlocker(latest)"
@@ -233,10 +230,10 @@ onUnmounted(() => {
         :disabled="!!nonokaBusyId" @click="mergeRelease = latest">
         <Icon name="merge" :size="16" />合并到本机
       </button>
-      <span v-if="desktop && nonokaBlocker(latest)" class="muted small-text">{{ nonokaBlocker(latest) }}</span>
+      <span v-if="nonokaBlocker(latest)" class="muted small-text">{{ nonokaBlocker(latest) }}</span>
       <DownloadLink
         class="button"
-        :class="{ primary: !desktop || !!nonokaBlocker(latest) }"
+        :class="{ primary: !!nonokaBlocker(latest) }"
         :path="knowledgePath(latest)" :sha256="latest.report.sha256">
         <Icon name="download" :size="16"/>{{ latest.report.distribution === 'independent-package' ? '校验并下载独立包' : '下载' + knowledgeLabel(latest) }}
       </DownloadLink>
@@ -245,7 +242,7 @@ onUnmounted(() => {
         <Icon name="download" :size="16"/>下载 Nonoka 知识库包
       </DownloadLink>
     </div>
-    <div v-if="desktop && nonokaStatus" class="nonoka-bar">
+    <div v-if="nonokaStatus" class="nonoka-bar">
       <div class="nonoka-bar-info">
         <span class="badge" :class="nonokaStatus.hasLiveDb ? 'approved' : 'needs_changes'">
           本机 Nonoka · {{ nonokaStatus.activeLabel || (nonokaStatus.hasLiveDb ? "个人知识库" : "未找到知识库") }}
@@ -404,7 +401,7 @@ onUnmounted(() => {
       <p v-if="row.report.native_import_requires_compat_tool" class="small-text muted">
         此版本需要专用兼容工具
       </p>
-      <p v-else-if="desktop && row.status === 'ready' && !row.current && nonokaBlocker(row)" class="small-text muted">
+      <p v-else-if="row.status === 'ready' && !row.current && nonokaBlocker(row)" class="small-text muted">
         {{ nonokaBlocker(row) }}
       </p>
       <details v-if="row.report.warnings?.length" class="release-warnings">
@@ -415,10 +412,9 @@ onUnmounted(() => {
       </details>
     </div>
     <div v-if="admin || row.status === 'ready'" class="release-actions"
-      :class="{ 'with-replacement': desktop && row.status === 'ready' }">
+      :class="{ 'with-replacement': row.status === 'ready' }">
       <template v-if="row.status === 'ready'">
         <button
-          v-if="desktop"
           type="button"
           class="button primary small"
           :disabled="!!nonokaBusyId || !!nonokaBlocker(row)"
@@ -430,7 +426,7 @@ onUnmounted(() => {
         </button>
         <DownloadLink
           class="button small"
-          :class="{ primary: !desktop || !!nonokaBlocker(row) }"
+          :class="{ primary: !!nonokaBlocker(row) }"
           :path="admin ? '/releases/' + row.id + '/download' : knowledgePath(row)"
           :sha256="row.report.sha256"
         >

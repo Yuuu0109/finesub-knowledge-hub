@@ -1,17 +1,6 @@
-import { call, isMyGo } from "mygo-runtime";
+import { call } from "mygo-runtime";
 import { fetch as goFetch } from "@mygo-plugins/fetch";
 import { apiUrl, DEFAULT_SERVER } from "./server.ts";
-
-/**
- * Whether the app runs in the desktop shell.
- *
- * `isMyGo()` is false in a browser, which is what the server deployment sees.
- * In the desktop app every request to the review server leaves from Go (the
- * MyGo fetch plugin), so it carries the session cookie of the previous
- * response, is not subject to CORS, and all of its response headers are
- * readable — the four properties the Tauri HTTP plugin used to provide.
- */
-export const desktop = isMyGo();
 
 export function restoreReviewSession(): Promise<{ adminUsername: string } | null> {
   return call("shell.RestoreReviewSession", DEFAULT_SERVER);
@@ -26,7 +15,7 @@ export function forgetReviewSession(adminOnly: boolean): Promise<void> {
 }
 
 export function scopedDraftKey(key: string): string {
-  return desktop ? `${DEFAULT_SERVER}:${key}` : key;
+  return `${DEFAULT_SERVER}:${key}`;
 }
 
 // MyGo JSON-encodes call arguments. Go decodes []byte from a Base64 string,
@@ -45,7 +34,6 @@ export function saveDesktopDownload(name: string, bytes: Uint8Array): Promise<st
 }
 
 export async function request(path: string, options: RequestInit = {}): Promise<Response> {
-  if (!desktop) return fetch("/api" + path, { ...options, credentials: "same-origin" });
   try {
     return await goFetch(apiUrl(path), {
       ...options,

@@ -68,7 +68,6 @@ onUnmounted(() => {
 </script>
 <template>
   <div class="desktop-bar">
-    <span class="desktop-caption">FineSub <span>Knowledge Hub</span></span>
     <div class="desktop-bar-actions">
       <span v-if="signedIn" class="server-status"><span></span>已连接</span>
       <DesktopLocalTools @check-update="updater?.openDialog()" />

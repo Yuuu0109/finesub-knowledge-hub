@@ -44,11 +44,13 @@ function resetFilters() {
 }
 async function load() {
   const current = ++sequence;
+  const requestedHash = location.hash;
   loading.value = true;
   try {
     const p = params();
     const data = await api("/entries?" + p);
-    if (current === sequence) {
+    // Navigation changes the hash before Vue unmounts the previous list.
+    if (current === sequence && location.hash === requestedHash) {
       rows.value = data.items;
       total.value = data.total;
       history.replaceState(null, "", `#/${props.mine ? "mine" : "entries"}?${p}`);
@@ -223,61 +225,3 @@ onUnmounted(() => { sequence++; });
     </div>
   </section>
 </template>
-
-<style scoped>
-@media (max-width: 720px) {
-  .library-heading {
-    flex-wrap: wrap;
-    align-items: center;
-  }
-  .library-heading .button {
-    min-height: 44px;
-  }
-  .library-categories button {
-    flex: 1 0 auto;
-  }
-  .filter-bar select {
-    flex: 1 0 40%;
-  }
-  .table-scroll {
-    scrollbar-gutter: auto;
-  }
-  .table-scroll table {
-    min-width: 0;
-    display: block;
-  }
-  thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-  tbody {
-    display: block;
-  }
-  tbody tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "title status" "category open" "date open";
-    padding: 14px;
-    gap: 4px 12px;
-    align-items: center;
-    border-bottom: 1px solid var(--line-1);
-  }
-  .table-scroll td {
-    padding: 0;
-    border: 0;
-    height: auto;
-    overflow-wrap: anywhere;
-  }
-  .entry-title { grid-area: title; }
-  .entry-status { grid-area: status; text-align: right; }
-  .entry-category { grid-area: category; }
-  .entry-category .cell-note { display: inline; margin-left: 8px; }
-  .entry-date { grid-area: date; font-size: var(--text-xs); }
-  .entry-open { grid-area: open; text-align: right; }
-  .entry-open button { min-height: 44px; }
-  .table-title, .table-subtitle { max-width: 100%; }
-}
-</style>

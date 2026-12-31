@@ -1,8 +1,9 @@
-"""Local-only smoke test for a built UI on a fresh review DB and pinned FineSub.
+"""Local-only desktop team test on a fresh review DB and pinned FineSub.
 
 Run in a disposable test venv. No option accepts a service URL or a database.
-An optional unbundled dev desktop binary loads the same build with a loopback
-default server, in a separate temporary WebView2 profile.
+Playwright loads the desktop bundle from disk with a test MyGo bridge. The
+optional dev binary loads the same build with a real MyGo bridge and a
+separate temporary WebView2 profile. Both use the isolated loopback API.
 """
 import argparse
 from contextlib import contextmanager
@@ -85,7 +86,7 @@ def server():
         for thread in threads:
             thread.start()
         try:
-            deadline = monotonic() + 10
+            deadline = monotonic() + 30
             while not srv.started:
                 if monotonic() > deadline:
                     raise RuntimeError('Test server failed to start')
@@ -103,11 +104,13 @@ def button(page, label):
     return page.get_by_role('button', name=label, exact=True)
 
 
-def sign_in(page, origin=None):
-    if origin:
-        page.goto(origin, wait_until='domcontentloaded')
+def sign_in(page, origin):
+    page.goto(origin, wait_until='domcontentloaded')
+    button(page.locator('.desktop-connected .topbar'), '登录').click()
     page.locator('#access-passphrase').fill(GATE)
-    button(page, '进入知识库').click()
+    button(page.locator('.account-login'), '登录').click()
+    expect(page.locator('.desktop-bar .server-status')).to_be_visible()
+    navigate(page, '团队知识库')
     expect(page.get_by_role('heading', name='知识条目')).to_be_visible()
     expect(page.locator('.question')).to_have_count(0)
 
@@ -135,9 +138,9 @@ def submit(page):
 
 
 def navigate(page, label):
-    if button(page, '打开导航').is_visible():
-        button(page, '打开导航').click()
     page.locator('#app-navigation').get_by_text(label, exact=True).click()
+    if label == '团队知识库':
+        expect(button(page, '刷新知识条目')).to_be_enabled()
 
 
 def open_review(page):
@@ -183,7 +186,7 @@ def verify_merge(page, captures):
     expect(button(page, '待确认 1')).to_be_enabled()
     expect(page.locator('.unit-head strong').first).to_have_text('山海')
     expect(page.locator('.unit-card').first).to_contain_text('待人工确认')
-    capture(page, captures, 'web-mixed-merge')
+    capture(page, captures, 'desktop-mixed-merge')
     with page.expect_request(re.compile(r'/merge-sessions/[^/]+/commit$')) as commit:
         button(page, '直接入库（1）').click()
     assert commit.value.post_data_json == {'unit_ids': [clean['id']], 'auto_approve': True}
@@ -206,7 +209,7 @@ def verify_merge(page, captures):
     submit_split.click()
     expect(dialog.get_by_role('alert')).to_contain_text('不能覆盖')
     second.fill('山海角色')
-    capture(page, captures, 'web-split')
+    capture(page, captures, 'desktop-split')
     submit_split.click()
     expect(dialog).to_have_count(0)
     button(page, '已就绪 2').click()
@@ -221,16 +224,31 @@ def verify_merge(page, captures):
     expect(page.locator('.package-info')).to_have_count(3)
 
 
-def web(browser, origin, captures, metrics):
+def desktop_team(browser, origin, captures, metrics):
     from app import compat
     errors = []
     pages = []
+    api = urlsplit(origin)
 
-    def new(w, h):
-        ctx = browser.new_context(viewport={'width': w, 'height': h}, is_mobile=w < 600, has_touch=w < 600,
-                                  locale='zh-CN', service_workers='block')
-        ctx.route('**/*', lambda route: route.continue_() if urlsplit(route.request.url).netloc ==
-                  urlsplit(origin).netloc else route.abort())
+    def serve(ctx, route):
+        url = urlsplit(route.request.url)
+        if (url.scheme, url.netloc) != (api.scheme, api.netloc):
+            errors.append('Unexpected request outside fixture: ' + url.netloc)
+            return route.abort()
+        if url.path.startswith('/api/'):
+            return route.continue_()
+        if url.path == '/':
+            # Mirror the desktop session restore: only the member cookie survives reload.
+            ctx.clear_cookies(name='review_session')
+            return route.fulfill(path=DIST / 'index.html')
+        if re.fullmatch(r'/(assets/[\w.-]+\.\w+|favicon\.png)', url.path):
+            return route.fulfill(path=DIST / url.path[1:])
+        return route.abort()
+
+    def new(w=1280, h=860):
+        ctx = browser.new_context(viewport={'width': w, 'height': h}, locale='zh-CN', service_workers='block')
+        ctx.add_init_script(path=ROOT / 'scripts' / 'desktop_test_bridge.js')
+        ctx.route('**/*', lambda route: serve(ctx, route))
         page = ctx.new_page()
         pages.append(page)
         page.on('pageerror', lambda e: errors.append(str(e)))
@@ -239,8 +257,8 @@ def web(browser, origin, captures, metrics):
         return page
 
     try:
-        author = new(390, 844)
-        metrics['browser_load_ms'] = author.evaluate(
+        author = new()
+        metrics['desktop_ui_load_ms'] = author.evaluate(
             'Math.round(performance.getEntriesByType("navigation")[0].loadEventEnd)')
         resources = author.evaluate('performance.getEntriesByType("resource").map(item => new URL(item.name).pathname)')
         paths = {DIST / 'index.html'} | {
@@ -248,32 +266,31 @@ def web(browser, origin, captures, metrics):
         for label, assets in [('review', paths), ('dist', {p for p in DIST.rglob('*') if p.is_file()})]:
             metrics[label + '_bytes'] = sum(p.stat().st_size for p in assets)
             metrics[label + '_gzip_bytes'] = sum(len(gzip.compress(p.read_bytes(), 6)) for p in assets)
-        capture(author, captures, 'phone-empty')
+        capture(author, captures, 'desktop-empty')
         button(author, '提交改动').click()
         choose_file(author)
         author.get_by_text('全选可提交项').wait_for()
-        capture(author, captures, 'phone-preview')
+        capture(author, captures, 'desktop-preview')
         submit(author)
         open_review(author)
         expect(author.locator('.finish h2')).to_contain_text('暂无')
-        member = new(360, 740)
+        member = new()
         button(member, '翻译风格').click()
         expect(member).to_have_url(re.compile('category=style'))
         button(member, '通用知识').click()
         expect(member).to_have_url(re.compile('category=common'))
         expect(button(member, '云岸')).to_be_visible()
         assert member.locator('.table-scroll').evaluate('el => el.scrollWidth <= el.clientWidth')
-        capture(member, captures, 'phone-library')
+        capture(member, captures, 'desktop-library')
         button(member, '改动审核').click()
         expect(member.locator('.sheet h2')).to_have_text('云岸')
-        capture(member, captures, 'phone-card')
+        capture(member, captures, 'desktop-card')
         for option in ('ok', 'issue', 'unsure'):
-            rect = member.locator('.answers .' + option).bounding_box()
-            assert rect['height'] >= 44 and rect['y'] + rect['height'] <= 740, rect
+            expect(member.locator('.answers .' + option)).to_be_in_viewport(ratio=1)
         member.keyboard.press('s')
         expect(member.locator('.comparison')).to_contain_text('[本名]')
         expect(member.locator('.pace span')).to_contain_text('已答 0')
-        button(member, '跳过').click()
+        member.locator('button[aria-keyshortcuts="S"]').click()
         expect(member.locator('.comparison')).to_contain_text('[天气]')
         member.keyboard.press('s')
         expect(member.locator('.comparison')).to_contain_text('合成场景')
@@ -296,17 +313,18 @@ def web(browser, origin, captures, metrics):
         expect(member.locator('.finish h2')).to_have_text('本轮已审完')
         admin = new(1366, 900)
         button(admin, '管理员登录').click()
-        admin.locator('input[autocomplete=username]').fill('fixture')
-        admin.locator('input[autocomplete=current-password]').fill(ADMIN)
+        admin.get_by_placeholder('输入管理员账号').fill('fixture')
+        admin.get_by_placeholder('输入管理员密码').fill(ADMIN)
         button(admin, '登录').click()
         expect(button(admin, '管理设置')).to_be_visible()
         expect(admin.get_by_role('heading', name='知识条目')).to_be_visible()
+        expect(button(admin, '刷新知识条目')).to_be_enabled()
         button(admin, '改动审核').click()
         expect(admin.locator('.task')).to_contain_text('需要出处')
         expect(admin.locator('.task')).to_contain_text('不确定')
         expect(admin.locator('.task input[type=checkbox]')).to_have_count(0)
         expect(button(admin, '需逐项确认 1')).to_be_enabled()
-        capture(admin, captures, 'web-triage')
+        capture(admin, captures, 'desktop-triage')
         button(admin, '通过').click()
         admin.get_by_text('暂无待审核内容').wait_for()
         # No votes are required to bulk-confirm an ordinary new entry.
@@ -332,17 +350,23 @@ def web(browser, origin, captures, metrics):
         expect(member.locator('.release-actions a')).to_have_count(1)
         expect(member.locator('a[href*="archive=true"]')).to_have_count(0)
         expect(member.locator('.release-candidates')).to_have_count(0)
-        expect(member.get_by_role('button', name='替换到本机 Nonoka')).to_have_count(0)
+        expect(button(member, '一键替换到本机 Nonoka')).to_be_enabled()
+        expect(button(member, '替换到本机 Nonoka')).to_be_enabled()
+        expect(member.locator('.nonoka-bar')).to_contain_text('未找到知识库')
         expect(button(member, '合并到本机')).to_have_count(0)
         member.locator('.package-info summary').first.click()
-        capture(member, captures, 'phone-release')
+        capture(member, captures, 'desktop-release')
         checksum = member.locator('.package-info code').first.inner_text().split()[-1]
+        latest_link = member.get_by_role('link', name='校验并下载独立包', exact=True)
+        history_link = member.locator('.release-actions').get_by_role('link', name='知识库包', exact=True)
+        expect(latest_link).to_have_attribute('href', re.compile(r'^/api/releases/[^/]+/package$'))
+        expect(history_link).to_have_attribute('href', latest_link.get_attribute('href'))
         with member.expect_download() as info:
-            member.get_by_text('校验并下载独立包').click()
+            latest_link.click()
         package = info.value.path()
         assert sha256(package.read_bytes()).hexdigest() == checksum
         with member.expect_download() as history:
-            member.locator('.release-actions').get_by_role('link', name='知识库包', exact=True).click()
+            history_link.click()
         assert history.value.path().read_bytes() == package.read_bytes()
         with ZipFile(package) as z:
             assert {'common/云岸.md', 'common/校车.md'} <= set(z.namelist())
@@ -369,7 +393,7 @@ def web(browser, origin, captures, metrics):
         admin.locator('.rollback-items summary').click()
         expect(admin.locator('.rollback-items pre').first).to_contain_text('[天气] 雪')
         expect(admin.locator('.rollback-items pre').last).to_contain_text('[天气] 晴')
-        capture(admin, captures, 'web-compensation')
+        capture(admin, captures, 'desktop-compensation')
         admin.get_by_placeholder('回退原因').fill('隔离演示，确认还原合成场景')
         button(admin, '确认回退并生成版本').click()
         expect(admin.locator('.package-info')).to_have_count(3, timeout=30000)
@@ -399,15 +423,15 @@ def web(browser, origin, captures, metrics):
         button(author, '预览差异').click()
         author.get_by_text('全选可提交项').wait_for()
         expect(author.locator('.evidence')).to_contain_text('自制合成资料')
-        capture(author, captures, 'phone-reference')
+        capture(author, captures, 'desktop-reference')
         submit(author)
         open_review(member)
         expect(member.locator('.source')).to_contain_text('第 2 行')
         expect(member.locator('.pace span')).to_contain_text('已答 0 / 1')
-        capture(member, captures, 'phone-evidence')
+        capture(member, captures, 'desktop-evidence')
         verify_merge(admin, captures)
         assert not errors, errors
-        metrics['web'] = 'ok'
+        metrics['desktop_team'] = 'ok'
     except Exception:
         for i, page in enumerate(pages):
             print('page', i, page.locator('body').inner_text()[-600:])
@@ -524,8 +548,8 @@ def main():
                                          channel=None if args.executable else args.channel, headless=True,
                                          args=['--disable-background-networking'])
             try:
-                web(browser, origin, captures, metrics)
-                print('Browser passed', metrics, flush=True)
+                desktop_team(browser, origin, captures, metrics)
+                print('Desktop team UI passed', metrics, flush=True)
             finally:
                 browser.close()
             if args.desktop:

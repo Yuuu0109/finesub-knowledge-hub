@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { api, post, setCsrf, type User, type Notice, type TeamInfo, date } from "./api";
-import { desktop, forgetReviewSession, request, restoreReviewSession, saveReviewSession } from "./transport";
+import { forgetReviewSession, request, restoreReviewSession, saveReviewSession } from "./transport";
 import { redactDefaultServer } from "./server";
 import Icon from "./components/Icon.vue";
 import Brand from "./components/Brand.vue";
-import WelcomePanel from "./components/WelcomePanel.vue";
 import Modal from "./components/Modal.vue";
 import FormValidation from "./components/FormValidation.vue";
 import TeamAccessFields from "./components/TeamAccessFields.vue";
@@ -24,13 +23,12 @@ const user = ref<User | null>(null),
   people = ref<User[]>([]),
   settings = ref<any>({ name: "FineSub 知识库" }),
   notices = ref<Notice[]>([]);
-const home = desktop ? "local" : "entries";
+const home = "local";
 const loginOpen = ref(false);
 const asAdmin = ref(false);
 const savedAdminUsername = ref("");
 const connecting = ref(false);
-const loading = ref(!desktop),
-  loginBusy = ref(false),
+const loginBusy = ref(false),
   loginError = ref(""),
   username = ref(""),
   password = ref(""),
@@ -41,7 +39,6 @@ const loading = ref(!desktop),
   accessConfigured = ref(false),
   initialized = ref(true);
 const route = ref(location.hash.slice(2) || home),
-  sidebar = ref(false),
   noticeOpen = ref(false),
   globalSearch = ref(""),
   submittedSearch = ref(""),
@@ -51,7 +48,7 @@ const toastMessage = ref(""),
 let toastTimer: ReturnType<typeof setTimeout>,
   poll: ReturnType<typeof setInterval>;
 const routePath = computed(() => route.value.split("?")[0] || home);
-const editingLocal = computed(() => desktop && routePath.value === "local/edit");
+const editingLocal = computed(() => routePath.value === "local/edit");
 const editor = ref<{ canLeave: () => boolean }>();
 const routeQuery = computed(() => route.value.split("?").slice(1).join("?"));
 const page = computed(() => !user.value ? home : routePath.value.split("/")[0] || home),
@@ -63,10 +60,8 @@ const teamNav = [
   { id: "releases", label: "共享与同步", icon: "download" },
 ] as const;
 const nav = computed(() => [
-  ...(desktop ? [
-    { id: "local", label: "我的知识库", icon: "local" as const },
-    { id: "local/edit", label: "编辑知识库", icon: "edit" as const },
-  ] : []),
+  { id: "local", label: "我的知识库", icon: "local" as const },
+  { id: "local/edit", label: "编辑知识库", icon: "edit" as const },
   ...(user.value ? teamNav : []),
 ]);
 watch(user, value => emit("signedIn", !!value));
@@ -86,14 +81,13 @@ const title = computed(() => {
 });
 const unread = computed(() => notices.value.filter((n) => !n.read).length);
 function toast(message: string, error = false) {
-  toastMessage.value = desktop && error ? redactDefaultServer(message) : message;
+  toastMessage.value = error ? redactDefaultServer(message) : message;
   toastError.value = error;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (toastMessage.value = ""), 5500);
 }
 function go(target: string, id?: string, query?: string) {
   location.hash = "/" + target + (id ? "/" + id : "") + (query ? "?" + query : "");
-  sidebar.value = false;
 }
 function hashChanged() {
   if (editingLocal.value && editor.value && !editor.value.canLeave()) {
@@ -102,8 +96,7 @@ function hashChanged() {
   }
   route.value = location.hash.slice(2) || home;
 }
-function closeSidebar(event: KeyboardEvent) {
-  if (event.key === "Escape") sidebar.value = false;
+function focusSearch(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !event.altKey && !document.querySelector("dialog[open]")) {
     event.preventDefault();
     searchInput.value?.focus();
@@ -146,11 +139,10 @@ function clearAccount() {
   settings.value = { name: "FineSub 知识库" };
   people.value = [];
   toastMessage.value = "";
-  if (desktop) go(home);
+  go(home);
 }
 
 async function forgetSession(adminOnly = false) {
-  if (!desktop) return;
   try {
     await forgetReviewSession(adminOnly);
   } catch {
@@ -174,7 +166,6 @@ function setIdentity(result: { user: User; csrf: string }) {
   setCsrf(result.csrf);
 }
 async function saveSession(adminUsername = "") {
-  if (!desktop) return;
   savedAdminUsername.value = adminUsername;
   try {
     await saveReviewSession(adminUsername);
@@ -211,7 +202,7 @@ async function signIn() {
     loginError.value = (e as Error).message;
     password.value = "";
     // Both an incorrect admin password and a revoked member can return 401.
-    if (desktop && user.value && asAdmin.value && (e as { status?: number }).status === 401) {
+    if (user.value && asAdmin.value && (e as { status?: number }).status === 401) {
       const member = user.value;
       const response = await request("/auth/me", { signal: AbortSignal.timeout(15000) }).catch(() => null);
       if (user.value === member && response?.status === 401) await revokeSession();
@@ -238,10 +229,6 @@ async function signOut() {
     }
     go(home);
   } catch (e) {
-    if (!desktop) {
-      toast((e as Error).message, true);
-      return;
-    }
     clearAccount();
     toast(admin ? "已在本机退出管理员，联网后可恢复成员身份" : "已在本机退出，服务器暂时无法确认退出状态", true);
     await forgetSession(admin);
@@ -252,7 +239,7 @@ async function signOut() {
 async function revokeSession() {
   clearAccount();
   await forgetSession();
-  if (desktop) toast("登录已失效，请重新登录", true);
+  toast("登录已失效，请重新登录", true);
 }
 async function expired() {
   if (!user.value) return;
@@ -289,18 +276,11 @@ async function connect() {
   loginError.value = "";
   accessConfigured.value = false;
   try {
-    let restore = !desktop;
-    let adminUsername = "";
-    if (desktop) {
-      try {
-        const saved = await restoreReviewSession();
-        restore = !!saved;
-        adminUsername = saved?.adminUsername || "";
-      } catch {
-        toast("无法读取本机登录记录，请重新登录", true);
-      }
-      if (!restore && !loginOpen.value) return;
-    }
+    const saved = await restoreReviewSession().catch(() => {
+      toast("无法读取本机登录记录，请重新登录", true);
+      return null;
+    });
+    if (!saved && !loginOpen.value) return;
     const signal = AbortSignal.timeout(15000);
     const b = await api("/bootstrap", { signal });
     initialized.value = b.initialized;
@@ -310,32 +290,31 @@ async function connect() {
     if (teams.value.length && !teams.value.some((t) => t.slug === selectedTeam.value)) {
       selectedTeam.value = teams.value[0].slug;
     }
-    if (restore && (desktop || accessConfigured.value)) {
+    if (saved) {
       const response = await request("/auth/me", { signal });
       if (response.ok) {
         setIdentity(await response.json());
-        savedAdminUsername.value = adminUsername;
+        savedAdminUsername.value = saved.adminUsername || "";
         closeLogin();
         await refresh().catch((e) => toast(e.message, true));
         return;
       }
       if (response.status === 401) await forgetSession();
       else throw new Error("无法校验登录状态，请稍后重试");
-      if (desktop && !loginOpen.value) toast("登录已失效，请重新登录", true);
+      if (!loginOpen.value) toast("登录已失效，请重新登录", true);
     }
   } catch (e) {
     accessConfigured.value = false;
     loginError.value = (e as Error).message;
-    if (desktop && !loginOpen.value) toast(loginError.value, true);
+    if (!loginOpen.value) toast(loginError.value, true);
   } finally {
-    loading.value = false;
     connecting.value = false;
   }
 }
 
 onMounted(() => {
   window.addEventListener("hashchange", hashChanged);
-  window.addEventListener("keydown", closeSidebar);
+  window.addEventListener("keydown", focusSearch);
   window.addEventListener("session-expired", expired);
   void connect();
   poll = setInterval(() => {
@@ -350,56 +329,16 @@ onUnmounted(() => {
   clearInterval(poll);
   clearTimeout(toastTimer);
   window.removeEventListener("hashchange", hashChanged);
-  window.removeEventListener("keydown", closeSidebar);
+  window.removeEventListener("keydown", focusSearch);
   window.removeEventListener("session-expired", expired);
 });
 </script>
 <template>
-  <div v-if="loading" class="boot">
-    <span class="spinner"></span>正在打开知识库
-  </div>
-  <main v-else-if="!desktop && !user" class="entry-screen login-screen">
-    <div class="entry-layout">
-      <WelcomePanel />
-      <section class="entry-form login-form">
-        <div class="entry-form-content">
-          <span class="entry-symbol"><Icon name="key" :size="24" /></span>
-          <h2>进入知识库</h2>
-          <form v-if="accessConfigured" @input="loginError = ''" @submit.prevent="signIn">
-            <TeamAccessFields
-              v-model="passphrase"
-              v-model:team="selectedTeam"
-              :teams="teams"
-              :multi-team="multiTeam"
-              :busy="loginBusy"
-            />
-            <FormValidation :error="loginError" />
-            <button class="button primary full" :disabled="loginBusy">
-              <span v-if="loginBusy" class="spinner"></span>
-              {{ loginBusy ? "正在进入…" : "进入知识库"
-              }}<Icon v-if="!loginBusy" name="arrow" :size="18" />
-            </button>
-          </form>
-          <div v-else class="callout">
-            {{ loginError || "访问口令尚未设置，请联系管理员。" }}
-          </div>
-        </div>
-      </section>
-    </div>
-  </main>
-  <div v-else class="app-shell">
-    <div v-if="sidebar" class="sidebar-overlay" @click="sidebar = false"></div>
-    <aside id="app-navigation" class="sidebar" :class="{ expanded: sidebar }">
+  <div class="app-shell">
+    <aside id="app-navigation" class="sidebar">
       <div class="sidebar-header">
-        <button
-          class="brand-home"
-          :aria-label="desktop ? '返回我的知识库' : '返回团队知识库'"
-          @click="go(home)"
-        >
-          <Brand :subtitle="desktop ? 'Knowledge Hub' : ''" />
-        </button>
-        <button class="icon-button mobile-only" aria-label="关闭导航" @click="sidebar = false">
-          <Icon name="close" :size="18" />
+        <button class="brand-home" aria-label="返回我的知识库" @click="go(home)">
+          <Brand />
         </button>
       </div>
       <nav aria-label="主导航">
@@ -449,15 +388,6 @@ onUnmounted(() => {
     <div class="main-shell">
       <header class="topbar">
         <div class="topbar-title">
-          <button
-            class="icon-button mobile-only"
-            aria-label="打开导航"
-            aria-controls="app-navigation"
-            :aria-expanded="sidebar"
-            @click="sidebar = true"
-          >
-            <Icon name="menu" />
-          </button>
           <strong>{{ title }}</strong>
           <div v-if="editingLocal" id="editor-library-picker"></div>
         </div>
@@ -500,7 +430,7 @@ onUnmounted(() => {
           <Icon name="users" :size="16" />登录
         </button>
       </header>
-      <main v-if="desktop && page === 'local'" class="page" :class="{ 'editor-page': editingLocal }">
+      <main v-if="page === 'local'" class="page" :class="{ 'editor-page': editingLocal }">
         <LocalEditor v-if="editingLocal" ref="editor" />
         <LocalLibrary v-else />
       </main>
@@ -556,7 +486,7 @@ onUnmounted(() => {
           <button type="button" class="button primary" @click="connect">重新连接</button>
         </div>
       </div>
-      <form v-else class="account-login" :autocomplete="desktop ? 'off' : undefined" @input="loginError = ''" @submit.prevent="signIn">
+      <form v-else class="account-login" autocomplete="off" @input="loginError = ''" @submit.prevent="signIn">
         <template v-if="!user">
           <div class="tabs login-roles" role="group" aria-label="登录身份">
             <button type="button" :class="{ active: !asAdmin }" :aria-pressed="!asAdmin" :disabled="loginBusy" @click="chooseRole(false)">普通成员</button>
@@ -574,11 +504,11 @@ onUnmounted(() => {
         <p v-if="asAdmin && !initialized" class="callout">管理员尚未初始化</p>
         <template v-else-if="asAdmin">
           <label>管理员账号
-            <input v-model="username" :autocomplete="desktop ? 'off' : 'username'" :autofocus="!!user && !savedAdminUsername" required maxlength="80"
+            <input v-model="username" autocomplete="off" :autofocus="!!user && !savedAdminUsername" required maxlength="80"
               placeholder="输入管理员账号" :disabled="loginBusy" />
           </label>
           <label>密码
-            <input v-model="password" type="password" :autocomplete="desktop ? 'off' : 'current-password'"
+            <input v-model="password" type="password" autocomplete="off"
               :autofocus="!!user && !!savedAdminUsername" required maxlength="256"
               placeholder="输入管理员密码" :disabled="loginBusy" />
           </label>

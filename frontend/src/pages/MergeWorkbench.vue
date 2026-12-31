@@ -4,7 +4,6 @@ import { api, post, labels, type MergeSession, type MergeUnit } from "../api";
 import { useApp } from "../context";
 import FormValidation from "../components/FormValidation.vue";
 import NonokaExtract from "../components/NonokaExtract.vue";
-import { desktop } from "../transport";
 import { redactDefaultServer } from "../server";
 import {
   formatLLMSummary,
@@ -20,7 +19,7 @@ import {
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
 
-const { settings, go, toast } = useApp();
+const { go, toast } = useApp();
 // Older team servers predate these two eligibility flags.
 type WorkUnit = MergeUnit & { needs_manual_review?: boolean; can_auto_approve?: boolean };
 type UnitFilter = "manual" | "model" | "ready" | "all";
@@ -51,7 +50,6 @@ const titleHint = computed(() => {
   if (new Set(titles).size !== titles.length) return "各来源的词条名须不同，可以保留一个原名";
   return "";
 });
-const runnerProvider = ref<"codex" | "agy" | "openai_compat" | "gemini">("codex");
 const localConfig = ref<LocalConfigView | null>(null);
 const runnerState = ref<MergeRunnerState | null>(null);
 const runnerBusy = ref(false);
@@ -124,12 +122,6 @@ const categories = computed(() =>
 const pendingAiCount = computed(() =>
   units.value.filter((u) => u.status === "open" && ["pending", "leased", "failed"].includes(u.ai_status)).length,
 );
-const runnerCommand = computed(() => {
-  if (!active.value) return "";
-  const origin = location.origin.startsWith("http") ? location.origin : "http://127.0.0.1:8765";
-  const team = settings.value.slug || "default";
-  return `python scripts/local_runner.py cloud-sync --server ${origin} --team ${team} --session ${active.value.id} --provider ${runnerProvider.value}`;
-});
 
 async function loadSessions() {
   busy.value = true;
@@ -323,17 +315,7 @@ async function commitReady(autoApprove: boolean) {
   }
 }
 
-async function copyRunnerCmd() {
-  try {
-    await navigator.clipboard.writeText(runnerCommand.value);
-    toast("已复制本机执行命令");
-  } catch {
-    toast("复制失败，请手动选中复制", true);
-  }
-}
-
 async function loadDesktopLocal() {
-  if (!desktop) return;
   try {
     const [cfg, st] = await Promise.all([getLocalConfig(), getMergeRunnerState()]);
     localConfig.value = cfg;
@@ -342,7 +324,7 @@ async function loadDesktopLocal() {
 }
 
 async function startLocalMerge() {
-  if (!desktop || !active.value || runnerBusy.value) return;
+  if (!active.value || runnerBusy.value) return;
   runnerBusy.value = true;
   try {
     runnerState.value = await startMergeRunner(active.value.id);
@@ -354,7 +336,6 @@ async function startLocalMerge() {
 }
 
 async function stopLocalMerge() {
-  if (!desktop) return;
   try {
     runnerState.value = await stopMergeRunner();
   } catch (e) {
@@ -364,22 +345,20 @@ async function stopLocalMerge() {
 
 onMounted(() => {
   loadSessions();
-  if (desktop) {
-    loadDesktopLocal();
-    window.addEventListener("desktop-model-changed", loadDesktopLocal);
-    unsubscribeProgress = subscribeMergeProgress((st) => {
-      const wasRunning = !!runnerState.value?.running;
-      runnerState.value = st;
-      if (wasRunning && !st.running && active.value && st.sessionId === active.value.id) {
-        void openSession(active.value.id);
-      }
-    });
-  }
+  loadDesktopLocal();
+  window.addEventListener("desktop-model-changed", loadDesktopLocal);
+  unsubscribeProgress = subscribeMergeProgress((st) => {
+    const wasRunning = !!runnerState.value?.running;
+    runnerState.value = st;
+    if (wasRunning && !st.running && active.value && st.sessionId === active.value.id) {
+      void openSession(active.value.id);
+    }
+  });
 });
 
 onUnmounted(() => {
   unsubscribeProgress?.();
-  if (desktop) window.removeEventListener("desktop-model-changed", loadDesktopLocal);
+  window.removeEventListener("desktop-model-changed", loadDesktopLocal);
 });
 </script>
 
@@ -389,7 +368,6 @@ onUnmounted(() => {
       <h1>多源汇总</h1>
       <div class="tools">
         <NonokaExtract
-          v-if="desktop"
           :disabled="busy"
           :allow-merge="!!active && active.status !== 'committed'"
           @use="useExtractedSource"
@@ -492,63 +470,47 @@ onUnmounted(() => {
         </section>
 
         <section v-if="pendingAiCount || showRunStatus" class="panel block runner-box">
-          <template v-if="desktop">
-            <div class="runner-head">
-              <div class="runner-title">
-                <strong>本机模型汇总 · 待处理 {{ pendingAiCount }} 项</strong>
-                <span class="muted small-text mono-inline">{{ llmSummary }}</span>
-              </div>
-              <div class="tools">
-                <button type="button" class="button small" :disabled="activeRunHere" @click="openDesktopTools">
-                  模型设置
-                </button>
-                <button
-                  v-if="activeRunHere"
-                  type="button"
-                  class="button small"
-                  @click="stopLocalMerge"
-                >
-                  停止汇总
-                </button>
-                <button
-                  v-else
-                  type="button"
-                  class="button primary small"
-                  :disabled="busy || runnerBusy || !pendingAiCount || !!runnerState?.running"
-                  @click="startLocalMerge"
-                >
-                  {{ runnerBusy ? "启动中…" : "开始本机汇总" }}
-                </button>
-              </div>
+          <div class="runner-head">
+            <div class="runner-title">
+              <strong>本机模型汇总 · 待处理 {{ pendingAiCount }} 项</strong>
+              <span class="muted small-text mono-inline">{{ llmSummary }}</span>
             </div>
+            <div class="tools">
+              <button type="button" class="button small" :disabled="activeRunHere" @click="openDesktopTools">
+                模型设置
+              </button>
+              <button
+                v-if="activeRunHere"
+                type="button"
+                class="button small"
+                @click="stopLocalMerge"
+              >
+                停止汇总
+              </button>
+              <button
+                v-else
+                type="button"
+                class="button primary small"
+                :disabled="busy || runnerBusy || !pendingAiCount || !!runnerState?.running"
+                @click="startLocalMerge"
+              >
+                {{ runnerBusy ? "启动中…" : "开始本机汇总" }}
+              </button>
+            </div>
+          </div>
 
-            <div v-if="showRunStatus && runnerState" class="runner-status" role="status">
-              <div class="runner-progress-row">
-                <span v-if="runnerState.running" class="spinner"></span>
-                <span>{{ runnerState.message }}</span>
-                <span v-if="runnerState.completed || runnerState.failed || runnerState.repaired" class="runner-counts muted small-text">
-                  完成 {{ runnerState.completed }} 项
-                  <template v-if="runnerState.repaired"> · 自动修正 {{ runnerState.repaired }} 项</template>
-                  <template v-if="runnerState.failed"> · 失败 {{ runnerState.failed }} 项</template>
-                </span>
-              </div>
-              <p v-if="runnerState.error" class="form-error" role="alert">{{ redactDefaultServer(runnerState.error) }}</p>
+          <div v-if="showRunStatus && runnerState" class="runner-status" role="status">
+            <div class="runner-progress-row">
+              <span v-if="runnerState.running" class="spinner"></span>
+              <span>{{ runnerState.message }}</span>
+              <span v-if="runnerState.completed || runnerState.failed || runnerState.repaired" class="runner-counts muted small-text">
+                完成 {{ runnerState.completed }} 项
+                <template v-if="runnerState.repaired"> · 自动修正 {{ runnerState.repaired }} 项</template>
+                <template v-if="runnerState.failed"> · 失败 {{ runnerState.failed }} 项</template>
+              </span>
             </div>
-
-          </template>
-          <details v-else class="cli-fallback">
-            <summary>使用本机模型汇总（{{ pendingAiCount }} 项）</summary>
-            <div class="runner-head cli-row">
-              <select v-model="runnerProvider" aria-label="模型提供方">
-                <option value="codex">Codex CLI（订阅额度）</option>
-                <option value="agy">Antigravity CLI（订阅额度）</option>
-                <option value="openai_compat">本地 API Key（OpenAI 兼容）</option>
-                <option value="gemini">本地 API Key（Gemini）</option>
-              </select>
-              <button class="button small" @click="copyRunnerCmd">复制命令</button>
-            </div>
-            <code class="runner-cmd">{{ runnerCommand }}</code>
-          </details>
+            <p v-if="runnerState.error" class="form-error" role="alert">{{ redactDefaultServer(runnerState.error) }}</p>
+          </div>
         </section>
 
         <section v-if="units.length" class="panel block">
@@ -660,7 +622,6 @@ onUnmounted(() => {
 .source-options { grid-column: 1 / -1; }
 .source-options .tools { margin-top: 8px; }
 .unit-reasons { margin-top: 8px; }
-@media (max-width: 640px) { .source-file { grid-column: span 1; } }
 .source-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .runner-box { background: var(--surface-2); display: grid; gap: 12px; }
 .runner-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
@@ -669,11 +630,6 @@ onUnmounted(() => {
 .runner-status { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line-1); font-size: var(--text-xs); color: var(--ink-2); }
 .runner-progress-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .runner-counts { margin-left: auto; }
-.cli-fallback { border-top: 1px solid var(--line-1); padding-top: 8px; }
-.cli-fallback:only-child { border-top: 0; padding-top: 0; }
-.cli-fallback summary { padding: 2px 0; }
-.cli-row { margin: 8px 0; justify-content: flex-start; }
-.runner-cmd { display: block; padding: 10px 12px; background: var(--surface-1); border: 1px solid var(--line-1); border-radius: var(--r-sm); font-family: var(--font-mono); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .unit-filters { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .unit-filters .queue-tabs { margin: 0; }
 .unit-filters select { width: auto; max-width: 100%; }
@@ -686,12 +642,4 @@ onUnmounted(() => {
 .split-form label { display: grid; }
 .mono-editor { width: 100%; font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.55; }
 @media (max-width: 900px) { .merge-grid { grid-template-columns: 1fr; } }
-@media (max-width: 720px) {
-  .merge-workbench :deep(.page-heading),
-  .merge-workbench .panel-heading { flex-direction: column; align-items: flex-start; gap: 12px; }
-}
-@media (max-width: 640px) {
-  .source-form { grid-template-columns: 1fr; }
-  .source-file { grid-column: span 1; }
-}
 </style>

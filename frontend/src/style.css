@@ -47,7 +47,7 @@
   --green-700: #2f523d;
   /* 侧栏比画布深一档的纸色：同一张纸上的分区，靠罫线分界，而不是一块墨色板。 */
   --sidebar-bg: #f0ece5;
-  /* 深色面板：登录卡与档案页头。这两个是墨色板配浅色字，和侧栏用途不同，不能共用 token。 */
+  /* 档案页头使用深色背景，和侧栏分开设置。 */
   --panel-deep: #302a25;
 
   --amber-50: #fbf3e2;
@@ -732,8 +732,7 @@ form .entry-input:has([aria-invalid="true"]):focus-within {
   line-height: 1.8;
 }
 /* 加载态与空态同一高度，切换时页面不跳。 */
-.loading-state,
-.boot {
+.loading-state {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -741,9 +740,6 @@ form .entry-input:has([aria-invalid="true"]):focus-within {
   min-height: 240px;
   color: var(--ink-3);
   font-size: var(--text-sm);
-}
-.boot {
-  min-height: 100vh;
 }
 .spinner {
   display: inline-block;
@@ -993,9 +989,6 @@ form .entry-input:has([aria-invalid="true"]):focus-within {
 }
 .page-heading > .button {
   flex-shrink: 0;
-}
-.mobile-only {
-  display: none;
 }
 
 /* -------------------------------------------------------------- 工作台 */
@@ -2549,211 +2542,7 @@ blockquote {
   background: var(--surface-2);
 }
 
-/* -------------------------------------------------------- 桌面入口与登录 */
-.entry-screen {
-  min-height: 100vh;
-  min-height: 100dvh;
-  display: grid;
-  place-items: center;
-  padding: 40px;
-  background: var(--canvas);
-}
-.entry-layout {
-  width: min(1040px, 100%);
-  min-height: 640px;
-  display: grid;
-  grid-template-columns: 1.04fr 1fr;
-  border: 1px solid var(--line-1);
-  border-radius: var(--r-xl);
-  overflow: hidden;
-  background: var(--surface-1);
-  box-shadow: 0 20px 60px -30px rgba(29, 26, 22, 0.22);
-}
-.welcome-panel {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 36px 40px 28px;
-  background: var(--panel-deep);
-  color: #fbf7ee;
-  min-width: 0;
-}
-.welcome-panel .brand {
-  padding: 0;
-  color: #fbf7ee;
-}
-.welcome-panel .brand small {
-  color: #a8a196;
-}
-.welcome-copy {
-  padding: 52px 0 44px;
-}
-.welcome-kicker {
-  font-size: var(--text-xs);
-  letter-spacing: 0.12em;
-  color: #c9c1b6;
-}
-.welcome-copy h1 {
-  font-size: clamp(26px, 2.7vw, 34px);
-  font-weight: 600;
-  line-height: 1.6;
-  color: #fff;
-  margin: 16px 0 32px;
-  letter-spacing: 0.02em;
-}
-.welcome-copy h1 > span {
-  color: #f2a66e;
-}
-.proof-sheet {
-  background: #faf8f3;
-  color: var(--ink-1);
-  border-radius: 10px;
-  padding: 22px 26px;
-  transform: rotate(-3deg);
-  box-shadow: 6px 8px 0 rgba(255, 255, 255, 0.08);
-  margin: 0 8px 0 2px;
-}
-.proof-sheet-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding-bottom: 14px;
-  border-bottom: 1px solid #e1dbd1;
-  color: var(--ink-3);
-  font-size: var(--text-xs);
-  letter-spacing: 0.08em;
-}
-.proof-word {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 22px 0 10px;
-}
-.proof-word > span {
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-  letter-spacing: 0.22em;
-}
-.proof-word strong {
-  font-family: var(--font-display);
-  font-weight: 600;
-  font-size: var(--text-3xl);
-  letter-spacing: 0.13em;
-}
-.proof-sheet p {
-  font-size: var(--text-md);
-  letter-spacing: 0.08em;
-}
-.proof-highlight {
-  border-bottom: 2px solid #df8a45;
-  padding-bottom: 3px;
-}
-.proof-sheet-bottom {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-xs);
-  color: var(--green-600);
-  padding-top: 26px;
-}
-.proof-rule {
-  height: 1px;
-  flex: 1;
-  background: #e1dbd1;
-  margin-right: 12px;
-}
-.welcome-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: var(--text-xs);
-  color: #b5aca0;
-  letter-spacing: 0.04em;
-}
-.entry-form {
-  --control-h: 46px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: 40px 52px 24px;
-  min-width: 0;
-}
-.entry-form-content {
-  margin: auto 0;
-  padding: 32px 0;
-}
-.entry-symbol {
-  width: 48px;
-  height: 48px;
-  background: var(--brand-50);
-  color: var(--brand-600);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--brand-100);
-  border-radius: 14px;
-  margin-bottom: 28px;
-}
-.entry-form h2 {
-  font-family: var(--font-display);
-  font-size: var(--text-page);
-  font-weight: 600;
-  line-height: 1.5;
-  margin: 0 0 10px;
-}
-.entry-form .muted {
-  font-size: var(--text-sm);
-}
-.entry-form form {
-  margin-top: 32px;
-}
-.entry-form form > label {
-  margin-bottom: 10px;
-}
-.entry-form form > select {
-  width: 100%;
-  margin-bottom: 18px;
-}
-.input-hint {
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-  margin-top: 8px;
-}
-.entry-form .form-error {
-  margin: 12px 0 0;
-}
-.entry-form .button {
-  margin-top: 22px;
-  justify-content: flex-start;
-  padding: 12px 16px;
-}
-.entry-form .button > svg {
-  margin-left: auto;
-}
-.entry-form .button .spinner {
-  border-color: rgba(255, 255, 255, 0.3);
-  border-top-color: #fff;
-}
-.entry-note {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 22px;
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-  line-height: 1.7;
-}
-.entry-form-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border-top: 1px solid var(--line-1);
-  padding-top: 20px;
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-}
+/* -------------------------------------------------------- 桌面标题栏 */
 .desktop-connected {
   --app-top: var(--desktop-bar-h);
 }
@@ -2856,9 +2645,7 @@ blockquote {
   background: var(--red-600);
   color: var(--surface-1);
 }
-.desktop-connected .app-shell,
-.desktop-connected .entry-screen,
-.desktop-connected .boot {
+.desktop-connected .app-shell {
   min-height: calc(100dvh - var(--app-top));
 }
 
@@ -2916,9 +2703,6 @@ blockquote {
   }
 }
 @media (max-width: 1000px) {
-  .global-search {
-    display: none;
-  }
   .dashboard-columns {
     grid-template-columns: 1fr;
   }
@@ -2964,162 +2748,6 @@ blockquote {
   }
   .topbar-actions {
     gap: 10px;
-  }
-}
-@media (max-width: 760px) {
-  .app-shell {
-    --topbar-h: 58px;
-  }
-  .sidebar {
-    transform: translateX(-100%);
-    visibility: hidden;
-    transition: transform 0.2s;
-    width: 236px;
-  }
-  .sidebar.expanded {
-    transform: translateX(0);
-    visibility: visible;
-  }
-  .sidebar-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(10, 20, 35, 0.45);
-    z-index: 19;
-  }
-  .main-shell {
-    margin-left: 0;
-    width: 100%;
-  }
-  .mobile-only {
-    display: inline-flex;
-  }
-  .topbar {
-    padding: 0 14px;
-  }
-  .topbar-title {
-    gap: 8px;
-  }
-  .role-chip {
-    padding-left: 10px;
-  }
-  .topbar-actions {
-    gap: 4px;
-  }
-  .page {
-    padding: 20px 16px;
-  }
-  .page-heading {
-    align-items: flex-start;
-    margin-bottom: 20px;
-    gap: 14px;
-  }
-  .metrics {
-    gap: 12px;
-    margin-bottom: 20px;
-  }
-  .metrics > button {
-    padding: 16px 18px;
-    gap: 8px;
-  }
-  .metrics strong {
-    font-size: var(--text-2xl);
-  }
-  .dashboard-side {
-    grid-template-columns: 1fr;
-  }
-  .panel-heading {
-    padding: 16px;
-  }
-  .entry-preview {
-    padding: 15px 16px;
-    gap: 12px;
-  }
-  .entry-preview .review-count {
-    display: none;
-  }
-  .workflow-note {
-    padding: 20px;
-  }
-  .filter-bar {
-    padding: 14px;
-    gap: 10px;
-  }
-  .search-field {
-    width: 100%;
-    max-width: none;
-    flex-basis: 100%;
-  }
-  .filter-bar select {
-    flex: 1;
-  }
-  .pagination {
-    padding: 12px 14px;
-  }
-  .table-subtitle {
-    max-width: 240px;
-  }
-  .document-toolbar {
-    padding: 0 16px;
-  }
-  .document-toolbar .tabs {
-    gap: 20px;
-  }
-  .markdown {
-    padding: 20px;
-    font-size: var(--text-md);
-  }
-  .markdown h1 {
-    font-size: var(--text-xl);
-  }
-  .review-top {
-    margin-bottom: 18px;
-  }
-  .review-heading {
-    align-items: flex-start;
-  }
-  .review-heading > .badge {
-    margin-top: 8px;
-  }
-  .source-assets {
-    padding: 16px;
-  }
-  .import-summary {
-    padding: 16px 12px;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
-  }
-  .import-table td,
-  .import-table th {
-    padding: 12px 14px;
-  }
-  .release-card {
-    padding: 16px;
-  }
-  .release-candidates .panel-heading {
-    align-items: flex-start;
-  }
-  .release-candidates .content-pad {
-    padding: 16px;
-  }
-  .settings-form {
-    padding: 20px;
-  }
-  .modal-body {
-    padding: 18px;
-  }
-  .modal-header {
-    padding: 11px 12px 11px 18px;
-  }
-  .toast {
-    bottom: 16px;
-    width: max-content;
-    max-width: 92vw;
-  }
-  .import-detail .toolbar {
-    flex-wrap: wrap;
-  }
-  .review-heading .inline-meta {
-    flex-wrap: wrap;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -3557,128 +3185,6 @@ blockquote {
   }
   .profile-columns {
     grid-template-columns: 1fr;
-  }
-}
-@media (max-width: 760px) {
-  .profile-hero {
-    padding: 22px;
-  }
-  .profile-identity {
-    gap: 16px;
-  }
-  .profile-monogram {
-    width: 60px;
-    height: 60px;
-    font-size: var(--text-3xl);
-  }
-  .profile-hero h1 {
-    font-size: var(--text-2xl);
-  }
-  .profile-facts {
-    grid-template-columns: 1fr 1fr;
-  }
-  .kb-grid {
-    grid-template-columns: 1fr;
-    padding: 16px;
-  }
-  .kb-card p {
-    -webkit-line-clamp: 3;
-  }
-  .timeline {
-    padding: 16px;
-  }
-  .segment-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 1000px) {
-  .entry-screen {
-    padding: 28px;
-  }
-  .entry-layout {
-    min-height: 580px;
-  }
-  .welcome-panel {
-    padding: 28px;
-  }
-  .entry-form {
-    padding: 28px 32px 22px;
-  }
-  .welcome-copy {
-    padding: 36px 0;
-  }
-  .welcome-copy h1 {
-    font-size: var(--text-3xl);
-  }
-  .proof-sheet {
-    padding: 20px;
-  }
-}
-@media (max-width: 760px) {
-  .entry-screen {
-    padding: 20px;
-  }
-  .entry-layout {
-    grid-template-columns: 1fr;
-    min-height: 0;
-    width: min(460px, 100%);
-    border-radius: 18px;
-  }
-  .welcome-panel {
-    padding: 24px;
-  }
-  .welcome-copy {
-    padding: 24px 0 0;
-  }
-  .welcome-copy h1 {
-    font-size: var(--text-page);
-    line-height: 1.5;
-    margin: 8px 0 0;
-  }
-  .welcome-copy h1 br {
-    display: none;
-  }
-  .welcome-kicker,
-  .proof-sheet,
-  .welcome-footer {
-    display: none;
-  }
-  .entry-form {
-    padding: 28px 24px 22px;
-  }
-  .entry-form-content {
-    padding: 0 0 28px;
-  }
-  .entry-symbol {
-    display: none;
-  }
-  .entry-form form {
-    margin-top: 24px;
-  }
-}
-@media (max-height: 740px) and (min-width: 761px) {
-  .entry-screen {
-    padding: 24px;
-  }
-  .entry-layout {
-    min-height: 540px;
-  }
-  .welcome-copy {
-    padding: 26px 0;
-  }
-  .welcome-copy h1 {
-    margin: 12px 0 24px;
-    font-size: var(--text-3xl);
-  }
-  .proof-sheet {
-    padding: 18px 22px;
-  }
-  .proof-word {
-    padding-top: 16px;
-  }
-  .entry-form-content {
-    padding: 20px 0;
   }
 }
 @media (min-width: 1650px) {

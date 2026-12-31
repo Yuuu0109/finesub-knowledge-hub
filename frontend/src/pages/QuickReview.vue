@@ -110,7 +110,7 @@ function hotkey(e: KeyboardEvent) {
     e.metaKey ||
     e.altKey ||
     busy.value ||
-    document.querySelector("dialog[open], .sidebar-overlay") ||
+    document.querySelector("dialog[open]") ||
     (e.target as HTMLElement)?.closest(
       "input,textarea,select,[contenteditable=true]",
     )
@@ -383,35 +383,5 @@ kbd {
 }
 .finish p {
   margin-bottom: 22px;
-}
-@media (max-width: 760px) {
-  .deck {
-    margin: 0;
-  }
-  .deck-head {
-    margin-bottom: 14px;
-  }
-  .pace,
-  .sheet,
-  .answers {
-    padding: 14px;
-  }
-  .answers {
-    position: sticky;
-    bottom: 0;
-    gap: 7px;
-    padding-bottom: calc(14px + env(safe-area-inset-bottom));
-  }
-  .answers .button {
-    padding: 4px;
-    font-size: var(--text-md);
-    min-height: 50px;
-  }
-  .hint {
-    text-align: left;
-  }
-  kbd {
-    display: none;
-  }
 }
 </style>

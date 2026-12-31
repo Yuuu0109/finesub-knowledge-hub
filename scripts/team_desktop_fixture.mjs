@@ -17,6 +17,11 @@ function click(label, scope = document) {
   el.click();
 }
 const navigate = label => click(label, $("#app-navigation"));
+async function openReview() {
+  navigate("团队知识库");
+  await waitFor(() => $('button[aria-label="刷新知识条目"]:enabled'), "library");
+  click("改动审核");
+}
 function upload(contents) {
   const input = $('.contribute input[type="file"]');
   const dt = new DataTransfer();
@@ -36,14 +41,12 @@ async function checkDesktop({origin, gate, doc}) {
   await Promise.resolve();
   click("登录", $(".account-login"));
   await waitFor(() => $(".server-status"), "connected");
-  navigate("团队知识库");
-  await waitFor(() => $(".library-heading"), "library");
-  click("改动审核");
+  await openReview();
   await waitFor(() => $(".sheet h2")?.textContent === "海松", "card");
   if (!crypto?.subtle || document.documentElement.scrollWidth > innerWidth)
     throw Error("WebCrypto or layout");
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
-  await waitFor(() => $(".pace span")?.textContent.includes("已答 1"), "answer");
+  await waitFor(() => $(".pace span")?.textContent.includes("已答 1") && $(".pace button:enabled"), "answer");
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
   await waitFor(() => $(".pace span")?.textContent.includes("已答 0"), "undo");
   navigate("整理与合并");
@@ -63,7 +66,5 @@ async function checkDesktop({origin, gate, doc}) {
   navigate("共享与同步");
   await waitFor(() => $(".team-version a")?.textContent.includes("校验并下载独立包"), "release");
   // Last request is issued only after verifying that the release link rendered.
-  navigate("团队知识库");
-  await waitFor(() => $(".library-heading"), "library");
-  click("改动审核");
+  await openReview();
 }

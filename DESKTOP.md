@@ -2,11 +2,11 @@
 
 Windows 客户端用 MyGo 0.7.1 和系统 WebView2 运行 Vue 界面。可以离线管理本机知识库。需要共享时再连接团队服务器。桌面端没有内置 Python 解释器或 FineSub 引擎。操作 SQLite 时使用本机 Nonoka X 的配套运行环境。详细步骤见[协作指南](TEAM_REVIEW.md)。
 
-Windows 客户端固定连接内置团队服务器。界面不显示服务器地址，旧版保存的自定义地址不再生效。网页和桌面端的会话相互独立，FineSub 原生共享库仍需单独配置。
+Windows 客户端固定连接内置团队服务器。界面不显示服务器地址，旧版保存的自定义地址不再生效。FineSub 原生共享库仍需单独配置。
 
 ## 云服务器
 
-继续使用项目根目录的 Compose 部署 FastAPI、worker 和 PostgreSQL，并通过 HTTPS 域名访问。参见 [README](README.md#postgresql--docker-部署)。`COOKIE_SECURE=true`，数据库无需开放公网端口。服务器域名根路径须提供 `/api/*`，首版不支持子路径部署。
+使用项目根目录的 Compose 部署 FastAPI、worker 和 PostgreSQL。客户端通过 HTTPS 访问团队 API，界面资源内嵌在桌面程序中。参见 [README](README.md#postgresql--docker-部署)。`COOKIE_SECURE=true`，数据库无需开放公网端口。服务器根路径须提供 `/api/*`，可通过 `/api/health` 检查 API 和数据库连接。
 
 桌面版通过 MyGo 的 fetch 插件发起请求：真正发出请求的是 Go 侧，它持共享 cookie jar、不跟随重定向、可读全部响应头，因此沿用服务端会话 Cookie、管理员权限和 CSRF 校验。无需添加跨域白名单，也无需将 Cookie 改成 `SameSite=None`。Cookie 由 Go 侧管理，不通过前端读取；不要复制或发布应用缓存目录。客户端只能请求 HTTPS API（本机调试允许 HTTP 回环地址），禁止跟随 API 重定向。界面由 Go 侧注册的 `mygo://` handler 提供，这是附加 CSP 的唯一办法——MyGo 自身没有 CSP 配置项。
 
@@ -43,7 +43,7 @@ Windows 客户端固定连接内置团队服务器。界面不显示服务器地
 
 ### 管理本地知识库
 
-打开「我的知识库」，在「已保存的知识库」旁点击「管理本地知识库」。名称下方只显示本机保存时间。同名知识库用序号区分。右侧显示原始版和本地版合计占用的空间。可按名称或占用排序，展开「存放位置」查看目录。Nonoka X 工作库、浏览器缓存和导出的 ZIP 不计入这里。
+打开「我的知识库」，在「已保存的知识库」旁点击「管理本地知识库」。名称下方只显示本机保存时间。同名知识库用序号区分。右侧显示原始版和本地版合计占用的空间。可按名称或占用排序，展开「存放位置」查看目录。Nonoka X 工作库、WebView2 缓存和导出的 ZIP 不计入这里。
 
 - 点击名称旁的铅笔图标打开「重命名知识库」，只修改本机显示名称。个人库和正在使用的知识库也可以改名。改名不影响云端名称、文件夹或知识库内容，更新同一知识库时保留自定义名称。
 - 「一键清理」仅选择当前未使用、没有本地改动并通过校验的团队知识库。确认前会列出清理范围和预计释放空间。
@@ -60,17 +60,19 @@ Windows 客户端固定连接内置团队服务器。界面不显示服务器地
 
 ## Windows 开发与打包
 
-桌面端从 [frontend/src/server.ts](frontend/src/server.ts) 的 `DEFAULT_SERVER` 读取团队服务器地址。地址变化时，维护者需修改该常量，重新构建并发布桌面版。请使用 HTTPS 站点根地址，不要附带 `/api`、账号、密码、查询参数或片段。调试本机后端时，可先启动 API 和 worker，再用浏览器访问本机站点。
+桌面端从 [frontend/src/server.ts](frontend/src/server.ts) 的 `DEFAULT_SERVER` 读取团队服务器地址。地址变化时，维护者需修改该常量，重新构建并发布桌面版。发布时使用 HTTPS 服务器根地址，不要附带 `/api`、账号、密码、查询参数或片段。调试本机服务时，先[启动 API 和 worker](README.md#本机启动团队服务)，在调试构建中将 `DEFAULT_SERVER` 设为 `http://127.0.0.1:8765`。默认客户端不会自动连接本机服务。
 
 本机轻量方案：使用仓库现有 GitHub Actions 的 **Windows desktop build**。Go 工具链、mygo CLI 和编译缓存由 Windows 云端 runner 提供，本机只需下载最终免安装 EXE；修改代码时可以仅运行 Node/Go 检查。构建与公开发布分开，Actions 不会自动创建 Release。
 
-桌面端和网页端的图标均由 [icon.png](frontend/src/assets/icons/icon.png)（1024×1024）生成。MyGo 构建时读取这张 PNG，自动生成 16、24、32、48、64、128、256 像素的图标并写入 EXE。
+桌面端图标由 [icon.png](frontend/src/assets/icons/icon.png)（1024×1024）生成。MyGo 构建时读取这张 PNG，自动生成 16、24、32、48、64、128、256 像素的图标并写入 EXE。
 
-侧栏和欢迎页共用 `frontend/public/favicon.png`（128×128）。浏览器标签页还使用 `frontend/public/favicon.ico`，与图标目录下的 `icon.ico` 保持一致。替换图片时，将 `frontend/index.html` 和 `Brand.vue` 中的缓存标记更新为 `icon.png` 的 SHA-256 前八位。旧版原稿 `mika-source.png` 和 `source.svg` 仅作留存。
+侧栏使用 `frontend/public/favicon.png`（128×128）。替换图片时，将 `Brand.vue` 和内嵌页面中对应的缓存标记更新为 `icon.png` 的 SHA-256 前八位。旧版原稿 `mika-source.png` 和 `source.svg` 仅作留存。
 
 需要 Node.js 22.12+、pnpm 11 和 Go 1.27.3（`desktop/go.mod` 声明；`GOTOOLCHAIN=auto` 时自动获取）。**不再需要 Rust、MSVC 和 Visual Studio C++ Build Tools**。签名发布还需要 mygo CLI 0.7.1，用户侧仍需 WebView2 Runtime。
 
-在仓库根目录运行：
+桌面界面依赖 MyGo 提供的窗口和本机服务。Vite 只提供开发资源，团队请求由 Go 发出。前端依赖使用 [hoisted 布局](frontend/pnpm-workspace.yaml)，避免 Windows 未启用开发者模式时创建符号链接失败。
+
+在仓库根目录运行以下命令。
 
 ```powershell
 pnpm --dir frontend install --frozen-lockfile

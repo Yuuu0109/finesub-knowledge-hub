@@ -543,19 +543,4 @@ footer {
   justify-content: space-between;
   border-top: 1px solid var(--line-1);
 }
-@media (max-width: 620px) {
-  .block {
-    padding: 14px;
-  }
-  .field-grid {
-    display: block;
-  }
-  .line .button,
-  footer .button {
-    min-height: 44px;
-  }
-  footer {
-    padding-bottom: calc(12px + env(safe-area-inset-bottom));
-  }
-}
 </style>

@@ -1,7 +1,6 @@
 import { call, on } from "mygo-runtime";
 import type { Release } from "./api";
 import { DEFAULT_SERVER } from "./server";
-import { desktop } from "./transport";
 
 export type LLMProviderId = "codex" | "agy" | "openai_compat" | "gemini" | "anthropic";
 
@@ -116,7 +115,6 @@ export function formatLLMSummary(llm?: LocalLLMConfigView | null): string {
 }
 
 export function openDesktopTools(): void {
-  if (!desktop) return;
   window.dispatchEvent(new Event("open-desktop-tools"));
 }
 

@@ -86,8 +86,7 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
   };
 
   try {
-    const { request, scopedDraftKey, desktop, saveDesktopDownload } = await import("../src/transport.ts");
-    assert.equal(desktop, true, "the MyGo runtime must make the transport choose the desktop path");
+    const { request, scopedDraftKey, saveDesktopDownload } = await import("../src/transport.ts");
     const form = new FormData();
     form.append("files", new Blob(["知识正文"], { type: "text/markdown" }), "知识.md");
     const response = await request("/imports", { method: "POST", headers: { "X-CSRF-Token": "test-csrf" }, body: form });
@@ -124,20 +123,5 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
     assert.equal(scopedDraftKey("same-user-and-entry"), DEFAULT_SERVER + ":same-user-and-entry");
   } finally {
     delete (globalThis as any).mygo;
-  }
-});
-
-test("a browser does not take the desktop path", async () => {
-  // A separate process check is unnecessary: `desktop` is computed once from
-  // the runtime that exists when the module loads, and the desktop test above
-  // already proves the MyGo runtime selects the Go path. This asserts the
-  // inverse for a page without the runtime.
-  const saved = (globalThis as any).mygo;
-  delete (globalThis as any).mygo;
-  try {
-    const { isMyGo } = await import("mygo-runtime");
-    assert.equal(isMyGo(), false);
-  } finally {
-    (globalThis as any).mygo = saved;
   }
 });

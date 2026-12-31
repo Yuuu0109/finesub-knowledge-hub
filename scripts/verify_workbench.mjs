@@ -1,15 +1,15 @@
 // Run against a newly created, loopback-only database; never accepts a service URL.
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import assert from 'node:assert/strict';
 import { checkCompactActions, checkNumericFont } from './ui_assertions.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const root = resolve(import.meta.dirname, '..');
+const root = resolve(import.meta.dirname, '..'), dist = join(root, 'frontend/dist');
 await mkdir(join(root, 'test-results'), { recursive: true });
 const evidence = await mkdtemp(join(root, 'test-results', 'workbench-'));
 const server = createServer();
@@ -21,7 +21,8 @@ const passphrase = randomUUID(), password = randomUUID();
 const python = process.env.REVIEW_TEST_PYTHON || join(root, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
 const child = spawn(python, [join(root, 'scripts/workbench_fixture.py')], { cwd: root, windowsHide: true,
   env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONUNBUFFERED: '1', COOKIE_SECURE: 'false', REVIEW_DATA_DIR: evidence,
-    REVIEW_TEST_PORT: String(port), REVIEW_TEST_PASSPHRASE: passphrase, REVIEW_TEST_PASSWORD: password }, stdio: ['ignore', 'pipe', 'pipe'] });
+    REVIEW_TEST_PORT: String(port), REVIEW_TEST_PASSPHRASE: passphrase, REVIEW_TEST_PASSWORD: password }, stdio: ['pipe', 'pipe', 'pipe'] });
+const closed = new Promise(resolve => child.once('close', resolve));
 let logs = ''; child.stderr.on('data', d => logs += d); child.stdout.on('data', d => logs += d);
 let browser, page;
 const checks = [], errors = [], responses = [];
@@ -42,25 +43,58 @@ try {
     executablePath: process.env.PLAYWRIGHT_EXECUTABLE,
     channel: process.env.PLAYWRIGHT_CHANNEL,
   });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' });
+  await context.addInitScript({ path: join(root, 'scripts/desktop_test_bridge.js') });
+  await context.route('**/*', async route => {
+    const { origin, pathname } = new URL(route.request().url());
+    if (origin !== base) {
+      errors.push('Unexpected request outside fixture: ' + origin);
+      return route.abort();
+    }
+    if (pathname.startsWith('/api/')) return route.continue();
+    if (pathname === '/') {
+      // RestoreReviewSession discards the administrator cookie on every
+      // fresh document, retaining the member cookie and remembered username.
+      await context.clearCookies({ name: 'review_session' });
+      return route.fulfill({ path: join(dist, 'index.html') });
+    }
+    if (/^\/(assets\/[\w.-]+\.[\w]+|favicon\.png)$/.test(pathname))
+      return route.fulfill({ path: join(dist, pathname) });
+    return route.abort();
+  });
   page = await context.newPage();
   page.setDefaultTimeout(10000);
   const button = name => page.getByRole('button', { name, exact: true });
+  async function signInAdmin(restored = false) {
+    await button('管理员登录').click();
+    const dialog = page.getByRole('dialog', { name: '管理员登录' });
+    const username = dialog.getByLabel('管理员账号', { exact: true });
+    if (restored) assert.equal(await username.inputValue(), 'review-test-admin');
+    else await username.fill('review-test-admin');
+    await dialog.getByLabel('密码', { exact: true }).fill(password);
+    await dialog.getByRole('button', { name: '登录', exact: true }).click();
+    await button('管理设置').waitFor();
+  }
+  async function reloadAsAdmin() {
+    const url = page.url();
+    await page.reload();
+    await signInAdmin(true);
+    assert.equal(page.url(), url);
+  }
   page.on('pageerror', e => errors.push(e.message));
   page.on('response', r => { if (r.url().includes('/api/')) responses.push([r.status(), r.url()]); });
   await page.goto(base);
+  await button('登录').click();
   await page.getByLabel('访问口令', { exact: true }).waitFor();
   await capture('login-desktop.png');
   await page.getByLabel('访问口令', { exact: true }).fill(passphrase);
-  await page.getByRole('button', { name: '进入知识库', exact: true }).click();
-  await page.getByRole('button', { name: '管理员登录', exact: true }).click();
-  await page.getByLabel('管理员账号', { exact: true }).fill('review-test-admin');
-  await page.getByLabel('密码', { exact: true }).fill(password);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await button('管理设置').waitFor();
+  await page.getByRole('dialog', { name: '登录' }).getByRole('button', { name: '登录', exact: true }).click();
+  await button('团队知识库').click();
+  await page.getByRole('heading', { name: '知识条目', exact: true }).waitFor();
+  await signInAdmin();
   await page.getByRole('heading', { name: '知识条目', exact: true }).waitFor();
   await capture('library-desktop.png');
-  checks.push('成员进入与管理员登录均保留知识库首页');
+  checks.push('桌面登录后进入团队知识库，切换管理员后保留当前页面');
   await button('整理与合并').click();
   await button('导入批次').click();
   await button('新建导入').click();
@@ -102,7 +136,7 @@ try {
     } finally { Storage.prototype.setItem = setItem; }
   }), false);
   await page.evaluate(() => sessionStorage.clear());
-  await page.reload();
+  await reloadAsAdmin();
   await button('编辑').click();
   assert.match(await page.getByLabel('Markdown 正文').inputValue(), /草稿来源补充/);
   assert.equal(await button('通过').isDisabled(), true);
@@ -115,7 +149,7 @@ try {
   await button('保存新版本').click();
   await page.getByText('内容已被其他管理员修改，请刷新后合并', { exact: true }).waitFor();
   assert.match(await page.getByLabel('Markdown 正文').inputValue(), /草稿来源补充/);
-  await page.reload();
+  await reloadAsAdmin();
   await button('编辑').click();
   await button('覆盖继续').waitFor();
   assert.equal(await button('保存新版本').isDisabled(), true);
@@ -130,7 +164,7 @@ try {
   await button('丢弃').click();
   await discard.getByRole('button', { name: '确认丢弃' }).click();
   assert.match(await page.getByLabel('Markdown 正文').inputValue(), /并行修订/);
-  await page.reload();
+  await reloadAsAdmin();
   await button('编辑').click();
   assert.doesNotMatch(await page.getByLabel('Markdown 正文').inputValue(), /草稿来源补充/);
   checks.push('丢弃修改默认聚焦取消，回车保留草稿，明确确认后恢复当前版本且刷新不再载入原草稿');
@@ -165,30 +199,33 @@ try {
   await page.getByLabel('版本名称').fill('审核流程验收发布');
   await capture('publish-dialog.png');
   await page.getByRole('button', { name: '确认并生成发布包' }).click();
-  await page.getByRole('link', { name: '知识库包', exact: true }).waitFor({ timeout: 15000 });
+  const packageLink = page.getByRole('link', { name: '知识库包', exact: true });
+  await packageLink.waitFor({ timeout: 15000 });
+  assert.match(await packageLink.getAttribute('href'), /^\/api\/releases\/[^/]+\/download$/);
   const download = page.waitForEvent('download');
-  await page.getByRole('link', { name: '知识库包', exact: true }).click();
-  await (await download).saveAs(join(evidence, 'review-release.zip'));
-  checks.push('发布条件检查、worker 生成正式包、真实下载');
+  await packageLink.click();
+  const zip = join(evidence, 'review-release.zip');
+  await (await download).saveAs(zip);
+  const digest = createHash('sha256').update(await readFile(zip)).digest('hex');
+  assert.equal(digest, await page.locator('.package-info code').first().textContent());
+  checks.push('发布条件检查、worker 生成正式包，桌面保存桥收到的文件与发布校验值一致');
   await page.goto(base + '/#/dashboard');
   await page.getByRole('heading', { name: '待审核', exact: true }).waitFor();
   await page.locator('.filters').waitFor();
   await page.locator('.toast').waitFor({ state: 'hidden' });
   await capture('dashboard-desktop.png');
-  for (const width of [900, 390, 320]) {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto(firstUrl);
-    await page.locator('.review-heading h1').waitFor();
-    await checkCompactActions(page.locator('.review-top'));
-    await capture(`review-${width}.png`);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `overflow at ${width}px`);
-    await page.locator('.decision-panel').waitFor();
-    await page.getByLabel('切换版本').waitFor();
-    await button('对比').click();
-    await page.getByLabel('对比版本').selectOption('published');
-    await capture(`review-${width}-versions.png`);
-  }
-  checks.push('旧工作台链接、1440 / 900 / 390 / 320 像素布局、紧凑按钮及窄屏对比版本');
+  await page.setViewportSize({ width: 900, height: 640 });
+  await page.goto(firstUrl);
+  await page.locator('.review-heading h1').waitFor();
+  await checkCompactActions(page.locator('.review-top'));
+  await capture('review-900.png');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'overflow at 900px');
+  await page.locator('.decision-panel').waitFor();
+  await page.getByLabel('切换版本').waitFor();
+  await button('对比').click();
+  await page.getByLabel('对比版本').selectOption('published');
+  await capture('review-900-versions.png');
+  checks.push('旧工作台链接、1440 × 1000 和 900 × 640 桌面布局、紧凑按钮及对比版本');
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(base + '/#/settings');
   await page.getByLabel('导出兼容规则').waitFor();
@@ -197,7 +234,7 @@ try {
   assert.match(await profile.textContent(), /FineSub 0\.5\.1 · schema 5/);
   await profile.selectOption('finesub-0.6.0');
   await Promise.all([page.waitForResponse(r => r.url().endsWith('/api/settings') && r.request().method() === 'PUT' && r.status() === 200), page.getByRole('button', { name: '保存设置', exact: true }).click()]);
-  await page.reload();
+  await reloadAsAdmin();
   await page.getByLabel('导出兼容规则').waitFor();
   assert.equal(await page.getByLabel('导出兼容规则').inputValue(), 'finesub-0.6.0');
   await capture('schema6-settings.png');
@@ -228,17 +265,18 @@ try {
   await capture('schema6-review.png');
   checks.push('schema 5/6 设置、刷新持久化、新版事实短句上传/修订/裁决');
   assert.deepEqual(errors, []);
-  await writeFile(join(evidence, 'result.json'), JSON.stringify({ checks, pageErrors: errors }, null, 2));
-  console.log(JSON.stringify({ status: 'PASS', evidence, checks }, null, 2));
 } catch (error) {
   await page?.screenshot({ path: join(evidence, 'failure.png'), fullPage: true }).catch(() => {});
   await writeFile(join(evidence, 'failure.txt'), String(error) + '\n' + JSON.stringify({ errors, responses }, null, 2) + '\n' + logs);
   console.error('Evidence:', evidence);
   throw error;
 } finally {
-  await browser?.close();
-  if (child.exitCode === null) {
-    if (process.platform === 'win32') await new Promise(resolve => spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).once('close', resolve));
-    else child.kill('SIGTERM');
+  try {
+    await browser?.close();
+  } finally {
+    child.stdin.end();
+    assert.equal(await closed, 0, 'Fixture failed: ' + logs);
   }
 }
+await writeFile(join(evidence, 'result.json'), JSON.stringify({ checks, pageErrors: errors }, null, 2));
+console.log(JSON.stringify({ status: 'PASS', evidence, checks }, null, 2));

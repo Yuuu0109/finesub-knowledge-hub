@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import { desktop, saveDesktopDownload } from "../transport";
+import { saveDesktopDownload } from "../transport";
 import { apiResponse } from "../api";
 import { downloadFilename } from "../server";
 import { useApp } from "../context";
@@ -12,9 +12,7 @@ const props = defineProps<{
 }>();
 const busy = ref(false);
 const { toast } = useApp();
-async function download(event: MouseEvent) {
-  if (!desktop && !props.sha256) return;
-  event.preventDefault();
+async function download() {
   if (busy.value) return;
   busy.value = true;
   try {
@@ -29,17 +27,6 @@ async function download(event: MouseEvent) {
     if (props.sha256) {
       const actual = await sha256(bytes.buffer);
       if (actual !== props.sha256) throw Error("下载包校验不一致，已停止保存");
-      if (!desktop) {
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(
-          new Blob([bytes], { type: "application/zip" }),
-        );
-        link.download = name;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-        toast("校验通过，已请求浏览器保存文件");
-        return;
-      }
     }
     const saved = await saveDesktopDownload(name, bytes);
     if (saved) toast("文件已保存");
@@ -51,7 +38,7 @@ async function download(event: MouseEvent) {
 }
 </script>
 <template>
-  <a :href="'/api' + path" :aria-disabled="busy" @click="download"
+  <a :href="'/api' + path" :aria-disabled="busy" @click.prevent="download"
     ><slot />{{ busy ? " · 正在下载…" : "" }}</a
   >
 </template>

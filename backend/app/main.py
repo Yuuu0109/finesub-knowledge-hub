@@ -1,18 +1,14 @@
 import difflib
-import mimetypes
 import os
 import re
 import secrets
 import time
 from collections import Counter
 from contextlib import asynccontextmanager
-from pathlib import Path
 from urllib.parse import quote
 from typing import Literal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import load_only
@@ -854,23 +850,9 @@ app.include_router(contributions.router)
 app.include_router(materials.router)
 app.include_router(merges.router)
 
-DIST = Path(__file__).resolve().parents[2] / 'frontend' / 'dist'
-# Windows registry associations can mark .js as text/plain. Module scripts
-# require a JavaScript MIME type, regardless of the host's file associations.
-mimetypes.init()
-mimetypes.add_type('text/javascript', '.js')
-mimetypes.add_type('text/javascript', '.mjs')
-mimetypes.add_type('text/css', '.css')
-mimetypes.add_type('image/png', '.png')
-mimetypes.add_type('image/x-icon', '.ico')
-if DIST.exists():
-    app.mount('/assets', StaticFiles(directory=DIST / 'assets'), name='assets')
 
-    @app.get('/{path:path}')
-    def spa(path: str):
-        if path == 'api' or path.startswith('api/'):
-            raise HTTPException(404, '接口不存在')
-        if path in ('favicon.png', 'favicon.ico') and (DIST / path).is_file():
-            return FileResponse(DIST / path)
-        return FileResponse(DIST / 'index.html')
+@app.get('/api', include_in_schema=False)
+@app.get('/api/{path:path}', include_in_schema=False)
+def unknown_api():
+    raise HTTPException(404, '接口不存在')
 

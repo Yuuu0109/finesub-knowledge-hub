@@ -4,7 +4,7 @@ FineSub 0.9.0、0.10.0 和 Nonoka Sub X 内置的 0.9.0 引擎可按下文直接
 
 ## 导出可分享资料
 
-在完整项目根目录运行命令，使用已安装 `backend/requirements.txt` 和 `backend/requirements-native.txt` 的 Python 环境。引擎必须来自可信的本机安装，不能从收到的资料包加载。以下 PowerShell 示例中的路径和发布页摘要请替换为实际值，输出放在知识库目录之外。
+在完整项目根目录运行命令，使用已安装 `backend/requirements.txt` 和 `backend/requirements-native.txt` 的 Python 环境。引擎必须来自可信的本机安装，不能从收到的资料包加载。请将以下 PowerShell 示例中的路径替换为实际值，输出放在知识库目录之外。团队包校验值可在桌面端「共享与同步 → 版本详情」中查看。
 
 ```powershell
 $src = 'D:\Nonoka X\engines\finesub-knowledge\src'
@@ -20,7 +20,7 @@ python scripts/nonoka_slots.py extract-source --source $personal --finesub-src $
 ## 将团队包与个人库合并
 
 ```powershell
-$sha = '填写发布页上的团队包 SHA-256'
+$sha = '填写桌面端「共享与同步 → 版本详情」中的团队包 SHA-256'
 python scripts/local_runner.py local-merge --team-bundle .\team.zip --team-sha256 $sha --personal-source $personal --finesub-src $src --out .\merged.zip
 ```
 
@@ -53,7 +53,7 @@ FineSub Knowledge Hub 支持基于旧正文保存有限的修订。将修订应�
 
 其他提交须重新审阅、执行 `git apply --check` 和副本验证，不能仅凭版本号相同视为已验证。0.6.0 的 common 普通章节支持 note 与 term，元数据新增“重分类理由”；人工修改/认可历史通过注释渲染，不能将注释中的旧正文导入为新节点。两版规则分别固定，升级规则不会降低旧版的四列术语检查。
 
-在管理设置的“知识库设置”选择与原生知识库匹配的版本。本次没有修改业务库中保存的配置，也没有重启原服务；后端代码需原服务下次正常重启加载。`legacy-preserve` 仍是原默认配置，其保留规则与当前严格配置不同。
+以管理员身份登录桌面端后，在「管理设置 → 知识库设置」选择与原生知识库匹配的版本。本次没有修改业务库中保存的配置，也没有重启原服务；后端代码需原服务下次正常重启加载。`legacy-preserve` 仍是原默认配置，其保留规则与当前严格配置不同。
 
 信任边界是审核库中已经存下来的版本：当前 common/streamer 条目有旧式 `本名:` 等档案身份行，或原正文不符合当前章节/行体规则时，保留原结构并允许有限的值修订。首次建立旧基线须由管理员通过旧保留配置核实并导入，之后切换当前配置；下载包内的基线 JSON 不能自动授权创建旧格式新条目。
 

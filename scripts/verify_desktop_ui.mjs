@@ -60,6 +60,16 @@ try {
     ...(process.env.PLAYWRIGHT_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE } : {}),
     ...(process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {})
   });
+  // Loading the embedded assets outside MyGo must not start a second client.
+  const plain = await browser.newPage();
+  const plainCalls = [];
+  plain.on('request', req => { if (new URL(req.url()).pathname.startsWith('/api/')) plainCalls.push(req.url()); });
+  await plain.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: 'networkidle' });
+  assert.match(await plain.locator('#app').innerText(), /请使用 FineSub Knowledge Hub 桌面客户端/);
+  assert.equal(await plain.locator('form, #app-navigation, .desktop-bar').count(), 0);
+  assert.deepEqual(plainCalls, []);
+  await plain.close();
+  checks.push('没有 MyGo 运行环境时不挂载应用，也不请求团队接口');
   page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(({ version, newer, serverAddress, oldAddress }) => {
@@ -244,6 +254,7 @@ try {
               '/api/dashboard': { total: 128, counts: { pending: 24, needs_changes: 6 }, pending_publish: 12, reviews: 86, recent_batches: [] },
               '/api/entries': { items: [entry], total: 1 },
             };
+            if (path === '/api/entries' && window.scenario.holdEntries) await gate('finishEntries');
             if (path in data) { answer(200, 'OK', data[path]); return; }
           }
           answer(401, 'Unauthorized', { detail: '请先输入访问口令' });
@@ -545,7 +556,7 @@ try {
   await checkNumericFont(page.locator('.slot-meta span').filter({ hasText: '词条' }));
   assert.equal(await page.getByRole('alert').count(), 0);
   checks.push('侧栏不显示模式说明，刷新本地知识库失败后可重试并恢复显示');
-  assert.equal(await page.locator('.login-screen, dialog[open], .global-search, .user-card').count(), 0);
+  assert.equal(await page.locator('dialog[open], .global-search, .user-card').count(), 0);
   await page.evaluate(() => { location.hash = '#/entries'; });
   await page.keyboard.press('Control+k');
   assert.equal(await page.getByRole('textbox', { name: '搜索知识库' }).count(), 0);
@@ -647,8 +658,8 @@ try {
   ]);
   assert.ok(await mergeDialog.getByRole('button', { name: '合并并应用' }).isDisabled());
   await page.screenshot({ path: join(evidence, 'local-merge-suggestion.png') });
-  for (const width of [390, 320]) {
-    await page.setViewportSize({ width, height: 844 });
+  for (const [width, height] of [[1280, 860], [900, 640]]) {
+    await page.setViewportSize({ width, height });
     const overflow = await mergeDialog.locator('.modal-body, .comparison, .panel-heading, .modal-actions').evaluateAll(
       boxes => boxes.filter(box => box.scrollWidth > box.clientWidth + 1).map(box => box.className));
     assert.deepEqual(overflow, [], '合并预览横向溢出 ' + width);
@@ -1141,10 +1152,18 @@ try {
   assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库', '编辑知识库', '团队知识库', '整理与合并', '共享与同步']);
   assert.doesNotMatch(await sidebar.innerText(), /本地模式|知识库中心|美香字幕组知识库/);
   assert.equal(await nav.getByRole('button', { name: '团队知识库' }).getAttribute('title'), '美香字幕组知识库');
+  await page.evaluate(() => { window.scenario.holdEntries = true; });
   await nav.getByRole('button', { name: '团队知识库' }).click();
   await page.getByRole('heading', { name: '知识条目', exact: true }).waitFor();
-  await click('改动审核');
-  await page.getByRole('heading', { name: '待审核', exact: true }).waitFor();
+  await page.waitForFunction(() => typeof window.finishEntries === 'function');
+  // Resolve the old list request between setting the hash and the hashchange event.
+  await page.getByRole('button', { name: '改动审核', exact: true }).evaluate(button => {
+    button.click();
+    window.scenario.holdEntries = false;
+    window.finishEntries();
+  });
+  await page.getByRole('heading', { name: '待审核', exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(new URL(page.url()).hash, '#/quick');
   assert.equal(await nav.getByRole('button', { name: '团队知识库' }).getAttribute('aria-current'), 'page');
   checks.push('同一弹窗完成口令和管理员登录，重试管理员密码复用成员身份，从团队知识库进入改动审核');
   await page.screenshot({ path: join(evidence, 'dashboard.png'), fullPage: true });
@@ -1157,30 +1176,20 @@ try {
   await page.getByRole('heading', { name: '知识条目', exact: true }).waitFor();
   await page.waitForFunction(() => window.requests.some(p => p.includes('/api/entries?') && new URLSearchParams(p.split('?')[1]).get('q') === '木漏れ日'));
   await page.getByRole('button', { name: '木漏れ日', exact: true }).waitFor();
-  for (const [width, height] of [[1280, 860], [900, 640], [390, 844]]) {
+  for (const [width, height] of [[1280, 860], [900, 640]]) {
     await page.setViewportSize({ width, height });
     await checkFieldSizes(page.locator('.filter-bar :is(.search-field, select, .button)'));
-    if (width >= 900) {
-      await checkDesktopBrand();
-      await page.keyboard.press('Control+k');
-      assert.equal(await page.getByRole('textbox', { name: '搜索知识库', exact: true }).evaluate(el => el === document.activeElement), true);
-    }
+    await checkDesktopBrand();
+    assert.equal(await nav.getByRole('button', { name: '团队知识库' }).getAttribute('aria-current'), 'page');
+    await page.keyboard.press('Control+k');
+    assert.equal(await page.getByRole('textbox', { name: '搜索知识库', exact: true }).evaluate(el => el === document.activeElement), true);
     const overflow = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth,
       elements: [...document.querySelectorAll('body *')].filter(el => el.getBoundingClientRect().right > innerWidth + 1)
         .map(el => ({ tag: el.tagName, className: String(el.className), right: el.getBoundingClientRect().right })).slice(0, 25) }));
     assert.ok(overflow.scrollWidth <= width, `overflow at ${width}: ${JSON.stringify(overflow)}`);
     await page.screenshot({ path: join(evidence, `entries-${width}.png`), fullPage: true });
-    if (width === 390) {
-      await click('打开导航');
-      await nav.waitFor();
-      assert.equal(await brand.innerText(), 'FineSub');
-      assert.equal(await nav.getByRole('button', { name: '团队知识库' }).getAttribute('aria-current'), 'page');
-      await sidebar.screenshot({ path: join(evidence, 'sidebar-mobile.png') });
-      await click('关闭导航');
-      await sidebar.waitFor({ state: 'hidden' });
-    }
   }
-  checks.push('Ctrl+K聚焦、提交搜索、1280/900/390布局无页面横向溢出');
+  checks.push('Ctrl+K聚焦、提交搜索、1280/900布局无页面横向溢出');
   await page.setViewportSize({ width: 1280, height: 860 });
   await click('管理设置');
   await page.getByLabel('知识库名称', { exact: true }).waitFor();
@@ -1223,7 +1232,7 @@ try {
   await sessionName.press('Enter');
   await validation(sessionName, '请输入任务名称');
   const inlineForm = page.locator('.inline-form');
-  for (const width of [1280, 390]) {
+  for (const width of [1280, 900]) {
     await page.setViewportSize({ width, height: 820 });
     assert.ok(await inlineForm.evaluate(form => {
       const field = form.querySelector('input').getBoundingClientRect();
@@ -1241,14 +1250,11 @@ try {
   await see('已提取 3 个词条');
   await extract.screenshot({ path: join(evidence, 'source-merge.png') });
   assert.doesNotMatch(await extract.innerText(), /SQLite|跳过了|隐私信息/);
-  await page.setViewportSize({ width: 390, height: 640 });
   assert.ok(await extract.evaluate(el => el.scrollWidth <= el.clientWidth));
-  await extract.screenshot({ path: join(evidence, 'source-narrow.png') });
   await extract.getByText('查看详情').click();
   await see('跳过了 2 个私人词条');
   await see('跳过了 1 条私人内容');
   await see('已移除 4 行隐私信息');
-  await page.setViewportSize({ width: 900, height: 640 });
   await click('用于汇总');
   await see('知识库提取.zip');
   assert.equal(await page.getByLabel('来源名称').inputValue(), '本机知识库');
@@ -1467,13 +1473,13 @@ try {
   assert.equal(await page.evaluate(() => window.replacements.length), 4);
   checks.push('普通成员可合并当前与历史团队版本，使用正文包校验值并默认保留个人内容，不触发替换');
   await native.locator('.package-info summary').click();
-  for (const width of [1024, 900, 761, 760, 390, 320]) {
+  for (const width of [1024, 900]) {
     await page.setViewportSize({ width, height: 840 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '发布页溢出 ' + width);
     const overflow = await page.locator('.release-card, .release-body, .release-detail, .release-actions').evaluateAll(
       boxes => boxes.filter(box => box.scrollWidth > box.clientWidth + 1).map(box => box.className));
     assert.deepEqual(overflow, [], '历史卡片内容被裁切 ' + width);
-    if (width === 390 || width === 900) {
+    if (width === 900) {
       await legacy.screenshot({ path: join(evidence, 'history-card-' + width + '.png') });
       await native.screenshot({ path: join(evidence, 'history-detail-' + width + '.png') });
     }
@@ -1489,7 +1495,7 @@ try {
   await current.getByRole('button', { name: '管理知识库' }).waitFor();
   await brand.click();
   await page.getByRole('heading', { name: '知识库配置' }).waitFor();
-  checks.push('桌面端应用名合入侧栏，点击品牌返回我的知识库，窄屏导航保持单行');
+  checks.push('桌面端应用名合入侧栏，点击品牌返回我的知识库，导航当前项高亮');
   await page.evaluate(key => localStorage.setItem(key, '#/entries?category=style'), routeKey);
   await page.reload();
   await see('测试署名');
@@ -1577,7 +1583,7 @@ try {
   await alert('团队服务暂时不可用');
   await click('取消');
   await page.getByRole('heading', { name: '知识库配置' }).waitFor();
-  assert.equal(await page.locator('.global-search, .login-screen, dialog[open]').count(), 0);
+  assert.equal(await page.locator('.global-search, dialog[open]').count(), 0);
   await page.setViewportSize({ width: 900, height: 640 });
   await page.evaluate(() => window.scenario.check = 'latest');
   await gated('finishStartupCheck');
@@ -1590,8 +1596,8 @@ try {
   await click('关闭');
   assert.equal(await updateButton.count(), 0);
   checks.push('团队服务离线仍可手动检查更新，无新版时标题栏隐藏更新入口');
-  for (const width of [390, 320]) {
-    await page.setViewportSize({ width, height: 844 });
+  for (const [width, height] of [[1280, 860], [900, 640]]) {
+    await page.setViewportSize({ width, height });
     await checkCompactActions(local);
     const toolbar = local.locator('.local-toolbar');
     assert.ok(await toolbar.evaluate(el => el.scrollWidth <= el.clientWidth));

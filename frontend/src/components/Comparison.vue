@@ -88,19 +88,4 @@ small {
 .compact .pair > div {
   padding: 10px 14px;
 }
-@media (max-width: 680px) {
-  .comparison {
-    margin: 15px 0;
-  }
-  .pair {
-    flex-direction: column;
-  }
-  .pair > div {
-    padding: 12px 14px;
-  }
-  .pair p {
-    font-size: var(--text-emphasis);
-    margin-top: 3px;
-  }
-}
 </style>

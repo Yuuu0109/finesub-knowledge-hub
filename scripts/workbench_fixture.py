@@ -30,5 +30,19 @@ def worker():
         if not run_once():
             time.sleep(.2)
 
+# A disconnected Chromium socket can linger in the Windows event loop.
+server = uvicorn.Server(uvicorn.Config(
+    'app.main:app', host='127.0.0.1', port=int(os.environ['REVIEW_TEST_PORT']),
+    timeout_graceful_shutdown=3, log_level='warning'))
+
+
+def stop_on_disconnect():
+    # The parent owns the pipe. EOF also covers a terminated test runner,
+    # including on Windows where a venv launcher may sit between us.
+    sys.stdin.buffer.read(1)
+    server.should_exit = True
+
+
 threading.Thread(target=worker, daemon=True).start()
-uvicorn.run('app.main:app', host='127.0.0.1', port=int(os.environ['REVIEW_TEST_PORT']), log_level='warning')
+threading.Thread(target=stop_on_disconnect, daemon=True).start()
+server.run()
