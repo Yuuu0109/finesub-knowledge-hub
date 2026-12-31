@@ -63,6 +63,9 @@ func TestAgyModelListSkipsAutoUpdate(t *testing.T) {
 }
 
 func checkAgySession(args []string) error {
+	if os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE") != "true" || os.Getenv("OPENAI_API_KEY") != "" {
+		return fmt.Errorf("expected an isolated merge without background updates")
+	}
 	for _, flag := range []string{"--sandbox", "--disable-slash-commands", "--no-server"} {
 		if !slices.Contains(args, flag) {
 			return fmt.Errorf("missing %s", flag)
@@ -142,6 +145,8 @@ func checkAgySession(args []string) error {
 }
 
 func TestAgyIsolatedSession(t *testing.T) {
+	t.Setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "false")
+	t.Setenv("OPENAI_API_KEY", "must-not-inherit")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -151,6 +156,9 @@ func TestAgyIsolatedSession(t *testing.T) {
 	proposal, _, err := invoker.Invoke(t.Context(), task, []string{"repair-me"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE") != "false" {
+		t.Fatal("merge changed the parent process environment")
 	}
 	dir, _ := proposal["capsule"].(string)
 	if dir == "" || proposal["operations"] == nil {

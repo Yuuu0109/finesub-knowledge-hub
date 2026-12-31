@@ -334,7 +334,9 @@ class AgyCliProvider(RunnerProvider):
             ]
             if self.model:
                 cmd.extend(['--model', self.model])
-            code, stdout, stderr = _run_subprocess_tree(cmd, cwd=capsule, env=sanitized_cli_env(), timeout=self.timeout + 15)
+            # The background updater can open a separate console on Windows.
+            env = sanitized_cli_env({'AGY_CLI_DISABLE_AUTO_UPDATE': 'true'})
+            code, stdout, stderr = _run_subprocess_tree(cmd, cwd=capsule, env=env, timeout=self.timeout + 15)
             if code != 0:
                 raise RuntimeError(f'agy CLI 返回错误（exit {code}）：{(stderr or stdout)[:400]}')
             parsed = extract_json_object(_parse_stream_json_text(stdout))

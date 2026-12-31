@@ -57,6 +57,20 @@ def test_cli_env_sanitization_and_nonce_prompt_isolation(monkeypatch):
     assert parsed['operations'][0]['op'] == 'set_intro'
 
 
+def test_agy_merge_skips_updates_only_in_child(monkeypatch):
+    monkeypatch.setenv('AGY_CLI_DISABLE_AUTO_UPDATE', 'false')
+    monkeypatch.setenv('OPENAI_API_KEY', 'must-not-inherit')
+    runner = Mock(return_value=(0, json.dumps({'type': 'result', 'result': '{"operations":[]}'}), ''))
+    monkeypatch.setattr(local_runner, '_run_subprocess_tree', runner)
+    provider = local_runner.AgyCliProvider(cli_path=sys.executable)
+    for errors in (None, ['repair-me']):
+        provider.invoke({}, errors)
+        env = runner.call_args.kwargs['env']
+        assert env['AGY_CLI_DISABLE_AUTO_UPDATE'] == 'true'
+        assert 'OPENAI_API_KEY' not in env
+        assert os.environ['AGY_CLI_DISABLE_AUTO_UPDATE'] == 'false'
+
+
 def test_codex_merge_isolates_workspace_and_never_falls_back(tmp_path, monkeypatch):
     login = tmp_path / 'test-login'
     login.mkdir()

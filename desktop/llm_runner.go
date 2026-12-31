@@ -430,6 +430,12 @@ type agyCLIInvoker struct {
 	timeout time.Duration
 }
 
+// Antigravity's updater can open a separate Windows console even when the
+// CLI is hidden. Disable it only for the app's model queries and merges.
+func agyCLIEnv() []string {
+	return sanitizedCLIEnv(map[string]string{"AGY_CLI_DISABLE_AUTO_UPDATE": "true"})
+}
+
 func (a *agyCLIInvoker) EngineName() string { return "agy-cli" }
 func (a *agyCLIInvoker) ModelName() string {
 	if a.model != "" {
@@ -503,7 +509,7 @@ func (a *agyCLIInvoker) Invoke(ctx context.Context, task map[string]any, repairE
 	}
 	runCtx, cancel := context.WithTimeout(ctx, a.timeout+15*time.Second)
 	defer cancel()
-	code, stdout, stderr, err := runCommandTree(runCtx, a.exe, args, capsule, sanitizedCLIEnv(nil), string(input)+"\n")
+	code, stdout, stderr, err := runCommandTree(runCtx, a.exe, args, capsule, agyCLIEnv(), string(input)+"\n")
 	if err != nil {
 		return nil, nil, err
 	}
