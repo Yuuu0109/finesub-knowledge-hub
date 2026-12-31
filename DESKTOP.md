@@ -4,6 +4,8 @@ Windows 客户端用 MyGo 0.7.1 和系统 WebView2 运行 Vue 界面。可以离
 
 Windows 客户端固定连接内置团队服务器。界面不显示服务器地址，旧版保存的自定义地址不再生效。FineSub 原生共享库仍需单独配置。
 
+[原生 Go 桌面端迁移计划](NATIVE_UI_MIGRATION.md)记录后续方案、工作量和验收标准。下文描述当前 WebView2 版本。
+
 ## 云服务器
 
 使用项目根目录的 Compose 部署 FastAPI、worker 和 PostgreSQL。客户端通过 HTTPS 访问团队 API，界面资源内嵌在桌面程序中。参见 [README](README.md#postgresql--docker-部署)。`COOKIE_SECURE=true`，数据库无需开放公网端口。服务器根路径须提供 `/api/*`，可通过 `/api/health` 检查 API 和数据库连接。
