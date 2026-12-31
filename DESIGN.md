@@ -62,7 +62,7 @@
 
 ## 5. 图标、动效与禁止事项
 
-- **图标**：统一使用内置 [Icon.vue](frontend/src/components/Icon.vue) 线性 SVG（`stroke-width="1.7"`，常规 `14–18px`），仅在帮助识别或区分相邻入口时使用（如顶栏「更换服务器」用 `link`、「本机配置」用 `settings`），不给每个标题配装饰图标。
+- **图标**：功能图标统一通过 [Icon.vue](frontend/src/components/Icon.vue) 按需引入 Lucide（`@lucide/vue`），默认 `20px`，线宽 `1.7`，紧凑按钮使用 `14–18px`。仅在帮助识别或区分相邻入口时使用，如顶栏「更换服务器」用 `link`、「本机配置」用 `settings`，不给每个标题配装饰图标。品牌图标和窗口控制键保留原样。
 - **动效**：仅用于按钮/边框反馈与加载旋转，时长 ≤ `160ms`；离散标签切换不做延迟过渡；遵守 `@media (prefers-reduced-motion: reduce)`。
 - **明确禁止**：
   - 紫蓝渐变、霓虹发光、无意义毛玻璃、emoji 装饰图标。

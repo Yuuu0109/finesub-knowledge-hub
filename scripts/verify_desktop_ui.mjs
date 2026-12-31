@@ -370,6 +370,14 @@ try {
   const sidebar = page.locator('#app-navigation');
   const bar = page.locator('.desktop-bar');
   const brand = sidebar.getByRole('button', { name: '返回我的知识库' });
+  async function checkIcon(button, icon, size = 20) {
+    const svg = button.locator(':scope > svg');
+    assert.equal(await svg.count(), 1, icon);
+    assert.ok(await svg.evaluate((el, name) => el.classList.contains('lucide-' + name), icon), icon);
+    assert.deepEqual(await svg.evaluate(el =>
+      ['width', 'height', 'stroke-width', 'stroke', 'aria-hidden'].map(key => el.getAttribute(key))
+    ), [String(size), String(size), '1.7', 'currentColor', 'true'], icon);
+  }
   async function checkDesktopBrand() {
     assert.doesNotMatch(await bar.innerText(), /FineSub|Knowledge Hub/);
     assert.equal((await brand.innerText()).replace(/\s+/g, ' '), 'FineSub Knowledge Hub');
@@ -385,6 +393,8 @@ try {
   assert.equal(await page.title(), 'FineSub Knowledge Hub · 知识库中心');
   await checkDesktopBrand();
   assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库']);
+  await checkIcon(nav.getByRole('button', { name: '我的知识库' }), 'monitor');
+  await checkIcon(page.getByRole('button', { name: '刷新本地知识库' }), 'rotate-cw', 17);
   assert.doesNotMatch(await sidebar.innerText(), /本地模式|知识库中心/);
   await page.evaluate(() => { window.scenario.failNonoka = true; });
   await click('刷新本地知识库');
@@ -649,6 +659,7 @@ try {
   // Connecting mounts the app; it must not re-run the check or forget its result.
   assert.equal(await page.evaluate(() => window.counts.startup), 1, 'the launch check must run once');
   await click(`v${version} · 有新版本`);
+  await checkIcon(page.locator('.desktop-update-button'), 'download', 14);
   checks.push('启动时后台检查、连接前后保留同一更新状态、不自动下载');
 
   await page.locator('.update-version b').filter({ hasText: `v${newer}` }).waitFor();
@@ -700,6 +711,8 @@ try {
   await page.waitForFunction(() => typeof window.finishInstall === 'function');
   await gated('finishInstall');
   await see('已安装 · 重启生效');
+  await checkIcon(page.locator('.desktop-update-button'), 'check', 14);
+  checks.push('导航和按钮使用 Lucide，保留各自尺寸与线宽，更新安装后下载图标切换为勾选');
   assert.equal(await page.evaluate(() => window.counts.apply), 0, 'installing must not restart by itself');
   assert.equal(await page.getByRole('button', { name: '稍后重启', exact: true }).count(), 1);
   checks.push('已安装状态保留，用户选择稍后重启或立即重启');

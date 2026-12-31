@@ -10,6 +10,7 @@
     "test:desktop": "node --experimental-strip-types --test tests/*.test.ts"
   },
   "dependencies": {
+    "@lucide/vue": "1.8.0",
     "@mygo-plugins/fetch": "0.7.1",
     "dompurify": "^3.2.0",
     "markdown-it": "^14.1.0",

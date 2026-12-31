@@ -57,9 +57,9 @@ const teamNav = [
   { id: "entries", label: "团队知识库", icon: "book" },
   { id: "contribute", label: "整理与合并", icon: "merge" },
   { id: "releases", label: "共享与同步", icon: "download" },
-];
+] as const;
 const nav = computed(() => [
-  ...(desktop ? [{ id: "local", label: "我的知识库", icon: "local" }] : []),
+  ...(desktop ? [{ id: "local", label: "我的知识库", icon: "local" as const }] : []),
   ...(user.value ? teamNav : []),
 ]);
 watch(user, value => emit("signedIn", !!value));
