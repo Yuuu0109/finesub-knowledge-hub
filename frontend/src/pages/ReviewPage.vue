@@ -130,7 +130,9 @@ async function load(version = "") {
     if (request !== sequence) return;
     if (!queueAnchor) {
       queueAnchor = d.entry.id;
-      tab.value = d.entry.number > 1 ? "diff" : "read";
+      const checkingChanges = queue.get("status") === "pending" || queue.has("reviewed") ||
+        queue.has("batch_id") || queue.has("group_id") || queue.has("mine");
+      tab.value = checkingChanges && d.entry.number > 1 ? "diff" : "read";
     }
     restoring = true;
     detail.value = d;
@@ -416,7 +418,7 @@ onUnmounted(() => {
         <section class="decision-panel">
           <div class="section-label">
             <Icon name="shield" :size="17" />
-            <h2>{{ admin ? "审核处理" : "当前状态" }}</h2>
+            <h2>词条状态</h2>
           </div>
           <div class="decision-status">
             <span class="badge" :class="detail.entry.status">{{ labels[detail.entry.status] }}</span>
@@ -436,7 +438,7 @@ onUnmounted(() => {
             />
             <div class="quick-actions">
               <button
-                class="button primary"
+                :class="['button', { primary: tab !== 'edit' }]"
                 :disabled="busy || loading || editDirty || !!detail.errors.length"
                 @click="quickDecision('approved')"
               >

@@ -419,7 +419,9 @@ def test_local_fusion_keeps_distinct_subjects_separate_and_uncertain_baseline_in
         'common/Alpha.md': '# Alpha\n作品\n## 档案\n- [地点] 上海\n',
     }
     team.write_bytes(compat.make_zip({p: text.replace('\n', '\r\n') for p, text in baseline.items()}))
-    monkeypatch.setattr(nonoka_slots, 'verify_nonoka_bundle', lambda *_: ({'profile': 'finesub-0.9.0'}, {}))
+    monkeypatch.setattr(nonoka_slots, 'verify_nonoka_bundle',
+                        lambda *_: ({'profile': 'finesub-0.9.0'}, team.read_bytes()))
+    monkeypatch.setattr(native, 'project', lambda *args, **kwargs: {})
     personal = {
         'common/晴海!.md': '# 晴海!\n团队简介\n## 档案\n- [爱好] 足球\n',
         'common/ALPHA.md': '# ALPHA\n作品\n## 档案\n- [爱好] 绘画\n',
@@ -441,6 +443,7 @@ def test_local_fusion_keeps_distinct_subjects_separate_and_uncertain_baseline_in
             return {'entity_decision': {'verdict': verdict}, 'operations': []}, {}
 
     result = local_runner.run_local_merge(team, tmp_path, provider=Provider() if use_provider else None,
+                                          model_scope='all' if use_provider else None,
                                           finesub_src=tmp_path, out_bundle=tmp_path / 'out.zip')
     assert fused['common/晴海.md']['content'] == baseline['common/晴海.md']
     assert 'common/ALPHA.md' not in fused
@@ -504,16 +507,25 @@ def test_local_merge_fuses_team_bundle_with_private_personal_nonoka_library(tmp_
     merged_out = tmp_path / 'merged-default.zip'
     res = local_runner.run_local_merge(
         team_zip, nonoka_dir,
-        provider=LocalFusionProvider(),
+        provider=LocalFusionProvider(), model_scope='all',
         finesub_src=NONOKA_SRC,
         out_bundle=merged_out,
         nonoka_dir=nonoka_dir,
         slots_dir=slots_dir,
         expected_team_sha256=bundle_sha,
-        apply_slot=True,
     )
-    assert res['merged_total_count'] == 2
-    assert res['ai']['ai_processed'] == 1
+    assert res['merged_total_count'] == 2 and res['ai']['ai_processed'] == 1
+    assert res['ai']['unresolved_conflicts']
+    with pytest.raises(ValueError, match='合并草稿'):
+        nonoka_slots.verify_nonoka_bundle(merged_out)
+    # Resolve the conflicting field in an isolated working copy, then activate.
+    resolved = tmp_path / 'resolved'
+    personal_docs['common/晴海.md']['content'] = personal_docs['common/晴海.md']['content'].replace('4月2日', '4月1日')
+    native.verify('finesub-0.9.0', personal_docs, src=NONOKA_SRC, target=resolved, compact_store=True)
+    res = local_runner.run_local_merge(
+        team_zip, resolved, provider=None, finesub_src=NONOKA_SRC,
+        out_bundle=merged_out, nonoka_dir=nonoka_dir, slots_dir=slots_dir,
+        expected_team_sha256=bundle_sha, apply_slot=True)
     assert res['slot_applied']['active'] == 'merged-default'
     assert glossary.read_text(encoding='utf-8') == '{"game":"starrail"}'
 
@@ -524,3 +536,72 @@ def test_local_merge_fuses_team_bundle_with_private_personal_nonoka_library(tmp_
     fused_content = _nonoka_manage(nonoka_dir, tmp_path, 'read', id=names['晴海'])['result']['content']
     assert '[生日] 4月1日' in fused_content  # team baseline wins conflict by default
     assert '[喜好] 橘子' in fused_content   # personal extra fact preserved
+
+
+def test_local_merge_cli_defaults_to_no_model_and_requires_scope(tmp_path, monkeypatch):
+    args = ['local-merge', '--team-bundle', 'team.zip', '--personal-source', 'personal',
+            '--finesub-src', 'src', '--out', 'merged.zip']
+    merge = Mock(return_value={})
+    with monkeypatch.context() as patch:
+        patch.setattr(local_runner, 'run_local_merge', merge)
+        assert local_runner.main(args) == 0
+        assert merge.call_args.kwargs['provider'] is None and merge.call_args.kwargs['model_scope'] is None
+        patch.setattr(local_runner, 'make_provider', Mock(return_value=Mock()))
+        assert local_runner.main([*args, '--provider', 'codex']) == 1
+        assert local_runner.main([*args, '--provider', 'codex', '--model-scope', 'shareable']) == 0
+        assert merge.call_args.kwargs['model_scope'] == 'shareable'
+    with pytest.raises(ValueError, match='model-scope'):
+        local_runner.run_local_merge(tmp_path, tmp_path, provider=Mock(), finesub_src=tmp_path, out_bundle=tmp_path)
+
+
+@pytest.mark.parametrize('profile', native.SOURCES)
+def test_model_can_only_see_wholly_shareable_personal_sources(tmp_path, profile):
+    import sqlite3
+
+    if not native.configured(profile):
+        pytest.skip('Requires the matching pinned engine')
+    src = Path(os.environ[native.SOURCES[profile]])
+
+    def docs(value):
+        return {f'common/{title}.md': {
+            'content': f'# {title}\n内容{value}。\n## 档案\n- [本名] {title}\n'
+                       f'## 角色\n- Alpha|阿尔法|{alias}|{value}\n',
+            'kind': '游戏',
+        } for title, alias in [('南岸', 'public'), ('北岸', 'PRIVATE_ALIAS' if value == '个人' else 'team')]}
+    team = tmp_path / 'team.zip'
+    team.write_bytes(native.build_nonoka_bundle(profile, docs('团队'), src=src)[0])
+    personal = tmp_path / 'personal'
+    native.verify(profile, docs('个人'), src=src, target=personal, compact_store=True)
+    db = sqlite3.connect(personal / 'knowledge.sqlite')
+    try:
+        db.execute("UPDATE node_versions SET visibility='shareable'")
+        db.execute("UPDATE node_versions SET visibility='local' WHERE local_id IN "
+                   "(SELECT local_id FROM nodes WHERE kind='term') AND local_id IN "
+                   "(SELECT child_id FROM membership_versions WHERE parent_id IN "
+                   "(SELECT local_id FROM node_versions WHERE json_extract(payload, '$.surface')='北岸'))")
+        db.commit()
+    finally:
+        db.close()
+    # A public subject can itself be part of the team library. Only its local
+    # child must be invisible. No mixed unit should reach the provider.
+    tasks = []
+
+    class Provider(local_runner.RunnerProvider):
+        def invoke(self, task, repair_errors=None):
+            tasks.append(task)
+            return {'operations': []}, {}
+
+    opts = dict(provider=Provider(), model_scope='shareable', finesub_src=src,
+                nonoka_dir=personal, slots_dir=tmp_path / 'slots', out_bundle=tmp_path / 'draft.zip')
+    original = nonoka_slots.inventory_knowledge(personal)
+    result = local_runner.run_local_merge(team, personal, **opts)
+    assert [t['target_path'] for t in tasks] == ['common/南岸.md']
+    assert 'PRIVATE_ALIAS' not in json.dumps([tasks, result])
+    assert result['ai']['ai_skipped_private'] == 1
+    assert result['ai']['unresolved_conflicts'] and result['merged_total_count'] == 2
+    with pytest.raises(ValueError, match='未切换'):
+        local_runner.run_local_merge(team, personal, **{**opts, 'provider': None, 'model_scope': None}, apply_slot=True)
+    assert not opts['slots_dir'].exists()
+    assert nonoka_slots.inventory_knowledge(personal) == original
+    with pytest.raises(ValueError, match='合并草稿'):
+        nonoka_slots.cmd_apply_bundle(personal, opts['slots_dir'], opts['out_bundle'], '', apply=True)

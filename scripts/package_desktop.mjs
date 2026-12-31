@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const exeName = "FineSub Review.exe";
+const exeName = "FineSub Knowledge Hub.exe";
 const sumsName = "SHA256SUMS";
 
 export function verifyPortableExecutable(exe) {
@@ -227,7 +227,7 @@ export async function stageDesktopRelease({
         if (files && process.platform === "win32") {
           // A running executable cannot be opened for writing on Windows.
           const handle = await open(join(outDir, preview ? "windows-amd64" : "", exeName), "r+")
-            .catch(error => { throw Error("请先关闭旧版 FineSub Review，原包已保留", { cause: error }); });
+            .catch(error => { throw Error("请先关闭旧版 FineSub Knowledge Hub，原包已保留", { cause: error }); });
           await handle.close();
         }
         if (files && preview) {

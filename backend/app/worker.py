@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select, update
 
-from . import compat, native, node_markdown
+from . import compat, delta, native, node_markdown
 from .db import (Asset, Audit, Batch, DEFAULT_TEAM_ID, Decision, Entry, ImportItem, Job, QuickVote, Release,
                  Review, Revision, Session, init_db, now)
 from .services import (admins, compensate, current_revisions, export_baseline, get_team, notify,
@@ -50,6 +50,9 @@ def import_batch(db, batch):
             candidates.append({'path': filename, 'content': '', 'operation': 'upsert', 'error': str(exc), 'grouped': filename.lower().endswith('.jsonl')})
     if len(candidates) > compat.MAX_FILES:
         raise ValueError('解析后超过 2000 个审核项')
+    projections = native.project(profile, (
+        (item['path'].split('/')[0], text) for item in candidates if not item.get('error')
+        for text in (item['content'], documents.get(item['path']))))
     for item in candidates:
         path, content = item['path'], item['content']
         origin = item.get('origin_path', path)
@@ -62,7 +65,14 @@ def import_batch(db, batch):
         if not errors and item['operation'] != 'delete':
             item_warnings, errors = compat.validate(path, content, profile,
                                                    baseline=base.content if base and base.path == path and base.operation != 'delete' else None)
-        classification = 'invalid' if errors else 'new' if not base else 'duplicate' if base.digest == compat.digest(content) and base.operation == item['operation'] and origin == path else 'changed'
+        category = path.split('/')[0]
+        projected = projections.get((category, content), {})
+        if not errors and projected.get('error'):
+            errors.append(projected['error'])
+        duplicate = (not errors and base and base.operation == item['operation'] and origin == path and (
+            base.digest == compat.digest(content) or
+            (projected and not delta.changes(base.content, content, category, projections))))
+        classification = 'invalid' if errors else 'new' if not base else 'duplicate' if duplicate else 'changed'
         if not errors and origin != path:
             classification = 'renamed'
         if not errors and item['operation'] == 'delete':
@@ -111,6 +121,7 @@ def publish(db, release):
         nonoka_zip, native_report = native.build_nonoka_bundle(
             release.profile,
             {r.path: {'content': r.content, 'kind': r.kind} for r in revisions},
+            package_indexes={cat: files[f'{cat}/index.md'] for cat in ('common', 'streamer')},
             team_meta={'id': ws.id, 'slug': ws.slug, 'name': ws.name},
             release_meta={'id': release.id, 'name': release.name, 'parent_id': release.parent_id},
         )

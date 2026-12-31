@@ -53,7 +53,11 @@ export type MergeUnit = {
   bucket: string;
   unit_stamp: string;
   conflicts: { section: string; kind: string; key: string; options?: { body: string; evidence_ids: string[] }[]; errors?: string[] }[];
-  candidates: { reasons: string[]; titles: string[]; sources: { code: string; label: string; raw_path: string }[] }[];
+  candidates: {
+    reasons: string[];
+    titles: string[];
+    sources: { source_id: string; code: string; label: string; raw_path: string; title: string }[];
+  }[];
   evidence_pool?: Record<string, { source_code: string; label: string; raw_path: string; line: number; section: string; text: string }>;
   deterministic_draft?: string;
   final_content?: string;
@@ -224,7 +228,7 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
 export const post = <T = any>(path: string, data: unknown = {}) =>
   api<T>(path, { method: "POST", body: JSON.stringify(data) });
 export const labels: Record<string, string> = {
-  pending: "待裁决",
+  pending: "待确认",
   approved: "已通过",
   rejected: "已驳回",
   needs_changes: "待补充",

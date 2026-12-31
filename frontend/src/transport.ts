@@ -72,7 +72,7 @@ export async function request(path: string, options: RequestInit = {}): Promise<
   try {
     return await goFetch(apiUrl(server, path), desktopOptions(120, options));
   } catch {
-    throw new Error("无法连接审核服务器，请检查网络、服务器地址和 HTTPS 证书");
+    throw new Error("无法连接团队服务器，请检查网络、服务器地址和 HTTPS 证书");
   }
 }
 
@@ -81,5 +81,5 @@ export async function probeServer(value: string): Promise<void> {
   if (!response.ok) throw new Error(`连接失败（HTTP ${response.status}）`);
   const body = await response.json();
   if (typeof body.initialized !== "boolean" || typeof body.access_configured !== "boolean")
-    throw new Error("该地址不是兼容的 FineSub 审核服务");
+    throw new Error("该地址不是兼容的 FineSub Knowledge Hub 服务");
 }

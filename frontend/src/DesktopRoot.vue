@@ -16,12 +16,11 @@ const setup = ref(!!sessionStorage.getItem(serverSetupKey));
 const signedIn = ref(false);
 const busy = ref(false),
   error = ref("");
-document.title = "FineSub 知识库审核";
 sessionStorage.removeItem(serverSetupKey);
 if (!setup.value) {
   const key = scopedDraftKey("finesub-update-route");
   const resume = localStorage.getItem(key);
-  if (resume && /^#\/(local|quick|contribute|dashboard|entries|mine|review|imports|releases|streamer|settings)([/?]|$)/.test(resume))
+  if (resume && /^#\/(local|quick|ingest|contribute|merge|dashboard|entries|mine|review|imports|releases|streamer|settings|account)([/?]|$)/.test(resume))
     location.hash = resume;
   localStorage.removeItem(key);
 }
@@ -55,7 +54,7 @@ function backHome() {
 </script>
 <template>
   <div class="desktop-bar">
-    <span class="desktop-caption">FineSub <span>Review</span></span>
+    <span class="desktop-caption">FineSub <span>Knowledge Hub</span></span>
     <div class="desktop-bar-actions">
       <template v-if="!setup">
         <span v-if="signedIn" class="server-status"><span></span>已连接</span>
@@ -75,7 +74,7 @@ function backHome() {
       <section class="entry-form desktop-card">
         <div class="entry-form-content">
           <span class="entry-symbol"><Icon name="link" :size="24" /></span>
-          <h2>连接审核服务器</h2>
+          <h2>连接团队服务器</h2>
           <form @input="error = ''" @submit.prevent="connect">
             <label for="server-address">服务器地址</label>
             <div class="entry-input">
@@ -86,7 +85,7 @@ function backHome() {
                 required
                 autofocus
                 :disabled="busy"
-                placeholder="https://review.example.com"
+                placeholder="https://hub.example.com"
                 autocomplete="url"
                 spellcheck="false"
               />
@@ -97,7 +96,7 @@ function backHome() {
               >{{ busy ? "正在连接…" : "连接"
               }}<Icon v-if="!busy" name="arrow" :size="18" />
             </button>
-            <button type="button" class="text-button" :disabled="busy" @click="backHome">返回本地知识库</button>
+            <button type="button" class="text-button" :disabled="busy" @click="backHome">返回我的知识库</button>
           </form>
         </div>
 

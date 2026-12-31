@@ -68,9 +68,9 @@ async function check(file?: File) {
       独立包可用项目内的 team_library.py 预演。请单独指定空的团队目录，并用
       --status 查询已切换的版本。
     </p>
-    <p v-else>如需替换本机 Nonoka 知识库，请在桌面端「发布版本」中选择对应版本。</p>
+    <p v-else>如需替换本机 Nonoka 知识库，请在桌面端「共享与同步」中选择对应版本。</p>
     <p>
-      团队包需要登录审核站下载。FineSub 原生 /snapshot
+      团队包需要登录团队知识库下载。FineSub 原生 /snapshot
       默认可匿名读取，验签不能保密。
       私有内容请勿发往公开端点。拉取公开快照时须明确指定服务地址和可信公钥。
     </p>

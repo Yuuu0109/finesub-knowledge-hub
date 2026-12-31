@@ -22,7 +22,7 @@ export function apiUrl(server: string, path: string): string {
   const origin = normalizeServer(server);
   const url = new URL("/api" + path, origin);
   if (url.origin !== origin || !url.pathname.startsWith("/api/"))
-    throw new Error("API 路径不能离开审核服务");
+    throw new Error("API 路径不能离开团队服务");
   return url.href;
 }
 

@@ -1,6 +1,7 @@
 """Native FineSub verification using temporary stores; never writes back."""
 import argparse
 import json
+import os
 import re
 import sys
 import tempfile
@@ -12,6 +13,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 from app import compat, native
 from app import node_markdown
+
+# Original FineSub commits recorded in UPSTREAM.json at the two historical
+# Nonoka revisions. The verifier accepts only the corresponding unpatched code.
+LEGACY_BUNDLES = {
+    '0.5.1': ('b9b2f10c80abd58ddff739b60461624f51c0789c',
+              'e501a197e5b6f608ce96fc0ca8f3da35d832556f38a35fd79db0c9f01bcff0a4'),
+    '0.6.0': ('5caf422cbad36f0402c98eb565e4c29aee4ac197',
+              '1a1cac5fdbcd67cf1ead5ef3e73ecc91b6ea26a23331461a6e2d07105e06849a'),
+}
 
 
 def verify_nodes(root, profile):
@@ -119,11 +129,14 @@ def verify_nodes(root, profile):
 
 
 def verify_archive(archive_path, profile):
-    from finesub.llm.knowledge.node.repo import KnowledgeRepo
-    from finesub.llm.knowledge.node.schema import SCHEMA_VERSION
-
     with tempfile.TemporaryDirectory(prefix='finesub-review-verify-') as tmp:
         root = Path(tmp)
+        # Nonoka's bundled engine resolves its default root at import time.
+        # The standalone verifier has no host and must stay in its own store.
+        os.environ['FINESUB_KNOWLEDGE_ROOT'] = str(root)
+        from finesub.llm.knowledge.node.repo import KnowledgeRepo
+        from finesub.llm.knowledge.node.schema import SCHEMA_VERSION
+
         declared_profile = None
         with zipfile.ZipFile(archive_path) as archive:
             seen = set()
@@ -161,8 +174,16 @@ def verify_archive(archive_path, profile):
         src = Path(sys.modules['finesub'].__file__).resolve().parent.parent
         version = src.parent / 'VERSION'
         actual = version.read_text(encoding='utf-8').strip() if version.is_file() else None
-        if (src.parent / 'UPSTREAM.json').is_file():
-            actual = native.identify(src)['profile'].removeprefix('finesub-')
+        upstream = src.parent / 'UPSTREAM.json'
+        if upstream.is_file():
+            if actual in LEGACY_BUNDLES:
+                info = json.loads(upstream.read_text(encoding='utf-8'))
+                commit, digest = LEGACY_BUNDLES[actual]
+                if (info.get('engine_version') != actual or info.get('commit') != commit
+                        or native.node_digest(src) != digest):
+                    raise ValueError('内置引擎与固定版本不符，未写入')
+            else:
+                actual = native.identify(src)['profile'].removeprefix('finesub-')
         if profile == 'auto':
             modern = any(compat.is_node_markdown(p.read_text(encoding='utf-8')) for c in node_markdown.CATEGORIES for p in (root / c).glob('*.md') if p.name != 'index.md')
             profile = node_markdown.profile_for_schema(SCHEMA_VERSION, actual) if modern or (root / 'style').exists() else 'legacy-preserve'

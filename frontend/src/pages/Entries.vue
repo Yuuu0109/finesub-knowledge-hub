@@ -10,7 +10,8 @@ const props = defineProps<{
   initialStatus?: string;
   initialQuery?: string;
 }>();
-const { go, toast, user } = useApp();
+const { go, toast } = useApp();
+const categories = ["", "common", "streamer", "style", "translation"];
 const initial = queueParams(props.initialQuery);
 const rows = ref<Entry[]>([]),
   query = ref(initial.get("q") || props.search || ""),
@@ -73,28 +74,31 @@ onMounted(load);
 onUnmounted(() => { sequence++; });
 </script>
 <template>
-  <div class="page-heading">
+  <div class="page-heading library-heading">
     <div>
-      <h1>{{ mine ? "我的审核" : "知识库" }}</h1>
+      <h1>{{ mine ? "我的审核" : "知识条目" }}</h1>
       <p v-if="initial.get('batch_id')">当前导入批次</p>
       <p v-else-if="initial.get('group_id')">关联变更组</p>
     </div>
     <div class="heading-actions">
-    <button v-if="rows.length" class="button primary" :disabled="loading" @click="openEntry(rows[0]!)">
-      <Icon name="arrow" :size="17" />开始审核
-    </button>
-    <button class="button" :disabled="loading" @click="load">
-      <Icon name="refresh" :size="17" />刷新
-    </button>
+      <button class="button" @click="go('quick')">
+        <Icon name="check" :size="17" />改动审核
+      </button>
+      <button class="button primary" @click="go('contribute')">
+        <Icon name="upload" :size="17" />提交改动
+      </button>
     </div>
   </div>
-  <div class="queue-tabs" aria-label="快捷筛选">
-    <button :class="{ active: !status }" @click="status = ''; reviewed = ''; filter()">全部</button>
-    <button :class="{ active: status === 'pending' }" @click="status = 'pending'; reviewed = ''; filter()">待审核</button>
-    <button :class="{ active: status === 'needs_changes' }" @click="status = 'needs_changes'; reviewed = ''; filter()">待补充</button>
-    <button :class="{ active: status === 'approved' }" @click="status = 'approved'; reviewed = ''; filter()">已通过</button>
-    <span>{{ total }} 条</span>
-    <button v-if="user?.role === 'admin'" class="queue-publish" @click="go('releases')">发布版本 <Icon name="arrow" :size="14" /></button>
+  <div class="queue-tabs library-categories" role="group" aria-label="分类筛选">
+    <button
+      v-for="key in categories"
+      :key="key"
+      :class="{ active: category === key }"
+      :aria-pressed="category === key"
+      @click="category = key; filter()"
+    >
+      {{ key ? labels[key] : "全部" }}
+    </button>
   </div>
   <section class="panel">
     <form class="filter-bar" @submit.prevent="filter">
@@ -105,20 +109,32 @@ onUnmounted(() => { sequence++; });
           placeholder="搜索名称、别名或正文"
         />
       </div>
-      <select v-model="category" aria-label="分类筛选" @change="filter">
-        <option value="">全部分类</option>
-        <option value="streamer">主播档案</option>
-        <option value="common">通用知识</option>
-        <option value="style">翻译风格</option>
-        <option value="translation">翻译纠错</option></select
-      ><select v-model="status" aria-label="审核状态筛选" @change="filter">
-        <option value="">全部裁决状态</option>
-        <option value="pending">待裁决</option>
+      <select v-model="status" aria-label="状态筛选" @change="filter">
+        <option value="">全部状态</option>
+        <option value="pending">待确认</option>
         <option value="needs_changes">待补充</option>
         <option value="approved">已通过</option>
-        <option value="rejected">已驳回</option></select
-      ><button class="button" type="submit">查询</button>
+        <option value="rejected">已驳回</option>
+      </select>
+      <select v-model="reviewed" aria-label="我的审核记录" @change="filter">
+        <option value="">全部记录</option>
+        <option value="no">我未审核</option>
+        <option value="yes">我已审核</option>
+      </select>
+      <button class="button" type="submit">查询</button>
       <button type="button" class="text-button muted" @click="resetFilters">清除筛选</button>
+      <button type="button" class="icon-button" aria-label="刷新知识条目" :disabled="loading" @click="load">
+        <Icon name="refresh" :size="17" />
+      </button>
+      <button
+        v-if="rows.length && (mine || status === 'pending' || reviewed || initial.has('batch_id') || initial.has('group_id'))"
+        type="button"
+        class="text-button"
+        :disabled="loading"
+        @click="openEntry(rows[0]!)"
+      >
+        开始审核<Icon name="arrow" :size="15" />
+      </button>
     </form>
     <div class="table-scroll">
       <table>
@@ -133,7 +149,7 @@ onUnmounted(() => { sequence++; });
         </thead>
         <tbody>
           <tr v-for="entry in rows" :key="entry.id">
-            <td>
+            <td class="entry-title">
               <button class="table-title" @click="openEntry(entry)">
                 {{ entry.title
                 }}<span
@@ -144,11 +160,11 @@ onUnmounted(() => { sequence++; });
               </button>
               <div class="table-subtitle">{{ entry.summary }}</div>
             </td>
-            <td>
+            <td class="entry-category">
               <span>{{ labels[entry.category] }}</span
               ><small class="cell-note">{{ entry.kind || "—" }}</small>
             </td>
-            <td>
+            <td class="entry-status">
               <span class="badge" :class="entry.status">{{
                 labels[entry.status]
               }}</span
@@ -156,8 +172,8 @@ onUnmounted(() => { sequence++; });
                 entry.published ? "已发布" : "v" + entry.number
               }}</small>
             </td>
-            <td class="nowrap muted">{{ date(entry.created_at) }}</td>
-            <td>
+            <td class="entry-date nowrap muted">{{ date(entry.created_at) }}</td>
+            <td class="entry-open">
               <button class="text-button" @click="openEntry(entry)">
                 查看<Icon name="chevron" :size="14" />
               </button>
@@ -168,7 +184,13 @@ onUnmounted(() => { sequence++; });
     </div>
     <div v-if="!rows.length && !loading" class="empty-state">
       <Icon name="search" :size="36" />
-      <h3>没有找到匹配的知识</h3>
+      <h3 v-if="query || status || reviewed || category || mine || initial.has('batch_id') || initial.has('group_id')">
+        没有找到匹配的知识
+      </h3>
+      <template v-else>
+        <h3>团队知识库还没有词条</h3>
+        <p class="muted">通过「提交改动」导入词条、知识库包或公开资料。</p>
+      </template>
     </div>
     <div v-if="loading" class="loading-inline"><span class="spinner"></span>正在读取…</div>
     <div class="pagination">
@@ -200,3 +222,68 @@ onUnmounted(() => { sequence++; });
     </div>
   </section>
 </template>
+
+<style scoped>
+@media (max-width: 720px) {
+  .library-heading {
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .library-heading .button,
+  .library-categories button {
+    min-height: 44px;
+  }
+  .library-categories {
+    gap: 2px;
+  }
+  .library-categories button {
+    flex: 1 0 auto;
+    justify-content: center;
+    padding-inline: 4px;
+    font-size: var(--text-sm);
+  }
+  .filter-bar select {
+    flex: 1 0 40%;
+  }
+  .table-scroll {
+    scrollbar-gutter: auto;
+  }
+  .table-scroll table {
+    min-width: 0;
+    display: block;
+  }
+  thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  tbody {
+    display: block;
+  }
+  tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title status" "category open" "date open";
+    padding: 14px;
+    gap: 4px 12px;
+    align-items: center;
+    border-bottom: 1px solid var(--line-1);
+  }
+  .table-scroll td {
+    padding: 0;
+    border: 0;
+    height: auto;
+    overflow-wrap: anywhere;
+  }
+  .entry-title { grid-area: title; }
+  .entry-status { grid-area: status; text-align: right; }
+  .entry-category { grid-area: category; }
+  .entry-category .cell-note { display: inline; margin-left: 8px; }
+  .entry-date { grid-area: date; font-size: var(--text-xs); }
+  .entry-open { grid-area: open; text-align: right; }
+  .entry-open button { min-height: 44px; }
+  .table-title, .table-subtitle { max-width: 100%; }
+}
+</style>

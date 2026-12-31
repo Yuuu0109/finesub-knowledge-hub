@@ -28,7 +28,7 @@ def wait_for_job(job_id, timeout=600):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='FineSub 审核站管理命令')
+    parser = argparse.ArgumentParser(description='FineSub Knowledge Hub 管理命令')
     sub = parser.add_subparsers(dest='command', required=True)
     create = sub.add_parser('init-admin')
     create.add_argument('--username', default='admin')

@@ -25,13 +25,19 @@ function upload(contents) {
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 async function checkDesktop({origin, gate, doc}) {
+  await waitFor(() => $(".desktop-connected .topbar"), "home");
+  click("登录");
   const access = await waitFor(() => $("#access-passphrase"), "access");
   if (!$(".desktop-connected") || $(".server-switch").title !== origin)
     throw Error("Not the local desktop client");
   access.value = gate;
   access.dispatchEvent(new Event("input", { bubbles: true }));
   await Promise.resolve();
-  click("进入知识库");
+  click("登录", $(".account-login"));
+  await waitFor(() => $(".server-status"), "connected");
+  navigate("团队知识库");
+  await waitFor(() => $(".library-heading"), "library");
+  click("改动审核");
   await waitFor(() => $(".sheet h2")?.textContent === "海松", "card");
   if (!crypto?.subtle || document.documentElement.scrollWidth > innerWidth)
     throw Error("WebCrypto or layout");
@@ -39,7 +45,7 @@ async function checkDesktop({origin, gate, doc}) {
   await waitFor(() => $(".pace span")?.textContent.includes("已答 1"), "answer");
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
   await waitFor(() => $(".pace span")?.textContent.includes("已答 0"), "undo");
-  navigate("导入与汇总");
+  navigate("整理与合并");
   await waitFor(() => $(".contribute select")?.value, "base");
   upload(doc);
   await Promise.resolve();
@@ -53,8 +59,10 @@ async function checkDesktop({origin, gate, doc}) {
   await waitFor(() => $(".contribute article")?.textContent.includes("雨"), "delta");
   click("提交审核 · 1");
   await waitFor(() => $(".contribute h2")?.textContent.includes("已提交 1"), "submit");
-  navigate("发布版本");
+  navigate("共享与同步");
   await waitFor(() => $(".team-version a")?.textContent.includes("校验并下载独立包"), "release");
   // Last request is issued only after verifying that the release link rendered.
-  navigate("待审核");
+  navigate("团队知识库");
+  await waitFor(() => $(".library-heading"), "library");
+  click("改动审核");
 }

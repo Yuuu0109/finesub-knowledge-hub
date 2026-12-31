@@ -94,7 +94,9 @@ async function run(kind: "extract" | "save" | "use") {
         </template>
         <div v-else class="extract-result">
           <strong role="status">{{ saved ? "已保存到电脑" : `已提取 ${result.exported} 个词条` }}</strong>
-          <p v-if="!result.schema" class="small-text">无法区分私人内容，分享前请检查。</p>
+          <p v-if="result.method === 'rendered-fallback' || !result.schema" class="small-text">
+            Markdown 缺少节点可见性信息，无法区分私人内容，分享前请逐条确认。
+          </p>
           <p v-else-if="includeLocal" class="small-text">可能包含私人内容，分享前请检查。</p>
           <details class="small-text muted">
             <summary>查看详情</summary>

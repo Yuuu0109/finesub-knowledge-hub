@@ -193,9 +193,9 @@ async function send(submit: boolean) {
       <h2 v-if="baseline">已接入 {{ submitted }} 条已确认记录</h2>
       <h2 v-else>已提交 {{ submitted }} 项改动</h2>
       <p v-if="baseline">
-        原生校验通过。请在发布版本中核对并发布首次团队版本。
+        原生校验通过。请在「共享与同步」中核对并发布首个团队版本。
       </p>
-      <p v-else>等待管理员确认。你可在知识库中查看处理结果。</p>
+      <p v-else>等待管理员确认。你可在「团队知识库」中查看处理结果。</p>
       <div class="line">
         <button
           class="button primary"

@@ -71,7 +71,7 @@ onUnmounted(() => {
   </button>
   <Teleport to="body"><Modal v-if="open" title="应用更新" :busy="busy" @close="open = false">
     <div class="desktop-update-body" :aria-busy="busy || checking">
-      <div class="update-version"><span class="update-icon"><Icon name="download" :size="24" /></span><div><strong>FineSub Review</strong><p>v{{ version || '…' }}<template v-if="update"> <Icon name="arrow" :size="13" /> <b>v{{ update.version }}</b></template></p></div></div>
+      <div class="update-version"><span class="update-icon"><Icon name="download" :size="24" /></span><div><strong>FineSub Knowledge Hub</strong><p>v{{ version || '…' }}<template v-if="update"> <Icon name="arrow" :size="13" /> <b>v{{ update.version }}</b></template></p></div></div>
       <p v-if="checking" class="update-status" role="status"><span class="spinner"></span>正在检查更新</p>
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
       <template v-if="update">
@@ -86,7 +86,7 @@ onUnmounted(() => {
       </div>
       <p v-if="applying" role="status">正在重启…</p>
       <div class="update-footer">
-        <a href="https://github.com/Yuuu0109/finesub-review-desktop/releases" target="_blank" rel="noopener noreferrer">发布页 <Icon name="arrow" :size="14" /></a>
+        <a href="https://github.com/Yuuu0109/finesub-knowledge-hub/releases" target="_blank" rel="noopener noreferrer">发布页 <Icon name="arrow" :size="14" /></a>
         <div class="modal-actions">
           <button class="button" :disabled="busy" @click="open = false">{{ update?.prepared ? '稍后重启' : '关闭' }}</button>
           <button v-if="update?.prepared" class="button primary" :disabled="busy" @click="apply">立即重启</button>

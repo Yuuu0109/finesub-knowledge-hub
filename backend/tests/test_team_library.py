@@ -21,7 +21,7 @@ SRC = os.getenv('REVIEW_FS10_SRC')
 pytestmark = pytest.mark.skipif(not SRC, reason='Requires the pinned standalone src')
 
 
-def tool(tmp_path, *args, success=True):
+def tool(tmp_path, *args, success=True, blocked=False):
     env = {k: v for k, v in os.environ.items() if k.upper() in ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP')}
     env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), APPDATA=str(tmp_path), LOCALAPPDATA=str(tmp_path))
     for name in ('user-data', 'tasks'):
@@ -30,7 +30,10 @@ def tool(tmp_path, *args, success=True):
                '--finesub-src', SRC, '--team-dir', str(tmp_path / 'team'),
                '--user-data', str(tmp_path / 'user-data'), '--tasks', str(tmp_path / 'tasks'), *map(str, args)]
     result = subprocess.run(command, capture_output=True, timeout=35, cwd=tmp_path, env=env, encoding='utf-8')
-    assert (result.returncode == 0) is success, result.stderr + result.stdout
+    if blocked:
+        assert result.returncode == 2 and json.loads(result.stdout)['blocked'], result.stderr + result.stdout
+    else:
+        assert (result.returncode == 0) is success, result.stderr + result.stdout
     return json.loads(result.stdout) if success else result.stderr
 
 
@@ -263,3 +266,125 @@ def test_native_http_share_and_conditional_update(tmp_path, monkeypatch):
         httpd.server_close()
         httpd.share_service.close()
         server.join(timeout=5)
+
+
+@pytest.mark.parametrize('choice', ['incoming', 'local'])
+def test_native_prose_conflict_isolated_then_reverified(tmp_path, monkeypatch, choice):
+    pytest.importorskip('cryptography')
+    monkeypatch.syspath_prepend(SRC)
+    from finesub.llm.knowledge.node.repo import KnowledgeRepo
+    from finesub.llm.knowledge.share import conflicts
+    from finesub.llm.knowledge.share.exchange import build_push_bundle, strip_local_maps
+    from finesub.llm.knowledge.share.server import ShareService
+    from finesub.llm.knowledge.share.signing import generate_key_file, load_private_key
+    from finesub.llm.knowledge.share.sync import apply_snapshot
+    from app import native
+
+    key_path = tmp_path / 'signing.key'
+    pub = generate_key_file(key_path)
+    service = ShareService(tmp_path / 'server', maintainer_token='synthetic', signing_key=load_private_key(key_path))
+    source = tmp_path / 'author'
+    native.verify(PROFILE, {'common/蓝杉.md': {'content': '# 蓝杉\n原简介\n## 档案\n- [本名] 蓝杉\n'}}, target=source)
+    repo = KnowledgeRepo.open(source, auto_import=False)
+    file = tmp_path / 'snapshot.json'
+    flags = ['--snapshot', file, '--trusted-key', pub]
+
+    def publish_intro(intro):
+        subject = repo.subjects()[0]
+        with repo.store.begin('user') as txn:
+            txn.update_node(subject.local_id, visibility='shareable', payload={**subject.payload, 'intro': intro})
+        bundle = strip_local_maps(build_push_bundle(repo.store, [subject.local_id]))
+        queue_id = service.push(service.register()['token'], bundle)['queue_id']
+        item = service.lease('synthetic', queue_id=queue_id)['items'][0]
+        service.verdict('synthetic', queue_id=queue_id, lease_token=item['lease_token'],
+                        expected_version=item['verdict_version'], verdict='approve', override='isolated synthetic fixture')
+        snapshot = service.snapshot()
+        file.write_text(json.dumps(snapshot), encoding='utf-8')
+        return snapshot
+
+    try:
+        original = publish_intro('原简介')
+        active = Path(tool(tmp_path, *flags, '--apply')['current'])
+        # A second contributor starts with the published canonical identity.
+        KnowledgeRepo.forget(source)
+        source = tmp_path / 'editor'
+        repo = KnowledgeRepo.open(source, auto_import=False)
+        apply_snapshot(repo.store, original, remote=original['corpus_id'], trusted_key=pub)
+        updated = publish_intro('新简介')
+    finally:
+        KnowledgeRepo.forget(source)
+        service.close()
+    team = tmp_path / 'team'
+    before = (team / 'team-current.json').read_bytes()
+    preview = tool(tmp_path, *flags)
+    assert preview['dry_run'] and preview['blocked'] and not list(team.glob('pending-*'))
+    assert before == (team / 'team-current.json').read_bytes()
+    assert preview['diverged_moves'] == 0
+    row, = preview['conflicts']
+    assert (row['kind'], row['field'], row['local'], row['incoming']) == ('prose', 'intro', '原简介', '新简介')
+    blocked = tool(tmp_path, *flags, '--apply', blocked=True)
+    pending = blocked['folder']
+    assert blocked['current'] == str(active)
+    assert conflicts.open_conflicts(team / pending) == [row]
+    assert tool(tmp_path, *flags, '--apply', blocked=True)['folder'] == pending
+    assert tool(tmp_path, '--status')['pending']['folder'] == pending
+    assert '不匹配' in tool(tmp_path, '--discard-pending', active.name, '--apply', success=False)
+    from finesub_bootstrap.locks import holding_lock
+    from finesub.llm.knowledge.base import knowledge_lock_path
+    with holding_lock(knowledge_lock_path(team / pending), timeout=0):
+        assert '未切换' in tool(tmp_path, '--discard-pending', pending, '--apply', success=False)
+        assert tool(tmp_path, '--status')['current'] == str(active)
+    assert tool(tmp_path, '--discard-pending', pending)['dry_run'] and (team / pending).is_dir()
+    if choice == 'local':
+        extra = team / pending / 'manual-edit.md'
+        extra.write_text('人工整理', encoding='utf-8')
+        status = tool(tmp_path, '--status')
+        assert status['current'] == str(active) and status['pending_warning']
+        assert '本地更改' in tool(tmp_path, *flags, '--resume', pending, '--apply', success=False)
+    cancelled = tool(tmp_path, '--discard-pending', pending, '--apply')
+    assert cancelled['current'] == str(active)
+    if choice == 'local':
+        assert cancelled['cleanup_warning'] and extra.is_file()
+    else:
+        assert not (team / pending).exists()
+    pending = tool(tmp_path, *flags, '--apply', blocked=True)['folder']
+    resume = [*flags, '--resume', pending]
+    assert '逐项选择' in tool(tmp_path, *resume, '--apply', success=False)
+    resume.extend(['--choose', row['conflict_id'] + '=' + choice])
+    file.write_text(json.dumps(original), encoding='utf-8')
+    assert '原快照' in tool(tmp_path, *resume, '--apply', success=False)
+    file.write_text(json.dumps(updated), encoding='utf-8')
+    assert tool(tmp_path, *resume)['resolved_fields'] == 1
+    assert tool(tmp_path, '--status')['current'] == str(active)
+    result = tool(tmp_path, *resume, '--apply')
+    target = Path(result['current'])
+    assert target != active and result['backup'] == str(active)
+    assert not (team / pending).exists() and not conflicts.open_conflicts(target)
+    assert '原简介' in (active / 'rendered/common/蓝杉.md').read_text(encoding='utf-8')
+    assert ('新简介' if choice == 'incoming' else '原简介') in (target / 'rendered/common/蓝杉.md').read_text(encoding='utf-8')
+    assert tool(tmp_path, *flags, '--apply')['unchanged']
+    assert 'pending' not in tool(tmp_path, '--status')
+
+
+def test_diverged_move_never_activates_and_failed_cleanup_preserves_status(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(SRC)
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
+    from finesub.llm.knowledge.share import signing, sync
+    import team_library
+
+    # A managed root rejects local edits before pulling, so supply the native
+    # report here to exercise the extra guard if a move ever reaches the CLI.
+    report = sync.PullReport(remote='fixture', server_rev=2, diverged_moves=1)
+    monkeypatch.setattr(signing, 'verify_signature', lambda *_: None)
+    monkeypatch.setattr(sync, 'apply_snapshot', lambda *a, **kw: report)
+    raw = json.dumps({'corpus_id': 'fixture', 'chain_hash': 'synthetic'}).encode()
+    folder = 'pending-' + '1' * 32
+    blocked = team_library.signed(raw, 'fixture', None, None, tmp_path / folder)
+    assert blocked['blocked'] and blocked['diverged_moves'] == 1 and not blocked['conflicts']
+    with pytest.raises(ValueError, match='移动分歧'):
+        team_library.signed(raw, 'fixture', None, None, tmp_path / 'retry', resume=blocked)
+    record = {'inventory': team_library.inventory(tmp_path / folder), 'folder': folder}
+    def busy(_):
+        raise PermissionError('busy')
+    monkeypatch.setattr(team_library.shutil, 'rmtree', busy)
+    assert 'busy' in team_library.cleanup_pending(tmp_path, record)['cleanup_warning']

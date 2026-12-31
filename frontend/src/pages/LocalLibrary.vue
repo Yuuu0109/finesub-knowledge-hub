@@ -38,7 +38,10 @@ onUnmounted(() => window.removeEventListener("desktop-local-changed", load));
 <template>
   <div class="library-home">
     <div class="page-heading">
-      <h1>知识库工具</h1>
+      <div>
+        <h1>知识库配置</h1>
+        <p class="muted small-text">在本机管理 Nonoka 知识库，合并结果可先另存为 ZIP。</p>
+      </div>
       <button class="button small" :disabled="busy" @click="openDesktopTools('nonoka')">
         <Icon name="settings" :size="16" />存放位置
       </button>

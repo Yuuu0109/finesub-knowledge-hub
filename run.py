@@ -31,7 +31,7 @@ def main():
     try:
         children.append(subprocess.Popen([sys.executable, '-m', 'app.worker'], cwd=ROOT / 'backend'))
         children.append(subprocess.Popen([sys.executable, '-m', 'uvicorn', 'app.main:app', '--host', args.host, '--port', str(args.port)], cwd=ROOT / 'backend'))
-        print(f'FineSub 审核站：http://{args.host}:{args.port}', flush=True)
+        print(f'FineSub Knowledge Hub：http://{args.host}:{args.port}', flush=True)
         while all(p.poll() is None for p in children):
             time.sleep(1)
         raise SystemExit('网站或任务进程已停止，请查看错误日志')

@@ -22,16 +22,18 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"github.com/egoist/mygo"
 )
 
 const (
-	nonokaStateFormat    = "finesub-review-nonoka-slots-1"
-	nonokaBundleFormat   = "finesub-review-nonoka-bundle-1"
-	nonokaStateFile      = "slots-state.json"
-	nonokaMaxBundleBytes = 128 * 1024 * 1024
-	sqliteHeaderMagic    = "SQLite format 3\x00"
+	nonokaInventoryVersion = 1
+	nonokaStateFormat      = "finesub-review-nonoka-slots-1"
+	nonokaBundleFormat     = "finesub-review-nonoka-bundle-1"
+	nonokaStateFile        = "slots-state.json"
+	nonokaMaxBundleBytes   = 128 * 1024 * 1024
+	sqliteHeaderMagic      = "SQLite format 3\x00"
 )
 
 var (
@@ -57,18 +59,19 @@ type NonokaBundleManifest struct {
 
 // NonokaSlotRecord matches scripts/nonoka_slots.py slots-state.json entries.
 type NonokaSlotRecord struct {
-	Kind         string         `json:"kind"`
-	Label        string         `json:"label"`
-	Path         string         `json:"path"`
-	BasePath     string         `json:"base_path,omitempty"`
-	BundleSHA256 string         `json:"bundle_sha256,omitempty"`
-	Release      map[string]any `json:"release,omitempty"`
-	Team         map[string]any `json:"team,omitempty"`
-	Profile      string         `json:"profile,omitempty"`
-	Subjects     int            `json:"subjects,omitempty"`
-	Inventory    string         `json:"inventory"`
-	UpdatedAt    string         `json:"updated_at"`
-	DirtySavedAt string         `json:"dirty_saved_at,omitempty"`
+	Kind             string         `json:"kind"`
+	Label            string         `json:"label"`
+	Path             string         `json:"path"`
+	BasePath         string         `json:"base_path,omitempty"`
+	BundleSHA256     string         `json:"bundle_sha256,omitempty"`
+	Release          map[string]any `json:"release,omitempty"`
+	Team             map[string]any `json:"team,omitempty"`
+	Profile          string         `json:"profile,omitempty"`
+	Subjects         int            `json:"subjects,omitempty"`
+	Inventory        string         `json:"inventory"`
+	InventoryVersion int            `json:"inventory_version,omitempty"`
+	UpdatedAt        string         `json:"updated_at"`
+	DirtySavedAt     string         `json:"dirty_saved_at,omitempty"`
 }
 
 // NonokaSlotsState matches scripts/nonoka_slots.py slots-state.json.
@@ -207,6 +210,15 @@ func checkNonokaIdle(nonokaDir string) error {
 }
 
 func inventoryKnowledge(folder string) (string, error) {
+	return checkInventory(folder, nil)
+}
+
+// checkInventory also recognizes the previous unversioned Python slot digest.
+// Its default json.dumps encoding uses ASCII and spaces after separators.
+func checkInventory(folder string, slot *NonokaSlotRecord) (string, error) {
+	if slot != nil && slot.InventoryVersion != 0 && slot.InventoryVersion != nonokaInventoryVersion {
+		return "", errors.New("无法识别知识库清单版本，请升级客户端")
+	}
 	if err := isRegularEntry(folder); err != nil {
 		return "", err
 	}
@@ -256,7 +268,43 @@ func inventoryKnowledge(folder string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return sha256Hex(encoded), nil
+	digest := sha256Hex(encoded)
+	if slot != nil && slot.InventoryVersion == 0 && slot.Inventory != digest &&
+		legacyPythonInventory(files) == slot.Inventory {
+		slot.Inventory = digest
+	}
+	return digest, nil
+}
+
+func legacyPythonInventory(files map[string]string) string {
+	keys := make([]string, 0, len(files))
+	for k := range files {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var out, key bytes.Buffer
+	encoder := json.NewEncoder(&key)
+	encoder.SetEscapeHTML(false)
+	out.WriteByte('{')
+	for i, k := range keys {
+		if i > 0 {
+			out.WriteString(", ")
+		}
+		key.Reset()
+		_ = encoder.Encode(k)
+		for _, c := range utf16.Encode([]rune(strings.TrimSuffix(key.String(), "\n"))) {
+			if c >= 0x7f {
+				fmt.Fprintf(&out, "\\u%04x", c)
+			} else {
+				out.WriteByte(byte(c))
+			}
+		}
+		out.WriteString(": \"")
+		out.WriteString(files[k])
+		out.WriteByte('"')
+	}
+	out.WriteByte('}')
+	return sha256Hex(out.Bytes())
 }
 
 // Windows may briefly hold a handle on a just-written directory. Retry the
@@ -541,6 +589,9 @@ func verifyNonokaBundle(raw []byte, expectedSHA256 string) (NonokaBundleManifest
 	if manifest.Format != nonokaBundleFormat {
 		return NonokaBundleManifest{}, nil, errors.New("未知的 Nonoka 团队包格式")
 	}
+	if manifest.Release["unresolved_merge"] == true {
+		return NonokaBundleManifest{}, nil, errors.New("合并草稿仍有待确认的冲突，请核对后重新合并")
+	}
 	if len(manifest.Files) == 0 {
 		return NonokaBundleManifest{}, nil, errors.New("Nonoka 团队包缺少文件校验清单")
 	}
@@ -631,11 +682,12 @@ func saveBackActiveSlot(nonokaDir, slotsDir string, st *NonokaSlotsState) (saved
 				return false, false, err
 			}
 			st.Slots["personal"] = NonokaSlotRecord{
-				Kind:      "personal",
-				Label:     "个人知识库",
-				Path:      personalDir,
-				Inventory: inv,
-				UpdatedAt: nowUTC,
+				Kind:             "personal",
+				Label:            "个人知识库",
+				Path:             personalDir,
+				Inventory:        inv,
+				InventoryVersion: nonokaInventoryVersion,
+				UpdatedAt:        nowUTC,
 			}
 			st.Active = "personal"
 			return true, true, nil
@@ -646,7 +698,7 @@ func saveBackActiveSlot(nonokaDir, slotsDir string, st *NonokaSlotsState) (saved
 	if !ok {
 		return false, false, nil
 	}
-	liveInv, err := inventoryKnowledge(nonokaDir)
+	liveInv, err := checkInventory(nonokaDir, &slot)
 	if err != nil {
 		return false, false, err
 	}
@@ -661,10 +713,13 @@ func saveBackActiveSlot(nonokaDir, slotsDir string, st *NonokaSlotsState) (saved
 		}
 		slot.Path = liveDir
 		slot.Inventory = inv
+		slot.InventoryVersion = nonokaInventoryVersion
 		slot.DirtySavedAt = nowUTC
 		st.Slots[st.Active] = slot
 		return true, false, nil
 	}
+	slot.InventoryVersion = nonokaInventoryVersion
+	st.Slots[st.Active] = slot
 	return false, false, nil
 }
 
@@ -700,9 +755,11 @@ func buildNonokaStatus(nonokaDir, slotsDir string) (NonokaStatusView, error) {
 	hasUnsaved := false
 	if hasLiveDB && st.Active != "" {
 		if slot, ok := st.Slots[st.Active]; ok {
-			if liveInv, err := inventoryKnowledge(nonokaDir); err == nil && liveInv != slot.Inventory {
-				hasUnsaved = true
+			liveInv, err := checkInventory(nonokaDir, &slot)
+			if err != nil {
+				return NonokaStatusView{}, err
 			}
+			hasUnsaved = liveInv != slot.Inventory
 		}
 	}
 	names := make([]string, 0, len(st.Slots))
@@ -882,6 +939,7 @@ func activateNonokaSlot(nonokaDir, slotsDir string, st *NonokaSlotsState, name s
 			return err
 		}
 		slot.Inventory = inv
+		slot.InventoryVersion = nonokaInventoryVersion
 		st.Slots[name] = slot
 		if st.Active != "" && st.Active != name {
 			st.Previous = st.Active

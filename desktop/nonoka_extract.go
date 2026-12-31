@@ -292,7 +292,7 @@ func packageNonokaSource(docs sourceDocuments, includeLocal bool) (*nonokaSource
 		_, err = io.WriteString(entry, body)
 		return err
 	}
-	var index []string
+	var index, entries []string
 	for _, doc := range docs.Documents {
 		cat, name, ok := strings.Cut(doc.Path, "/")
 		if !ok || (cat != "common" && cat != "streamer" && cat != "style") ||
@@ -312,6 +312,7 @@ func packageNonokaSource(docs sourceDocuments, includeLocal bool) (*nonokaSource
 		if err := add("rendered/"+doc.Path, body); err != nil {
 			return nil, err
 		}
+		entries = append(entries, doc.Path)
 		if cat == "common" && doc.Kind != "" && !strings.ContainsAny(doc.Kind, "[]|\r\n") {
 			title := strings.TrimSuffix(name, filepath.Ext(name))
 			index = append(index, fmt.Sprintf("- %s [%s] | %s |  | ", title, doc.Kind, title))
@@ -331,13 +332,18 @@ func packageNonokaSource(docs sourceDocuments, includeLocal bool) (*nonokaSource
 		}
 	}
 	// Keep the same source-manifest contract as scripts/nonoka_slots.py extract-source.
-	manifest, err := json.Marshal(map[string]any{
+	fields := map[string]any{
 		"format": "finesub-review-source-extract-1", "method": info.Method, "label": "本机提取",
 		"source_schema": info.Schema, "include_local": includeLocal && docs.Schema != 0,
 		"exported_count": info.Exported, "skipped_local_subjects": info.SkippedSubjects,
 		"skipped_local_nodes": info.SkippedNodes, "skipped_private_lines": info.SkippedPrivateLines,
 		"skipped_unchanged": 0, "extracted_at": time.Now().UTC().Format(time.RFC3339),
-	})
+	}
+	if docs.Schema == 0 {
+		fields["warning"] = "仅有 Markdown，无法验证节点可见性。请逐项检查后再分享。"
+		fields["entries"] = entries
+	}
+	manifest, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
 	}

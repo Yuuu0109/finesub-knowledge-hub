@@ -1,0 +1,9 @@
+{
+  "files": {
+    "knowledge.sqlite": "fixture",
+    "rendered/common/山&海🌙.md": "合成条目",
+    "rendered/streamer/A.md": "A"
+  },
+  "go": "184f1d7713a28b3fb5b5c136053a2f1e128b62a1cb072f253f0d217ad13febbc",
+  "python": "d2ff15299d9e1eec88218d5d6ae7494b7ee79d2a3c7c0c90c13171bc320aca12"
+}

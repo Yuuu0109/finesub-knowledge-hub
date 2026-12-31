@@ -10,7 +10,7 @@
  * Run this before every `go build` that is meant to be portable:
  *
  *   node scripts/embed_frontend.mjs
- *   cd desktop && go build -o finesub-review-desktop.exe .
+ *   cd desktop && go build -o finesub-knowledge-hub.exe .
  *
  * ui/ is cleaned first: a stale asset from an earlier build would otherwise be
  * embedded and served alongside the new ones, and Vite's file names are hashed,

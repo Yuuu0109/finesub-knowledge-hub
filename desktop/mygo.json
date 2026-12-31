@@ -1,18 +1,19 @@
 {
-  "name": "FineSub Review",
+  "name": "FineSub Knowledge Hub",
   "slug": "finesub-review",
   "identifier": "com.finesub.review",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "main": ".",
   "frontendDist": "../frontend/dist",
-  "buildCommand": "pnpm --dir ../frontend build",
+  "buildCommand": "node ../scripts/build_desktop.mjs",
   "out": "build",
   "icon": "../frontend/src/assets/icons/icon.png",
   "resources": [],
   "updates": {
     "publicKey": "1lrzm1qHE6saKJscB2Yu/tfDLzs2qU9KGXTMshqvoGw=",
-    "github": "Yuuu0109/finesub-review-desktop",
+    "github": "Yuuu0109/finesub-knowledge-hub",
     "tagPrefix": "desktop-v",
+    "deltas": 0,
     "changelog": "../CHANGELOG.md"
   }
 }

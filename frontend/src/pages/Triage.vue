@@ -149,7 +149,7 @@ onMounted(() => run(reload));
         <button class="button" :disabled="busy" @click="run(reload)">
           <Icon name="refresh" :size="16" />刷新
         </button>
-        <button class="button" @click="go('contribute')">导入与汇总</button>
+        <button class="button" @click="go('contribute')">整理与合并</button>
         <button class="button primary" @click="go('releases')">发布版本</button>
       </div>
     </div>

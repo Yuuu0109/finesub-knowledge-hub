@@ -5,7 +5,7 @@ from collections import Counter
 from fastapi import HTTPException
 from sqlalchemy import select, update
 
-from . import compat, node_markdown
+from . import compat, native, node_markdown
 from .db import (Asset, Audit, Batch, DEFAULT_TEAM_ID, Decision, Entry, ImportItem, Job, Notice, Release,
                  Review, Revision, Team, TeamAdmin, User, Workspace)
 
@@ -172,7 +172,7 @@ def confirm_batch(db, batch_id, item_ids, user, team_id=None, auto_approve=False
     files, _ = compat.select_sources(raw)
     kind_hints = compat.index_types(files)
     count = 0
-    approved = 0
+    approvals = []
     for item in chosen:
         if item.error or item.classification in ('invalid', 'duplicate'):
             raise HTTPException(422, '不能导入错误或重复项')
@@ -196,14 +196,55 @@ def confirm_batch(db, batch_id, item_ids, user, team_id=None, auto_approve=False
                            batch.id if item.grouped else None, kind_hint=kind_hints.get(item.path, ''))
         count += 1
         if auto_approve:
-            decide(db, entry.id, rev.id, 'approved', f'管理员导入「{batch.name}」直通通过', user, team_id=target_team)
-            approved += 1
+            approvals.append((rev, f'管理员导入「{batch.name}」直通通过'))
+    if approvals:
+        approve_together(db, ws, approvals, user, require_native=ws.profile in node_markdown.MODERN)
     batch.status = 'confirmed'
     audit(db, user, 'import.confirm', batch.id, team_id=target_team, items=count, auto_approve=auto_approve)
-    return {'status': batch.status, 'created': count, 'approved': approved}
+    return {'status': batch.status, 'created': count, 'approved': len(approvals)}
 
 
-def decide(db, entry_id, revision_id, status, reason, user, team_id=None):
+def verify_target(db, ws, revisions, *, require_native=False):
+    """Preflight the whole post-change library once, including grouped retirements.
+
+    Called while holding the workspace write lock. Checking one half of an
+    absorption by itself would wrongly collide with the name being retired.
+    """
+    if not require_native and not native.configured(ws.profile):
+        return {'verification': 'compat-only', 'profile': ws.profile}
+    groups = {r.group_id for r in revisions if r.group_id}
+    if groups:
+        db.flush()
+        related = db.scalars(select(Revision).join(Entry, Entry.current_revision == Revision.id).where(
+            Entry.team_id == ws.id, Revision.team_id == ws.id, Revision.group_id.in_(groups)))
+        revisions = [*revisions, *related]
+    target = snapshot(db, ws.id)
+    for r in revisions:
+        if r.team_id != ws.id:
+            raise HTTPException(404, '记录不存在')
+        if r.operation == 'delete':
+            target.pop(r.entry_id, None)
+        else:
+            target[r.entry_id] = r.id
+    docs = {r.path: {'content': r.content, 'kind': r.kind}
+            for r in db.scalars(select(Revision).where(Revision.team_id == ws.id,
+                                                       Revision.id.in_(list(target.values()))))}
+    if len(docs) != len(target):
+        raise HTTPException(409, '目标知识库包含重复路径或缺失的修订')
+    try:
+        return native.verify(ws.profile, docs)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+def approve_together(db, ws, approvals, user, *, require_native=False):
+    report = verify_target(db, ws, [r for r, _ in approvals], require_native=require_native)
+    for revision, reason in approvals:
+        decide(db, revision.entry_id, revision.id, 'approved', reason, user, team_id=ws.id, prechecked=True)
+    return report
+
+
+def decide(db, entry_id, revision_id, status, reason, user, team_id=None, *, prechecked=False):
     entry = require(db, Entry, entry_id)
     target_team = team_id or entry.team_id or DEFAULT_TEAM_ID
     if entry.team_id != target_team:
@@ -219,6 +260,8 @@ def decide(db, entry_id, revision_id, status, reason, user, team_id=None):
                                      baseline=compatibility_baseline(db, revision))
         if errors:
             raise HTTPException(422, '内容校验失败：' + '；'.join(errors))
+    if status == 'approved' and not prechecked:
+        verify_target(db, ws, [revision])
     labels = {'approved': '通过', 'rejected': '驳回', 'needs_changes': '退回修改', 'pending': '重新审核'}
     final_reason = (reason or '').strip() or f'管理员{labels[status]}'
     revision.status = status

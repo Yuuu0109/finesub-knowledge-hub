@@ -22,7 +22,7 @@ const user = ref<User | null>(null),
   people = ref<User[]>([]),
   settings = ref<any>({ name: "FineSub 知识库" }),
   notices = ref<Notice[]>([]);
-const home = desktop ? "local" : "quick";
+const home = desktop ? "local" : "entries";
 const loginOpen = ref(false);
 const asAdmin = ref(false);
 const remember = ref(true);
@@ -54,29 +54,28 @@ const page = computed(() => !user.value ? home : routePath.value.split("/")[0] |
   selectedId = computed(() => routePath.value.split("/")[1] || "");
 const ingestPages = new Set(["ingest", "contribute", "merge", "imports"]);
 const teamNav = [
-  { id: "quick", label: "待审核", icon: "check" },
-  { id: "contribute", label: "导入与汇总", icon: "upload" },
-  { id: "entries", label: "知识库", icon: "book" },
-  { id: "releases", label: "发布版本", icon: "download" },
+  { id: "entries", label: "团队知识库", icon: "book" },
+  { id: "contribute", label: "整理与合并", icon: "merge" },
+  { id: "releases", label: "共享与同步", icon: "download" },
 ];
 const nav = computed(() => [
-  ...(desktop ? [{ id: "local", label: "本地知识库", icon: "local" }] : []),
+  ...(desktop ? [{ id: "local", label: "我的知识库", icon: "local" }] : []),
   ...(user.value ? teamNav : []),
 ]);
 watch(user, value => emit("signedIn", !!value));
-const title = computed(() =>
-  page.value === "review"
-    ? "词条审核"
-    : page.value === "settings"
-      ? "管理设置"
-      : page.value === "account"
-        ? "账号设置"
-        : ingestPages.has(page.value)
-          ? "导入与汇总"
-          : page.value === "streamer"
-            ? "知识库"
-            : nav.value.find((n) => n.id === page.value)?.label || "待审核",
-);
+// Keep old bookmarks and saved update routes under the new sections.
+const section = computed(() => {
+  if (ingestPages.has(page.value)) return "contribute";
+  if (["quick", "dashboard", "review", "streamer", "mine"].includes(page.value)) return "entries";
+  return page.value;
+});
+const title = computed(() => {
+  const subpages: Record<string, string> = {
+    quick: "改动审核", dashboard: "改动审核", review: "词条详情",
+    settings: "管理设置", account: "账号设置",
+  };
+  return subpages[page.value] || nav.value.find((n) => n.id === section.value)?.label || "知识库中心";
+});
 const unread = computed(() => notices.value.filter((n) => !n.read).length);
 function toast(message: string, error = false) {
   toastMessage.value = message;
@@ -186,7 +185,6 @@ async function signIn() {
         username: username.value,
         password: password.value,
       }));
-      if (!desktop) go("quick");
     }
     closeLogin();
   } catch (e) {
@@ -361,7 +359,7 @@ onUnmounted(() => {
     <aside id="app-navigation" class="sidebar" :class="{ expanded: sidebar }">
       <button
         class="brand-home"
-        :aria-label="desktop ? '返回本地知识库' : '待审核'"
+        :aria-label="desktop ? '返回我的知识库' : '返回团队知识库'"
         @click="go(home)"
       >
         <Brand />
@@ -378,21 +376,8 @@ onUnmounted(() => {
         <button
           v-for="item in nav"
           :key="item.id"
-          :class="{
-            active:
-              page === item.id ||
-              (item.id === 'quick' && page === 'dashboard') ||
-              (item.id === 'contribute' && ingestPages.has(page)) ||
-              (item.id === 'entries' && ['review', 'mine', 'streamer'].includes(page)),
-          }"
-          :aria-current="
-            page === item.id ||
-            (item.id === 'quick' && page === 'dashboard') ||
-            (item.id === 'contribute' && ingestPages.has(page)) ||
-            (item.id === 'entries' && ['review', 'mine', 'streamer'].includes(page))
-              ? 'page'
-              : undefined
-          "
+          :class="{ active: section === item.id }"
+          :aria-current="section === item.id ? 'page' : undefined"
           @click="go(item.id)"
         >
           <Icon :name="item.icon" /><span>{{ item.label }}</span>
@@ -478,7 +463,7 @@ onUnmounted(() => {
             user.role === "admin" ? "管理员" : "普通成员"
           }}</span>
         </div>
-        <button v-else class="button primary small" :disabled="loginBusy" @click="openLogin">
+        <button v-else class="button small" :disabled="loginBusy" @click="openLogin">
           <Icon name="users" :size="16" />登录
         </button>
       </header>
@@ -524,7 +509,7 @@ onUnmounted(() => {
         <div v-else class="empty-state">
           <Icon name="file" :size="36" />
           <h2>页面不存在</h2>
-          <button class="button" @click="go('quick')">返回待审核</button>
+          <button class="button" @click="go(home)">返回知识库</button>
         </div>
       </main>
     </div>

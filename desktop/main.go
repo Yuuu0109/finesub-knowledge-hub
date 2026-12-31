@@ -1,4 +1,4 @@
-// Command desktop is the desktop shell of the FineSub review app.
+// Command desktop is the desktop shell of FineSub Knowledge Hub.
 //
 // It serves the frontend build at mygo://localhost/, and every HTTP request to
 // the review server leaves from Go, so the app keeps a shared cookie jar, is not
@@ -28,13 +28,16 @@ import (
 )
 
 const (
-	appName = "FineSub Review"
+	appName = "FineSub Knowledge Hub"
+	// MyGo uses this name for both PathUserData and the WebView2 profile.
+	// Preserve the original key for saved servers, sessions, drafts and model settings.
+	profileName = "FineSub Review"
 	// version is what the page shows and what an update compares against. It
 	// must match mygo.json's "version": `mygo build` stamps its own copy into
 	// the binary for the updater, and this one is what the UI reads. Keep the
 	// CHANGELOG section in step with it too — `mygo build` takes the release
 	// notes from there, and package_desktop.mjs fails when it is missing.
-	version = "0.4.1"
+	version = "0.5.0"
 )
 
 //go:embed all:ui
@@ -79,7 +82,7 @@ func main() {
 	distFlag := flag.String("dist", "", "directory of the built frontend (defaults to frontend/dist beside the executable or the repository)")
 	flag.Parse()
 
-	mygo.App.SetName(appName)
+	mygo.App.SetName(profileName)
 
 	client, err := newReviewClient()
 	if err != nil {
@@ -134,7 +137,7 @@ func main() {
 // currentWindow; this package binds nothing for it.
 func windowOptions() mygo.WindowOptions {
 	return mygo.WindowOptions{
-		Title:     "FineSub 知识库审核",
+		Title:     appName,
 		URL:       "/",
 		Width:     1280,
 		Height:    860,

@@ -75,7 +75,7 @@ async def fetch(raw):
         raise ValueError('拒绝访问非公网地址')
     target = httpx.URL(raw).copy_with(host=str(ips[0]), fragment=None)
     headers = {'Host': host, 'Accept-Encoding': 'identity', 'Accept': 'text/html,text/plain',
-               'User-Agent': 'FineSubReview/1.0 (+https://github.com/Yuuu0109/finesub-review-desktop)'}
+               'User-Agent': 'FineSubKnowledgeHub/1.0 (+https://github.com/Yuuu0109/finesub-knowledge-hub)'}
     async with httpx.AsyncClient(trust_env=False, timeout=4, follow_redirects=False) as client:
         async with client.stream('GET', target, headers=headers, extensions={'sni_hostname': host}) as response:
             if response.status_code != 200:

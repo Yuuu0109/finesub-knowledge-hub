@@ -1,14 +1,52 @@
-# 旧知识定点兼容操作说明
+# FineSub Knowledge Hub 知识库兼容指南
 
-此处补丁只适用于下表的确切版本。FineSub 0.9.0、0.10.0 与旧版共享 schema 6，但不能使用 0.6.0 的补丁。新版请使用 [团队协作和独立包指南](../TEAM_REVIEW.md)。
+FineSub 0.9.0、0.10.0 和 Nonoka Sub X 内置的 0.9.0 引擎可按下文直接提取和整理。团队发布参见[团队协作和独立包指南](../TEAM_REVIEW.md)。旧版 0.5.1 / 0.6.0 的定点修订补丁仅适用于下方表格列出的提交，即使存储格式同为 schema 6，也不能套用到新版。
 
-审核站的 FineSub 0.5.1 / 0.6.0 配置支持有基线的旧正文定点保存。原生知识应用是独立步骤，需要本文对应版本的受限引擎补丁和专用工具。本次仅交付工具与隔离验证，没有修改用户 nonoka 安装或真实知识数据。
+## 导出可分享资料
 
-## 支持版本与审核入口
+在完整项目根目录运行命令，使用已安装 `backend/requirements.txt` 和 `backend/requirements-native.txt` 的 Python 环境。引擎必须来自可信的本机安装，不能从收到的资料包加载。以下 PowerShell 示例中的路径和发布页摘要请替换为实际值，输出放在知识库目录之外。
 
-对照 `Yuuu0109/nonoka-sub-x` 的两份固定源码：
+```powershell
+$src = 'D:\Nonoka X\engines\finesub-knowledge\src'
+$personal = 'D:\Nonoka X\engines\finesub-knowledge\knowledge'
+python scripts/nonoka_slots.py extract-source --source $personal --finesub-src $src --out .\share.zip
+```
 
-| 审核配置 | 存储版本 | 参考提交 | 受限补丁 |
+- 选择知识库目录或 `knowledge.sqlite` 时，桌面端和 CLI 都在只读快照上逐节点检查可见性，通过 FineSub 渲染正文。默认跳过本地条目和本地子节点。全部为私有时返回 `exported_count=0`，ZIP 中仅有清单。数据库不可读或引擎检查失败时停止，避免误用旧的 `rendered` 内容。
+- 若仅配置了 `REVIEW_FS09_SRC` 和 `REVIEW_FS10_SRC` 中的一个，提取命令可省略 `--finesub-src`。两者都设置时请显式选择。
+- 只有 Markdown 时可选择 `rendered` 目录。此时缺少节点权限信息，`source-manifest.json` 会列出 `warning` 和 `entries`。即使已过滤历史注释和部分敏感字段，分享前也要逐条检查。
+- `--include-local` 会包含私有资料，只用于本机整理。导出包为 Markdown，完整备份仍需保留数据库。
+
+## 将团队包与个人库合并
+
+```powershell
+$sha = '填写发布页上的团队包 SHA-256'
+python scripts/local_runner.py local-merge --team-bundle .\team.zip --team-sha256 $sha --personal-source $personal --finesub-src $src --out .\merged.zip
+```
+
+`local-merge` 会读取本机个人库中的私有资料，输出包应按私有资料管理。默认仅生成包，`--provider none` 不调用模型。需要模型时须同时指定提供方和范围，例如 `--provider codex --model-scope shareable`。
+
+| 资料范围 | 允许发给模型的合并材料 |
+| --- | --- |
+| `shareable` | 团队发布资料和经节点检查可完整分享的个人条目。含私有内容的合并单元、仅有 Markdown 的个人来源都会跳过。不能把本地融合包用作此模式的团队基准。 |
+| `all` | 包括本地私有资料。仅在明确允许所选模型接收这些资料时使用。 |
+
+先查看输出的 `ai.unresolved_conflicts`。如有待确认分歧，修订来源后重新合并。草稿不能通过 `--apply` 或 `apply-bundle` 激活。确认合并结果后可关闭 Nonoka，将已核对的包应用到单独槽位。
+
+```powershell
+python scripts/nonoka_slots.py --nonoka-dir $personal apply-bundle --bundle .\merged.zip --slot merged-personal --apply
+python scripts/nonoka_slots.py --nonoka-dir $personal status
+```
+
+Windows 继续使用 `%APPDATA%\FineSub Review\nonoka-slots`，无需因项目改名搬动旧槽位。桌面与 CLI 共用 `slots-state.json`，状态查询不会重写旧摘要。下一次保存时先复核旧版 Go 或 Python 摘要，确认文件相符后记录 `inventory_version=1`。实际修改仍走原有保存和回滚流程。
+
+## 旧版 0.5.1 / 0.6.0 定点修订
+
+FineSub Knowledge Hub 支持基于旧正文保存有限的修订。将修订应用到原生知识库还需对应版本的受限补丁和专用工具。
+
+以下提交来自 `Yuuu0109/nonoka-sub-x`。
+
+| 知识库配置 | 存储版本 | 参考提交 | 受限补丁 |
 | --- | --- | --- | --- |
 | `finesub-0.5.1` | schema 5 | `af32b0145f70a98199b246704076c384bfda95ee` | `engine-preserved-values.patch` |
 | `finesub-0.6.0` | schema 6 | `eb642f25e7bc83cb18c4e7a4e0289d410c643fbc` | `engine-preserved-values-0.6.0.patch` |
@@ -39,25 +77,25 @@
 
 ## 先在完整副本验证
 
-先确定实际运行的 nonoka、FineSub 模块目录及 Python/容器启动方式。本轮 schema 6 参考源码位于本机 Nonoka 源码仓库，但补丁仅应用于审核项目的隔离引擎副本，不代表运行中的安装已升级。
+先确定实际运行的 nonoka、FineSub 模块目录及 Python/容器启动方式。本轮 schema 6 参考源码位于本机 Nonoka 源码仓库，但补丁仅应用于FineSub Knowledge Hub 的隔离引擎副本，不代表运行中的安装已升级。
 
 准备 nonoka 和知识库的完整隔离副本；暂停副本的其他写入者。先使用已有 SQLite 在线备份工具，备份会包含已提交的 WAL 内容，且检查数据库完整性和外键；再保留 rendered 及其 manifest。不要在知识库目录内部创建备份目录，不覆盖已有备份。
 
 下面的变量须填成**副本**路径；本轮没有对真实库执行这些应用命令：
 
 ```powershell
-$reviewRoot = 'E:\mikan\晒太阳\finesub-review'
+$hubRoot = 'D:\finesub-knowledge-hub'
 $nonokaCopy = '填写nonoka隔离副本绝对路径'
 $knowledgeCopy = '填写已有schema6知识库隔离副本绝对路径'
 $backupRoot = '填写副本旁全新备份目录绝对路径'
 $archive = '填写下载的兼容知识库包绝对路径'
-$python = Join-Path $reviewRoot '.venv\Scripts\python.exe'
-$patch = Join-Path $reviewRoot 'scripts\engine-preserved-values-0.6.0.patch'
+$python = Join-Path $hubRoot '.venv\Scripts\python.exe'
+$patch = Join-Path $hubRoot 'scripts\engine-preserved-values-0.6.0.patch'
 # schema 5 使用 FineSub 0.5.1 源码和 engine-preserved-values.patch。
 
 if (Test-Path -LiteralPath $backupRoot) { throw '备份目录已存在，请改用新目录' }
 New-Item -ItemType Directory -Path $backupRoot
-& $python (Join-Path $reviewRoot 'scripts\backup_sqlite.py') --source (Join-Path $knowledgeCopy 'knowledge.sqlite') --output (Join-Path $backupRoot 'knowledge.sqlite')
+& $python (Join-Path $hubRoot 'scripts\backup_sqlite.py') --source (Join-Path $knowledgeCopy 'knowledge.sqlite') --output (Join-Path $backupRoot 'knowledge.sqlite')
 if ($LASTEXITCODE -ne 0) { throw '数据库备份失败，停止' }
 Copy-Item -LiteralPath (Join-Path $knowledgeCopy 'rendered') -Destination (Join-Path $backupRoot 'rendered') -Recurse
 
@@ -67,10 +105,10 @@ git -C $nonokaCopy apply $patch
 if ($LASTEXITCODE -ne 0) { throw '副本补丁未应用，停止' }
 
 $finesubSrc = Join-Path $nonokaCopy 'third_party\finesub\src'
-& $python (Join-Path $reviewRoot 'scripts\apply_compat_release.py') --finesub-src $finesubSrc --knowledge-root $knowledgeCopy --archive $archive
+& $python (Join-Path $hubRoot 'scripts\apply_compat_release.py') --finesub-src $finesubSrc --knowledge-root $knowledgeCopy --archive $archive
 if ($LASTEXITCODE -ne 0) { throw 'dry-run失败，不应用' }
 # 核对返回的 changed_nodes 和 operations 后，才应用到同一副本。
-& $python (Join-Path $reviewRoot 'scripts\apply_compat_release.py') --finesub-src $finesubSrc --knowledge-root $knowledgeCopy --archive $archive --apply
+& $python (Join-Path $hubRoot 'scripts\apply_compat_release.py') --finesub-src $finesubSrc --knowledge-root $knowledgeCopy --archive $archive --apply
 ```
 
 没有 `--apply` 时先用 SQLite 在线备份建立临时快照，再在该快照中初始化原生引擎和预检，不对源库运行迁移、收割或生成修订。SQLite 只读连接仍可能生成空 WAL/共享内存辅助文件，这不改变数据库知识内容。工具在打开原生存储之前核对补丁、发布包规则和数据库 schema，拒绝 5/6 错配及未知版本，不自动升级或降级。当前原生投影与包中基线必须一致；比较忽略格式提示/人工版本注释、空行和显示元数据，其余主体、简介、章节及原始节点行逐项核对。两个完全相同的旧行无法唯一定位，或值无法无损映射、节点跨主体共用时，工具拒绝应用。
@@ -96,7 +134,7 @@ $env:REVIEW_KNOWLEDGE_TEST_ROOT = '填写只读真实知识源或其原始完整
 $env:FINESUB6_REFERENCE_SRC = '填写固定原版0.6.0的src绝对路径'
 $env:FINESUB6_COMPAT_SRC = '填写固定0.6.0补丁副本的src绝对路径'
 $env:REVIEW_SCHEMA6_TEST_ROOT = '填写schema6完整知识库测试快照绝对路径'
-Set-Location (Join-Path $reviewRoot 'backend')
+Set-Location (Join-Path $hubRoot 'backend')
 & $python -m pytest tests -q -p no:cacheprovider --basetemp '填写全新测试临时目录绝对路径'
 ```
 

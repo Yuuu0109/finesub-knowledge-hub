@@ -107,8 +107,12 @@ def plan(db, user, ws, base_id, baseline, documents, kinds, origin, source):
     items, duplicates = [], 0
     if len(documents) > compat.MAX_FILES:
         raise ValueError('一次最多提交 2000 个条目')
+    projections = native.project(ws.profile, (
+        (path.split('/')[0], text) for path, content in documents.items() if content is not None
+        for text in (content, getattr(baseline.get(path), 'content', ''), getattr(current.get(path), 'content', ''))))
     for path, content in documents.items():
         path = compat.safe_path(path)
+        category = path.split('/')[0]
         old, head, live = baseline.get(path), current.get(path), active.get(path)
         deleted = content is None
         kind = kinds.get(path) or (old.kind if old else '')
@@ -125,7 +129,10 @@ def plan(db, user, ws, base_id, baseline, documents, kinds, origin, source):
                 errors.append('类型过长')
             if ws.profile in native.SOURCES and kind and kind not in ('动画', '其他', '社区', '游戏') and path.startswith('common/'):
                 errors.append('新版通用类型仅支持动画、游戏、社区或其他')
-            rows = delta.changes(old.content if old else '', content)
+            issue = projections.get((category, content), {}).get('error')
+            if issue and not errors:
+                errors.append(issue)
+            rows = delta.changes(old.content if old else '', content, category, projections)
             if old and old.kind != kind:
                 rows.append({'section': '索引类型', 'before': old.kind, 'after': kind, 'kind': 'document'})
             if old and not rows and not errors:
@@ -138,7 +145,7 @@ def plan(db, user, ws, base_id, baseline, documents, kinds, origin, source):
                        and all(head.origin.get(k) == origin.get(k) for k in ('level', 'attribution', 'note')))
         if head and (head.status in ('pending', 'approved') or same_source) and not errors:
             same = (head.operation == 'delete') if deleted else (
-                head.operation != 'delete' and head.kind == kind and not delta.changes(head.content, content))
+                head.operation != 'delete' and head.kind == kind and not delta.changes(head.content, content, category, projections))
             if same and head.id != getattr(live, 'id', None) and getattr(old, 'id', None) == getattr(live, 'id', None):
                 duplicates += 1
                 continue
