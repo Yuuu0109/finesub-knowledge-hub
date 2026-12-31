@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { api, post, labels, type Entry, type Detail } from "../api";
 import { useApp } from "../context";
 import Comparison from "../components/Comparison.vue";
+import StructuredPushSummary from "../components/StructuredPushSummary.vue";
 import Modal from "../components/Modal.vue";
 import Icon from "../components/Icon.vue";
 
@@ -233,6 +234,7 @@ onMounted(() => run(reload));
         <span v-for="risk in r.risks" :key="risk" class="badge needs_changes">{{ risk }}</span>
       </div>
       <p v-for="err in r.errors" :key="err" class="form-error">{{ err }}</p>
+      <StructuredPushSummary v-if="r.push_summary" :summary="r.push_summary" />
 
       <Comparison
         v-for="row in r.rows.slice(0, 4)"
@@ -313,6 +315,9 @@ onMounted(() => run(reload));
     </div>
 
     <Modal v-if="editing" :busy="busy" :title="editing.title" @close="editing = null">
+      <p v-if="editing.push_summary" class="callout">
+        修改正文会生成新修订，不继承原投稿的误听词、内部关系和发布回执。
+      </p>
       <textarea v-model="draft" rows="15" aria-label="修改正文" />
       <input
         v-model="editReason"

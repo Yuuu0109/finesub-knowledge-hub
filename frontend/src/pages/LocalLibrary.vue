@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import ActionMenu from "../components/ActionMenu.vue";
 import Icon from "../components/Icon.vue";
+import LearningArchive from "../components/LearningArchive.vue";
 import LocalKnowledgeDialog from "../components/LocalKnowledgeDialog.vue";
 import NonokaExtract from "../components/NonokaExtract.vue";
 import NonokaFolderPicker from "../components/NonokaFolderPicker.vue";
@@ -14,6 +15,8 @@ const switching = ref("");
 const loading = ref(false);
 const error = ref("");
 const notice = ref("");
+const archiveOpen = ref(false);
+const showArchiveLink = ref(false);
 const current = computed(() => status.value?.slots.find((s) => s.active));
 const busy = computed(() => loading.value || !!switching.value);
 
@@ -72,19 +75,26 @@ onUnmounted(() => window.removeEventListener("desktop-local-changed", load));
             <button class="button" :disabled="busy" @click="operation = 'replace'">
               <Icon name="swap" :size="16" />替换知识库
             </button>
+            <button class="button" :disabled="busy" @click="archiveOpen = true">
+              <Icon name="clock" :size="16" />学习归档
+            </button>
           </ActionMenu>
         </div>
       </div>
     </div>
     <p v-if="error" role="alert" class="form-error">{{ error }}</p>
-    <p v-else-if="notice" role="status" class="green-text">{{ notice }}</p>
+    <p v-else-if="notice" role="status" class="green-text">
+      {{ notice }}
+      <button v-if="showArchiveLink" class="text-button" @click="archiveOpen = true">查看学习归档</button>
+    </p>
+    <LearningArchive v-if="archiveOpen" @close="archiveOpen = false" />
     <NonokaSlots
       v-model="status"
       v-model:switching="switching"
       class="panel saved-libraries"
       :busy="loading"
       @error="error = $event"
-      @notice="notice = $event"
+      @notice="notice = $event; showArchiveLink = false"
     />
     <LocalKnowledgeDialog
       v-if="operation"
@@ -92,6 +102,7 @@ onUnmounted(() => window.removeEventListener("desktop-local-changed", load));
       :current="!!status?.hasLiveDb"
       @close="operation = ''"
       @applied="notice = $event"
+      @archived="showArchiveLink = $event"
     />
   </div>
 </template>

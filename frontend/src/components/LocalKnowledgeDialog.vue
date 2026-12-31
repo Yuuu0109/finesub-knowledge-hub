@@ -21,7 +21,7 @@ import MessageDialog from "./MessageDialog.vue";
 import Modal from "./Modal.vue";
 
 const props = defineProps<{ merge: boolean; current: boolean; team?: Release }>();
-const emit = defineEmits<{ close: []; applied: [message: string] }>();
+const emit = defineEmits<{ close: []; applied: [message: string]; archived: [available: boolean] }>();
 const base = ref<NonokaSourceOrigin>(props.current ? "current" : "file");
 const source = ref<"file" | "folder">("file");
 const includeLocal = ref(!!props.team);
@@ -116,11 +116,17 @@ async function run(kind: Action) {
       preview.value = null;
       notifyDesktopLocalChanged();
       const label = result.status.activeLabel || result.active;
-      const learning = result.learning;
-      const imported = props.merge && learning
-        ? `，导入学习事件 ${learning.events} 条、证据 ${learning.evidence} 条，跳过 ${learning.skipped} 条`
-        : "";
-      emit("applied", "已切换至 " + label + imported);
+      const learning = props.merge ? result.learning : undefined;
+      let message = "已切换至 " + label;
+      if (learning) {
+        message += `，导入学习事件 ${learning.events} 条、证据 ${learning.evidence} 条`;
+        if (learning.archived === undefined) message += `，跳过 ${learning.skipped} 条`;
+        if (learning.duplicates) message += `，去重 ${learning.duplicates} 条`;
+        if (learning.archived) message += `，未匹配 ${learning.archived} 条已在本机归档`;
+        else if (learning.archived === 0) message += "，来源库已在本机归档";
+      }
+      emit("archived", learning?.archived !== undefined);
+      emit("applied", message);
       emit("close");
     }
   } catch (e) {
@@ -154,9 +160,13 @@ async function run(kind: Action) {
         <input v-model="includeLocal" type="checkbox" :disabled="!!action" @change="error = ''" />
         包含仅自己可见的内容
       </label>
-      <p v-if="merge && includeLocal" class="muted small-text">
-        {{ team ? "只在本机合并，不上传私人内容，不使用模型。" : "应用时会尝试导入匹配的学习记录，本次不使用模型。" }}
-      </p>
+      <div v-if="merge && includeLocal" class="muted small-text">
+        <p v-if="team">只在本机合并，不上传私人内容，不使用模型。</p>
+        <template v-else>
+          <p>应用时会尝试导入匹配的学习记录，本次不使用模型。</p>
+          <p>合入 SQLite 时，未匹配记录和完整来源库会保存在本机学习归档中。</p>
+        </template>
+      </div>
     </div>
     <div v-else class="library-preview">
       <div class="merge-sources">

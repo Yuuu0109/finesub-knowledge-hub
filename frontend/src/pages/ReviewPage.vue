@@ -8,6 +8,7 @@ import MessageDialog from "../components/MessageDialog.vue";
 import FormValidation from "../components/FormValidation.vue";
 import Markdown from "../components/Markdown.vue";
 import Diff from "../components/Diff.vue";
+import StructuredPushSummary from "../components/StructuredPushSummary.vue";
 import { nextParams, queueParams, readDraft, writeDraft, removeDraft } from "../workflow";
 
 const props = defineProps<{ entryId: string; queueQuery?: string }>();
@@ -388,10 +389,15 @@ onUnmounted(() => {
           <p v-for="item in detail.warnings" :key="item">{{ item }}</p>
         </details>
 
+        <StructuredPushSummary v-if="admin && detail.entry.push_summary"
+          :key="detail.entry.id" :summary="detail.entry.push_summary" class="validation-box" />
         <Markdown v-if="tab === 'read'" :text="detail.entry.content" />
         <Diff v-else-if="tab === 'diff'" :lines="detail.diff" />
         <pre v-else-if="tab === 'raw'" class="raw-document">{{ detail.entry.content }}</pre>
         <form v-else class="edit-form" @submit.prevent="saveRevision">
+          <p v-if="detail.entry.push_summary" class="callout">
+            新修订不继承原投稿的误听词、内部关系和发布回执。
+          </p>
           <div v-if="editStale" class="callout">
             草稿已过期
             <button type="button" class="text-button" @click="editBaseRevision = detail.entry.id">

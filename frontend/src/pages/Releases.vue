@@ -7,6 +7,7 @@ import Modal from "../components/Modal.vue";
 import FormValidation from "../components/FormValidation.vue";
 import DownloadLink from "../components/DownloadLink.vue";
 import PackageCheck from "../components/PackageCheck.vue";
+import StructuredPushSummary from "../components/StructuredPushSummary.vue";
 import { toggleGroup } from "../workflow";
 import {
   applyNonokaPackage,
@@ -28,11 +29,30 @@ const rows = ref<Release[]>([]),
   publishOpen = ref(false),
   rollback = ref<Release | null>(null),
   name = ref(""),
-  notes = ref("");
+  notes = ref(""),
+  useException = ref(false),
+  exceptionReason = ref("");
+const hasStructuredPush = computed(() => !rollback.value &&
+  candidates.value.some((c) => c.structured_push && selected.value.includes(c.id)));
+const addException = computed(() => hasStructuredPush.value && useException.value);
+const releaseNotes = computed(() => addException.value
+  ? [notes.value, "共享例外：" + exceptionReason.value.trim()].filter(Boolean).join("\n")
+  : notes.value);
+const exceptionError = computed(() => {
+  if (!addException.value) return "";
+  if (/^\s*共享例外[：:]/m.test(notes.value)) return "请只在共享例外栏填写一次理由。";
+  if (!exceptionReason.value.trim() || exceptionReason.value.trim() === "具体理由")
+    return "请填写允许本次共享的实际理由。";
+  if (releaseNotes.value.length > 10000) return "发布说明与共享例外合计不能超过 10000 字。";
+  return "";
+});
 const rollbackPreview = ref<{
   parent_id: string;
   compensating: boolean;
-  items: { entry_id: string; path: string; operation: "new" | "changed" | "deleted"; before: string; after: string }[];
+  items: {
+    entry_id: string; path: string; operation: "new" | "changed" | "deleted";
+    before: string; after: string; native_extras_changed?: boolean;
+  }[];
 } | null>(null);
 const latest = computed(()=>rows.value.find(r=>r.current));
 const repeatedNames = computed(() => {
@@ -138,6 +158,8 @@ function startPublish() {
   rollbackPreview.value = null;
   name.value = `知识库 · ${new Date().toLocaleDateString("zh-CN")}`;
   notes.value = "";
+  useException.value = false;
+  exceptionReason.value = "";
   publishOpen.value = true;
 }
 async function startRollback(row: Release) {
@@ -156,11 +178,12 @@ async function startRollback(row: Release) {
   }
 }
 async function publish() {
+  if (busy.value || exceptionError.value) return;
   busy.value = true;
   try {
     await post("/releases", {
       name: name.value,
-      notes: notes.value,
+      notes: releaseNotes.value,
       revision_ids: rollback.value ? [] : selected.value,
       rollback_id: rollback.value?.id || null,
       expected_parent: rollbackPreview.value?.parent_id,
@@ -308,7 +331,8 @@ onUnmounted(() => {
             class="badge"
             :class="item.operation === 'delete' ? 'rejected' : 'approved'"
             >{{ item.operation === "delete" ? "拟删除" : "已通过" }}</span
-          ><div v-if="item.blockers.length" class="candidate-blockers"><p v-for="reason in item.blockers" :key="reason">{{ reason }}</p>
+          ><StructuredPushSummary v-if="item.push_summary" :summary="item.push_summary" compact />
+          <div v-if="item.blockers.length" class="candidate-blockers"><p v-for="reason in item.blockers" :key="reason">{{ reason }}</p>
             <button class="text-button" @click="go('review', item.entry_id, item.group_id ? 'group_id=' + item.group_id : '')">处理此项 <Icon name="arrow" :size="14" /></button>
             <button v-for="related in item.related.filter(r => r.status !== 'approved')" :key="related.id" class="text-button" @click="go('review', related.entry_id, 'group_id=' + item.group_id)">审核 {{ related.title }}</button>
           </div></div
@@ -481,9 +505,17 @@ onUnmounted(() => {
         </div>
         <section class="rollback-items" aria-label="撤销差异">
           <details v-for="item in rollbackPreview.items" :key="item.entry_id" :open="item.operation === 'deleted'">
-            <summary>{{ labels[item.operation] }} · {{ item.path }}</summary>
+            <summary>
+              {{ labels[item.operation] }} · {{ item.path }}
+              <span v-if="item.native_extras_changed">
+                · {{ item.before === item.after ? "正文未变，" : "" }}{{ item.operation === "deleted"
+                  ? "一并删除误听词和内部关系" : "按历史版本恢复误听词和内部关系" }}
+              </span>
+            </summary>
             <strong>当前内容</strong><pre>{{ item.before || '无' }}</pre>
-            <strong>恢复后</strong><pre>{{ item.after || '无' }}</pre>
+            <template v-if="!item.native_extras_changed || item.before !== item.after">
+              <strong>恢复后</strong><pre>{{ item.after || '无' }}</pre>
+            </template>
           </details>
         </section>
       </template>
@@ -497,6 +529,17 @@ onUnmounted(() => {
           :placeholder="rollback ? '回退原因' : '变更内容'"
         ></textarea>
       </label>
+      <template v-if="hasStructuredPush">
+        <label class="checkbox-label">
+          <input type="checkbox" v-model="useException" :disabled="busy" />
+          共享例外 · 允许证据不足的本机投稿随本次版本发布
+        </label>
+        <label v-if="useException">
+          共享例外理由（将写入发布说明）
+          <input v-model="exceptionReason" required maxlength="200" :disabled="busy" placeholder="说明核对依据，最多 200 字" />
+          <small v-if="exceptionError && exceptionReason" class="form-error" role="alert">{{ exceptionError }}</small>
+        </label>
+      </template>
       <FormValidation />
       <ul v-if="!rollback" class="confirmation-list">
         <li
@@ -504,12 +547,13 @@ onUnmounted(() => {
           :key="item.id"
         >
           {{ item.path }}<span>v{{ item.number }}</span>
+          <StructuredPushSummary v-if="item.push_summary" :summary="item.push_summary" />
         </li>
       </ul>
       <div class="modal-actions">
         <button type="button" class="button" @click="publishOpen = false">
           取消</button
-        ><button class="button primary" :disabled="busy">
+        ><button class="button primary" :disabled="busy || !!exceptionError">
           {{ rollback ? "确认回退并生成版本" : "确认并生成发布包" }}
         </button>
       </div>
@@ -518,6 +562,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.confirmation-list li:has(.push-summary) { flex-wrap: wrap; }
+.confirmation-list .push-summary, .candidate-item .push-summary { margin: 0; }
 .rollback-items {max-height:36vh; overflow:auto; overflow-wrap:anywhere;}
 .rollback-items summary {padding:12px 0;}
 .rollback-items pre {white-space:pre-wrap; font:inherit; margin:6px 0 12px; color:var(--ink-2);}

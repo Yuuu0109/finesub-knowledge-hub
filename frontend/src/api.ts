@@ -69,6 +69,16 @@ export type MergeUnit = {
   status: string;
   committed_revision_id?: string | null;
 };
+export type PushSummary = {
+  nodes: number;
+  items: number;
+  claims: number;
+  misheard_count: number;
+  links_count: number;
+  labels: Record<number, string>;
+  misheard: { node: number; value: string }[];
+  links: { source: number; rel: "see_also" | "supersedes" | "part_of"; target: number }[];
+};
 export type Entry = {
   id: string;
   entry_id: string;
@@ -91,6 +101,7 @@ export type Entry = {
   current_revision?: string;
   batch_id?: string;
   group_id?: string;
+  push_summary?: PushSummary;
 };
 export type RecordItem = {
   id: string;
@@ -126,7 +137,7 @@ export type Detail = {
   comparison: { kind: "previous" | "published"; number: number | null; id: string | null };
   related: Entry[];
 };
-export type ReleaseCandidate = Entry & { blockers: string[]; related: Entry[] };
+export type ReleaseCandidate = Entry & { blockers: string[]; related: Entry[]; structured_push?: boolean };
 export type Batch = {
   id: string;
   name: string;

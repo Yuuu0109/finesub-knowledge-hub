@@ -76,7 +76,7 @@ export type NonokaApplyResult = {
   previous: string;
   savedPreviousEdits: boolean;
   backedUpPersonal: boolean;
-  learning?: { events: number; evidence: number; skipped: number };
+  learning?: { events: number; evidence: number; skipped: number; archived?: number; duplicates?: number };
   bundleSha256?: string;
   subjects?: number;
   status: NonokaStatusView;
