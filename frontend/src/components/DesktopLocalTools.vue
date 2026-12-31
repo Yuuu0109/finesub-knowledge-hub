@@ -22,6 +22,7 @@ import {
   type NonokaStatusView,
 } from "../desktopLocal";
 
+const emit = defineEmits<{ checkUpdate: [] }>();
 const open = ref(false);
 const tab = ref<"llm" | "nonoka">("llm");
 const showLocation = ref(false);
@@ -245,24 +246,29 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
   <Teleport to="body">
     <Modal v-if="open" title="本机配置" :busy="busy || testing || !!switchingSlot" @close="closeDialog">
       <div class="local-tools">
-        <div class="tabs local-tabs" role="tablist" aria-label="本机配置分类">
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="tab === 'llm'"
-            :class="{ active: tab === 'llm' }"
-            @click="tab = 'llm'; error = ''; notice = ''"
-          >
-            本机模型
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="tab === 'nonoka'"
-            :class="{ active: tab === 'nonoka' }"
-            @click="tab = 'nonoka'; error = ''; notice = ''"
-          >
-            Nonoka 知识库
+        <div class="local-toolbar">
+          <div class="tabs local-tabs" role="tablist" aria-label="本机配置分类">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="tab === 'llm'"
+              :class="{ active: tab === 'llm' }"
+              @click="tab = 'llm'; error = ''; notice = ''"
+            >
+              本机模型
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="tab === 'nonoka'"
+              :class="{ active: tab === 'nonoka' }"
+              @click="tab = 'nonoka'; error = ''; notice = ''"
+            >
+              Nonoka 知识库
+            </button>
+          </div>
+          <button type="button" class="text-button" :disabled="busy || testing || !!switchingSlot" @click="emit('checkUpdate')">
+            检查更新
           </button>
         </div>
 
@@ -437,7 +443,11 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
   display: grid;
   gap: 16px;
 }
-.local-tabs {
+.local-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   border-bottom: 1px solid var(--line-1);
   margin: -4px 0 0;
 }

@@ -12,12 +12,16 @@ const error = ref(""), checked = ref(false), downloaded = ref(0), total = ref<nu
 const update = ref<UpdateInfo | null>(null);
 const busy = computed(() => downloading.value || applying.value);
 const percent = computed(() => total.value ? Math.min(100, Math.max(0, Math.round(downloaded.value / total.value * 100))) : null);
-const status = computed(() => applying.value ? "正在重启" : downloading.value ? "正在更新" : update.value?.prepared ? "重启更新" : update.value ? "有新版本" : checking.value ? "检查中" : error.value ? "检查失败" : "检查更新");
+const status = computed(() => applying.value ? "正在重启" : downloading.value ? "正在更新" : update.value?.prepared ? "重启更新" : "有新版本");
 watch(busy, value => emit("busy", value), { flush: "sync" });
 let unsubscribe: (() => void) | undefined;
 function message(e: unknown) { return e instanceof Error ? e.message : String(e); }
-async function check(visible = true, startup = false) {
-  if (visible) open.value = true;
+function openDialog() {
+  open.value = true;
+  if (!update.value) void check();
+}
+defineExpose({ openDialog });
+async function check(startup = false) {
   if (checking.value || busy.value || update.value?.prepared) return;
   checking.value = true; error.value = ""; update.value = null; checked.value = false;
   try {
@@ -56,7 +60,7 @@ onMounted(async () => {
       total.value = progress.total > 0 ? progress.total : null;
     });
     version.value = await call<string>("shell.Version");
-    await check(false, true);
+    await check(true);
   } catch (e) { error.value = message(e); }
 });
 onUnmounted(() => {
@@ -65,8 +69,8 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <button type="button" class="desktop-update-button" :class="{ available: update, failed: error }" :title="`v${version || '…'} · ${status}`" :aria-label="`v${version || '…'} · ${status}`" @click="update || busy || checking || error ? open = true : check()">
-    <Icon :name="update?.prepared ? 'check' : 'download'" :size="16" />
+  <button v-if="update" type="button" class="desktop-update-button" :title="`v${version || '…'} · ${status}`" :aria-label="`v${version || '…'} · ${status}`" @click="openDialog">
+    <Icon :name="update.prepared ? 'check' : 'download'" :size="16" />
     <span>v{{ version || '…' }}</span><span>{{ status }}</span>
   </button>
   <Teleport to="body"><Modal v-if="open" title="应用更新" :busy="busy" @close="open = false">
@@ -98,8 +102,7 @@ onUnmounted(() => {
   </Modal></Teleport>
 </template>
 <style scoped>
-.desktop-update-button.available { color: var(--brand-600); }
-.desktop-update-button.failed { color: var(--amber-600); }
+.desktop-update-button { color: var(--brand-600); }
 .desktop-update-body { display: grid; gap: 20px; }
 .desktop-release-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; padding-top: 12px; font-size: var(--text-sm); }
 .update-version { display: flex; align-items: center; gap: 14px; }

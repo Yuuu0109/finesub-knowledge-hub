@@ -10,6 +10,7 @@ import FormValidation from "./components/FormValidation.vue";
 import WelcomePanel from "./components/WelcomePanel.vue";
 import WindowControls from "./components/WindowControls.vue";
 const address = ref(savedServer());
+const updater = ref<InstanceType<typeof DesktopUpdate>>();
 const updateBusy = ref(false);
 const serverSetupKey = "finesub-review.server-setup";
 const setup = ref(!!sessionStorage.getItem(serverSetupKey));
@@ -62,8 +63,8 @@ function backHome() {
           <Icon name="link" :size="16" />更换服务器
         </button>
       </template>
-      <DesktopLocalTools />
-      <DesktopUpdate @busy="updateBusy = $event" />
+      <DesktopLocalTools @check-update="updater?.openDialog()" />
+      <DesktopUpdate ref="updater" @busy="updateBusy = $event" />
     </div>
     <WindowControls :close-disabled="updateBusy" />
   </div>

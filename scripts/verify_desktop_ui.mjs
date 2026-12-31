@@ -376,6 +376,7 @@ try {
   const nav = page.getByRole('navigation', { name: '主导航' });
   const sidebar = page.locator('#app-navigation');
   const bar = page.locator('.desktop-bar');
+  const updateButton = bar.locator('.desktop-update-button');
   const windowButton = name => bar.locator('.window-controls').getByRole('button', { name, exact: true });
   const brand = sidebar.getByRole('button', { name: '返回我的知识库' });
   async function checkIcon(button, icon, size = 20) {
@@ -666,13 +667,16 @@ try {
   assert.equal(await page.evaluate(() => window.requests.length), beforeExtract);
   assert.ok(await page.evaluate(() => !window.extractCalls.some(([method]) => method === 'shell.ReadNonokaSource')));
   checks.push('连接前可提取当前库和目录，取消、隐私选择、保存及关闭均不发出上传请求');
-  // The shell checks in the background at launch, before it has connected: the
-  // button says so while the answer is outstanding.
-  await click(`v${version} · 检查中`);
+  // Opening the settings entry during the startup check must reuse the pending request.
+  assert.equal(await updateButton.count(), 0);
+  await click('本机配置');
+  await local.getByRole('button', { name: '检查更新' }).click();
   await see('正在检查更新');
+  assert.equal(await page.evaluate(() => window.counts.check), 0);
   assert.equal(await page.locator('.update-version strong').textContent(), 'FineSub Knowledge Hub');
   assert.equal(await page.locator('.update-footer a').getAttribute('href'), 'https://github.com/Yuuu0109/finesub-knowledge-hub/releases');
   await click('关闭');
+  await local.getByRole('button', { name: '关闭弹窗' }).click();
   assert.equal(await page.locator('dialog[open]').count(), 0);
   await gated('finishStartupCheck');
   await click(`v${version} · 有新版本`);
@@ -702,7 +706,7 @@ try {
   // Connecting mounts the app; it must not re-run the check or forget its result.
   assert.equal(await page.evaluate(() => window.counts.startup), 1, 'the launch check must run once');
   await click(`v${version} · 有新版本`);
-  await checkIcon(page.locator('.desktop-update-button'), 'download', 16);
+  await checkIcon(updateButton, 'download', 16);
   checks.push('启动时后台检查、连接前后保留同一更新状态、不自动下载');
 
   await page.locator('.update-version b').filter({ hasText: `v${newer}` }).waitFor();
@@ -745,11 +749,13 @@ try {
   await page.evaluate(() => window.scenario.check = 'network');
   await click('重新检查');
   await alert('无法连接更新源');
+  assert.equal(await updateButton.count(), 0);
   await page.evaluate(() => window.scenario.check = 'latest');
   await click('重新检查');
   // Go answers "up to date" with the zero value; the page must read that as no
   // update at all, and offer nothing to install.
   await see('已是最新版本');
+  assert.equal(await updateButton.count(), 0);
   assert.equal(await page.getByRole('button', { name: '下载并安装', exact: true }).count(), 0);
   checks.push('限流、网络错误各自可读，重试后回到已是最新');
 
@@ -760,7 +766,7 @@ try {
   await page.waitForFunction(() => typeof window.finishInstall === 'function');
   await gated('finishInstall');
   await see('已安装 · 重启生效');
-  await checkIcon(page.locator('.desktop-update-button'), 'check', 16);
+  await checkIcon(updateButton, 'check', 16);
   checks.push('导航和按钮使用 Lucide，保留各自尺寸与线宽，更新安装后下载图标切换为勾选');
   assert.equal(await page.evaluate(() => window.counts.apply), 0, 'installing must not restart by itself');
   assert.equal(await page.getByRole('button', { name: '稍后重启', exact: true }).count(), 1);
@@ -1177,6 +1183,18 @@ try {
   await validation(serverInput, '请输入完整的网址，例如 https://example.com');
   assert.equal(await page.evaluate(() => window.requests.length), 0);
   checks.push('管理员登录按顺序提示账号和密码，服务器连接页同样拦截空地址与错误网址');
+  await page.evaluate(() => window.scenario.check = 'latest');
+  await gated('finishStartupCheck');
+  assert.equal(await updateButton.count(), 0);
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+  await click('本机配置');
+  await local.getByRole('button', { name: '检查更新' }).click();
+  await see('已是最新版本');
+  assert.equal(await page.evaluate(() => window.counts.check), 1);
+  await click('关闭');
+  await local.getByRole('button', { name: '关闭弹窗' }).click();
+  assert.equal(await updateButton.count(), 0);
+  checks.push('后台检查中、无新版或检查失败时标题栏隐藏更新入口，本机配置可手动检查');
   assert.deepEqual(errors, []);
   await writeFile(join(evidence, 'result.json'), JSON.stringify({
     mode: 'mocked window.mygo, no native execution', version, offered: newer, checks, notes, pageErrors: errors
