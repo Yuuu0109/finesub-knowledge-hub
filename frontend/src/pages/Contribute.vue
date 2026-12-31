@@ -492,7 +492,7 @@ async function send(submit: boolean) {
   min-width: 0;
 }
 .field-grid strong {
-  font-size: 19px;
+  font-size: var(--text-xl);
   line-height: 2;
 }
 .line,

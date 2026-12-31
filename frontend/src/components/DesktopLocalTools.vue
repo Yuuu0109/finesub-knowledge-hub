@@ -234,10 +234,11 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
   <button
     type="button"
     class="desktop-tool-button"
+    aria-label="本机配置"
     title="模型和知识库设置"
     @click="openDialog('llm')"
   >
-    <Icon name="settings" :size="14" />
+    <Icon name="settings" :size="16" />
     <span>本机配置</span>
   </button>
 
@@ -433,23 +434,6 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
 </template>
 
 <style scoped>
-.desktop-tool-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  background: transparent;
-  color: var(--ink-2);
-  padding: 0 8px;
-  border-radius: var(--r-sm);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.desktop-tool-button:hover {
-  background: var(--surface-1);
-  color: var(--ink-1);
-}
 .local-tools {
   display: grid;
   gap: 16px;
@@ -506,7 +490,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
 }
 .mono-path {
   display: block;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--ink-2);
   overflow-wrap: anywhere;
   line-height: 1.5;

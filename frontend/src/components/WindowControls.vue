@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 无边框窗口没有系统标题栏，最小化、最大化与关闭由页面自己画。
 import { onMounted, onUnmounted, ref } from "vue";
+import Icon from "./Icon.vue";
 
 type Controls = {
   minimize(): Promise<void>;
@@ -69,7 +70,7 @@ async function close() {
 <template>
   <div v-if="controls" class="window-controls">
     <button type="button" title="最小化" aria-label="最小化" @click="minimize">
-      <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5h6" /></svg>
+      <Icon name="minimize" :size="16" />
     </button>
     <button
       type="button"
@@ -77,16 +78,10 @@ async function close() {
       :aria-label="maximized ? '还原' : '最大化'"
       @click="toggle"
     >
-      <svg v-if="!maximized" viewBox="0 0 10 10" aria-hidden="true">
-        <rect x="2.5" y="2.5" width="5" height="5" />
-      </svg>
-      <svg v-else viewBox="0 0 10 10" aria-hidden="true">
-        <rect x="2" y="3.5" width="4.5" height="4.5" />
-        <path d="M3.5 3.5V2h4.5v4.5H6.5" />
-      </svg>
+      <Icon :name="maximized ? 'restore' : 'maximize'" :size="16" />
     </button>
     <button type="button" class="window-close" :disabled="closeDisabled" title="关闭" aria-label="关闭" @click="close">
-      <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5" /></svg>
+      <Icon name="close" :size="16" />
     </button>
   </div>
 </template>

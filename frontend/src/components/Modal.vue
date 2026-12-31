@@ -23,7 +23,7 @@ onMounted(() => dialog.value?.showModal());
     <div class="modal-header">
       <h2 :id="titleId">{{ title }}</h2>
       <button class="icon-button" :disabled="busy" aria-label="关闭弹窗" @click="emit('close')">
-        <Icon name="close" />
+        <Icon name="close" :size="18" />
       </button>
     </div>
     <div class="modal-body"><slot /></div>

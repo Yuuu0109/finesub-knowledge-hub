@@ -49,7 +49,7 @@ async function switchTo(slotName?: string) {
           </div>
           <div class="slot-meta muted small-text">
             <span v-if="slot.releaseName">{{ slot.releaseName }}</span>
-            <span v-if="slot.subjects" class="mono-num">{{ slot.subjects }} 词条</span>
+            <span v-if="slot.subjects">{{ slot.subjects }} 词条</span>
             <span v-if="slot.updatedAt">{{ date(slot.updatedAt) }}</span>
           </div>
         </div>
@@ -76,9 +76,6 @@ async function switchTo(slotName?: string) {
   justify-content: space-between;
   gap: 12px;
 }
-.slot-head h3 {
-  font-size: var(--text-sm);
-}
 .slot-row {
   padding: 10px 0;
   border-top: 1px solid var(--line-1);
@@ -104,9 +101,7 @@ async function switchTo(slotName?: string) {
 }
 .slot-meta {
   gap: 10px;
-}
-.mono-num {
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .slot-empty {
   padding: 8px 0;

@@ -271,7 +271,6 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
   margin-bottom: 20px;
 }
 .deck-head h1 {
-  font-size: 25px;
   margin-bottom: 4px;
 }
 .deck-head span,
@@ -290,7 +289,7 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
 }
 .pace {
   border-bottom: 1px solid var(--line-1);
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -318,8 +317,8 @@ progress::-webkit-progress-value {
 }
 .sheet h2,
 .finish h2 {
-  font-size: 24px;
-  line-height: 1.35;
+  font-size: var(--text-page);
+  line-height: 1.4;
   margin: 8px 0;
 }
 .context,
@@ -335,7 +334,7 @@ progress::-webkit-progress-value {
 .source b {
   flex-shrink: 0;
   color: var(--ink-3);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 .options {
   display: flex;
@@ -367,7 +366,7 @@ progress::-webkit-progress-value {
   touch-action: manipulation;
   flex: 1;
   min-height: 54px;
-  font-size: 16px;
+  font-size: var(--text-lg);
   gap: 9px;
   font-weight: 600;
 }
@@ -386,13 +385,13 @@ progress::-webkit-progress-value {
   border-color: var(--red-100);
 }
 kbd {
-  font: 12px var(--font-mono);
+  font: var(--text-xs)/1.4 var(--font-mono);
   padding: 2px 5px;
   border: 1px solid currentColor;
   border-radius: 4px;
 }
 .hint {
-  font-size: 13px;
+  font-size: var(--text-sm);
   margin-top: 15px;
   text-align: center;
 }
@@ -410,11 +409,6 @@ kbd {
   .deck-head {
     margin-bottom: 14px;
   }
-  .deck-head h1,
-  .sheet h2,
-  .finish h2 {
-    font-size: 21px;
-  }
   .pace,
   .sheet,
   .answers {
@@ -428,7 +422,7 @@ kbd {
   }
   .answers .button {
     padding: 4px;
-    font-size: 15px;
+    font-size: var(--text-md);
     min-height: 50px;
   }
   .hint {

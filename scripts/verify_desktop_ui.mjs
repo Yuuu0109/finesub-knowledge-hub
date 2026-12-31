@@ -52,7 +52,8 @@ try {
     localStorage.setItem('finesub-review.server', serverAddress);
     // The scenario the mock answers with, and what the page was seen asking for.
     window.scenario = { check: 'new', install: 'ok' };
-    window.counts = { startup: 0, check: 0, install: 0, apply: 0 };
+    window.counts = { startup: 0, check: 0, install: 0, apply: 0, minimize: 0, close: 0 };
+    let maximized = false;
     window.requests = [];
     window.savedDownloads = [];
     window.replacements = [];
@@ -137,7 +138,12 @@ try {
       preferences: {},
       channel,
       on: (name, fn) => { listeners.set(name, fn); return () => listeners.delete(name); },
-      window: { minimize: async () => {}, toggleMaximize: async () => {}, isMaximized: async () => false, close: async () => {} },
+      window: {
+        minimize: async () => { window.counts.minimize++; },
+        toggleMaximize: async () => { maximized = !maximized; },
+        isMaximized: async () => maximized,
+        close: async () => { window.counts.close++; },
+      },
       once: () => () => {},
       async call(method, ...args) {
         if (method === 'plugin:fetch.Fetch') {
@@ -369,6 +375,7 @@ try {
   const nav = page.getByRole('navigation', { name: '主导航' });
   const sidebar = page.locator('#app-navigation');
   const bar = page.locator('.desktop-bar');
+  const windowButton = name => bar.locator('.window-controls').getByRole('button', { name, exact: true });
   const brand = sidebar.getByRole('button', { name: '返回我的知识库' });
   async function checkIcon(button, icon, size = 20) {
     const svg = button.locator(':scope > svg');
@@ -388,10 +395,43 @@ try {
     const region = el => getComputedStyle(el).getPropertyValue('--app-region').trim();
     assert.equal(await sidebar.locator('.sidebar-header').evaluate(region), 'drag');
     assert.equal(await brand.locator('img').evaluate(region), 'no-drag');
+    for (const [name, icon] of [['最小化', 'minus'], ['最大化', 'square'], ['关闭', 'x']]) {
+      const button = windowButton(name);
+      await button.waitFor();
+      await checkIcon(button, icon, 16);
+      const { width, height } = await button.boundingBox();
+      assert.equal(width, 46, name);
+      assert.ok(height >= 41 && height <= 42, name);
+      const svg = button.locator('svg');
+      assert.equal(await svg.evaluate(region), 'no-drag', name);
+      assert.deepEqual(await svg.evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.width, style.height, parseFloat(style.strokeWidth)];
+      }), ['16px', '16px', 1.7], name);
+    }
   }
   await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   assert.equal(await page.title(), 'FineSub Knowledge Hub · 知识库中心');
   await checkDesktopBrand();
+  await checkIcon(bar.locator('.server-switch'), 'link', 16);
+  await checkIcon(bar.locator('.desktop-tool-button'), 'sliders-horizontal', 16);
+  await windowButton('最小化').click();
+  assert.equal(await page.evaluate(() => window.counts.minimize), 1);
+  await windowButton('最大化').click();
+  await windowButton('还原').waitFor();
+  await checkIcon(windowButton('还原'), 'copy', 16);
+  await windowButton('还原').click();
+  await windowButton('最大化').waitFor();
+  await checkIcon(windowButton('最大化'), 'square', 16);
+  await page.evaluate(() => window.addEventListener('desktop-before-update', e => e.preventDefault(), { once: true }));
+  let closeAlert;
+  page.once('dialog', async dialog => { closeAlert = dialog.message(); await dialog.dismiss(); });
+  await windowButton('关闭').click();
+  assert.equal(closeAlert, '操作未完成或草稿未能保存');
+  assert.equal(await page.evaluate(() => window.counts.close), 0);
+  await windowButton('关闭').click();
+  assert.equal(await page.evaluate(() => window.counts.close), 1);
+  checks.push('窗口按钮保留点击区，模拟最小化、最大化与还原，草稿拦截关闭后可重试');
   assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库']);
   await checkIcon(nav.getByRole('button', { name: '我的知识库' }), 'monitor');
   await checkIcon(page.getByRole('button', { name: '刷新本地知识库' }), 'rotate-cw', 17);
@@ -659,7 +699,7 @@ try {
   // Connecting mounts the app; it must not re-run the check or forget its result.
   assert.equal(await page.evaluate(() => window.counts.startup), 1, 'the launch check must run once');
   await click(`v${version} · 有新版本`);
-  await checkIcon(page.locator('.desktop-update-button'), 'download', 14);
+  await checkIcon(page.locator('.desktop-update-button'), 'download', 16);
   checks.push('启动时后台检查、连接前后保留同一更新状态、不自动下载');
 
   await page.locator('.update-version b').filter({ hasText: `v${newer}` }).waitFor();
@@ -675,6 +715,7 @@ try {
   await page.evaluate(() => window.emitGo('desktop-update-progress', { downloaded: 20971520, total: 20971520 }));
   await see('正在校验并安装');
   assert.equal(await page.getByRole('button', { name: '关闭弹窗', exact: true }).isDisabled(), true);
+  assert.equal(await bar.locator('.window-close').isDisabled(), true);
   assert.equal(await page.getByRole('button', { name: '关闭', exact: true }).last().isDisabled(), true);
   checks.push('真实事件订阅更新进度、增量回退归零、100%进入验签状态');
   assert.equal(await page.locator('progress').count(), 1);
@@ -711,7 +752,7 @@ try {
   await page.waitForFunction(() => typeof window.finishInstall === 'function');
   await gated('finishInstall');
   await see('已安装 · 重启生效');
-  await checkIcon(page.locator('.desktop-update-button'), 'check', 14);
+  await checkIcon(page.locator('.desktop-update-button'), 'check', 16);
   checks.push('导航和按钮使用 Lucide，保留各自尺寸与线宽，更新安装后下载图标切换为勾选');
   assert.equal(await page.evaluate(() => window.counts.apply), 0, 'installing must not restart by itself');
   assert.equal(await page.getByRole('button', { name: '稍后重启', exact: true }).count(), 1);

@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Download,
   FileText,
   KeyRound,
@@ -16,6 +17,7 @@ import {
   Menu,
   Merge,
   MessageSquareText,
+  Minus,
   Monitor,
   Pencil,
   Plus,
@@ -23,6 +25,7 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Square,
   Upload,
   Users,
   X,
@@ -55,6 +58,9 @@ const icons = {
   close: X,
   arrow: ArrowRight,
   chevron: ChevronRight,
+  minimize: Minus,
+  maximize: Square,
+  restore: Copy,
 };
 </script>
 

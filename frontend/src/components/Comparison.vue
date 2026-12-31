@@ -65,13 +65,13 @@ defineProps<{
   border-left-color: var(--green-600);
 }
 small {
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 .pair p {
   font-family: var(--font-serif);
   color: var(--ink-1);
-  font-size: 21px;
+  font-size: var(--text-xl);
   font-weight: 500;
   line-height: 1.65;
   white-space: pre-wrap;
@@ -82,7 +82,7 @@ small {
   margin: 12px 0;
 }
 .compact p {
-  font: 15px/1.6 var(--font-sans);
+  font: var(--text-md)/1.6 var(--font-sans);
 }
 .compact .pair > div {
   padding: 10px 14px;
@@ -98,7 +98,7 @@ small {
     padding: 12px 14px;
   }
   .pair p {
-    font-size: 18px;
+    font-size: var(--text-emphasis);
     margin-top: 3px;
   }
 }

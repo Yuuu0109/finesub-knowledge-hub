@@ -58,7 +58,9 @@ function backHome() {
     <div class="desktop-bar-actions">
       <template v-if="!setup">
         <span v-if="signedIn" class="server-status"><span></span>已连接</span>
-        <button class="server-switch" type="button" :title="address" :disabled="updateBusy" @click="switchServer"><Icon name="link" :size="14" />更换服务器</button>
+        <button class="server-switch" type="button" :title="address" :disabled="updateBusy" @click="switchServer">
+          <Icon name="link" :size="16" />更换服务器
+        </button>
       </template>
       <DesktopLocalTools />
       <DesktopUpdate @busy="updateBusy = $event" />

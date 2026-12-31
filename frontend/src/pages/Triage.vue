@@ -390,13 +390,13 @@ footer,
   padding: 18px 20px;
 }
 .task h2 {
-  font-size: 18px;
+  font-size: var(--text-emphasis);
   line-height: 1.45;
 }
 .source,
 small {
   color: var(--ink-3);
-  font-size: 13px;
+  font-size: var(--text-sm);
   line-height: 1.6;
   white-space: pre-line;
 }

@@ -654,14 +654,14 @@ onUnmounted(() => {
 .cli-fallback:only-child { border-top: 0; padding-top: 0; }
 .cli-fallback summary { cursor: pointer; font-size: var(--text-xs); color: var(--ink-3); padding: 2px 0; }
 .cli-row { margin: 8px 0; justify-content: flex-start; }
-.runner-cmd { display: block; padding: 10px 12px; background: var(--surface-1); border: 1px solid var(--line-1); border-radius: var(--r-sm); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.runner-cmd { display: block; padding: 10px 12px; background: var(--surface-1); border: 1px solid var(--line-1); border-radius: var(--r-sm); font-family: var(--font-mono); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .unit-card { padding: 12px 0; border-top: 1px solid var(--line-1); }
 .unit-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
 .unit-head > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.conflict-list { margin: 8px 0 0 18px; padding: 0; font-size: 13px; color: var(--ink-2); }
+.conflict-list { margin: 8px 0 0 18px; padding: 0; font-size: var(--text-sm); color: var(--ink-2); }
 .split-form { display: grid; gap: 12px; overflow-wrap: anywhere; }
 .split-form label { display: grid; gap: 6px; }
-.mono-editor { width: 100%; font-family: var(--font-mono); font-size: 13px; line-height: 1.55; }
+.mono-editor { width: 100%; font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.55; }
 @media (max-width: 900px) { .merge-grid { grid-template-columns: 1fr; } }
 @media (max-width: 720px) {
   .merge-workbench :deep(.page-heading),
