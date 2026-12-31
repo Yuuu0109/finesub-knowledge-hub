@@ -12,7 +12,7 @@ from . import compat, delta, merge_engine, node_markdown
 from .db import (DEFAULT_TEAM_ID, Entry, Material, MergeSession, MergeSource, MergeSourceDoc,
                  MergeUnit, Release, Revision, now, uid)
 from .security import admin, current_team_id, current_user, db_session
-from .services import audit, decide, new_revision, require_in_team, workspace_lock
+from .services import approve_together, audit, new_revision, require_in_team, workspace_lock
 
 router = APIRouter(prefix='/api/merge-sessions')
 member = Depends(current_user, scope='function')
@@ -45,8 +45,9 @@ class ProposalPayload(Payload):
 
 
 class ResolveUnitPayload(Payload):
-    action: Literal['ready', 'skip', 'edit']
+    action: Literal['ready', 'skip', 'edit', 'split']
     content: str | None = Field(default=None, max_length=1_000_000)
+    split_titles: dict[str, str] = Field(default_factory=dict, max_length=2000)
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=False)
 
 
@@ -229,7 +230,10 @@ def run_index(session_id: str, request: Request, user=manager, db=session_dep):
     source_docs = _source_docs(db, ms)
 
     baseline = _baseline_docs(db, team_id, ms.base_release_id)
-    built = merge_engine.build_merge_units(baseline, source_docs, ms.profile)
+    try:
+        built = merge_engine.build_merge_units(baseline, source_docs, ms.profile)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
     db.execute(delete(MergeUnit).where(MergeUnit.session_id == ms.id))
     db.add_all(_new_unit(ms, item) for item in built)
@@ -383,13 +387,37 @@ def _needs_manual_review(unit):
 @router.patch('/{session_id}/units/{unit_id}/resolve')
 def resolve_unit(session_id: str, unit_id: str, body: ResolveUnitPayload, request: Request, user=manager, db=session_dep):
     team_id = current_team_id(request)
-    workspace_lock(db, team_id)
+    ws = workspace_lock(db, team_id)
     ms = require_in_team(db, MergeSession, session_id, team_id)
     unit = require_in_team(db, MergeUnit, unit_id, team_id)
     if unit.session_id != ms.id:
         raise HTTPException(404, '合并单元不存在')
     if unit.status == 'committed':
         raise HTTPException(409, '该合并单元已提交至审核队列')
+    if body.action == 'split':
+        if ms.base_release_id != ws.latest_release or ms.profile != ws.profile:
+            raise HTTPException(409, '总库版本已变化，请重新索引后拆分')
+        baseline = _baseline_docs(db, team_id, ms.base_release_id)
+        paths = {s['raw_path'] for c in unit.candidates_json for s in c['sources']}
+        try:
+            parts = merge_engine.split_distinct(_unit_view(unit), baseline, _source_docs(db, ms, paths),
+                                                ms.profile, split_titles=body.split_titles)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        separated = [_new_unit(ms, part) for part in parts]
+        _check_merge_heads(db, team_id, separated, baseline)
+        taken = {p.casefold() for p in db.scalars(select(MergeUnit.target_path).where(
+            MergeUnit.session_id == ms.id, MergeUnit.id != unit.id))}
+        if not separated or any(part.target_path.casefold() in taken for part in separated):
+            raise HTTPException(409, '拆分标题与会话内其他条目重复或没有可提交的变化')
+        db.delete(unit)
+        db.flush()
+        db.add_all(separated)
+        db.flush()
+        ms.updated_at = now()
+        audit(db, user, 'merge.split', unit_id, team_id=team_id, session_id=ms.id,
+              split_into=[part.id for part in separated], titles=body.split_titles)
+        return {'units': [_unit_view(part) for part in separated]}
     if body.action == 'skip':
         unit.status = 'skipped'
     elif body.action == 'edit':
@@ -403,8 +431,12 @@ def resolve_unit(session_id: str, unit_id: str, body: ResolveUnitPayload, reques
         unit.final_content = body.content
         if unit.ai_status == 'completed':
             unit.ai_proposal_json = {**unit.ai_proposal_json, 'reviewed_by': user.id}
-            unit.line_provenance_json = merge_engine.reviewed_provenance(
-                body.content, unit.line_provenance_json, unit.ai_proposal_json.get('unresolved_choices', []))
+            try:
+                unit.line_provenance_json = merge_engine.reviewed_provenance(
+                    body.content, unit.line_provenance_json, unit.ai_proposal_json.get('unresolved_choices', []),
+                    category=unit.category, profile=ms.profile)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         unit.conflicts_json = [c for c in unit.conflicts_json if c.get('kind') not in ('entity', 'absorption')]
         unit.status = 'ready'
     else:
@@ -445,7 +477,7 @@ def commit_session(session_id: str, body: CommitSessionPayload, request: Request
     team_id = current_team_id(request)
     ws = workspace_lock(db, team_id)
     ms = require_in_team(db, MergeSession, session_id, team_id)
-    if ms.base_release_id != ws.latest_release:
+    if ms.base_release_id != ws.latest_release or ms.profile != ws.profile:
         raise HTTPException(409, '总库正式版本已变化，请先重新执行一次确定性索引后再提交')
     q = select(MergeUnit).where(MergeUnit.session_id == ms.id, MergeUnit.status == 'ready')
     if body.unit_ids:
@@ -458,11 +490,15 @@ def commit_session(session_id: str, body: CommitSessionPayload, request: Request
     baseline_map = _baseline_docs(db, team_id, ms.base_release_id)
     entries = _check_merge_heads(db, team_id, units, baseline_map)
     created_ids: list[str] = []
-    approved_count = 0
+    approvals = []
 
     for unit in units:
         if _needs_manual_review(unit):
             raise HTTPException(409, f'请先查看并编辑「{unit.target_path}」，核对后再保存')
+        if body.auto_approve and ws.profile in node_markdown.MODERN and (
+                not unit.candidates_json or
+                any(c.get('parser_commit') != node_markdown.MODERN[ws.profile] for c in unit.candidates_json)):
+            raise HTTPException(409, '旧草稿或离线预览不能自动通过，请先配置对应版本的原生引擎并重新索引')
         content = unit.final_content or unit.deterministic_draft
         _, errors = compat.validate(unit.target_path, content, ws.profile,
                                     baseline=baseline_map.get(unit.target_path, {}).get('content'))
@@ -500,8 +536,11 @@ def commit_session(session_id: str, body: CommitSessionPayload, request: Request
         absorbed_existing = [p for p in dict.fromkeys(unit.absorb_paths_json or []) if p in baseline_map and p != unit.target_path]
         if absorbed_existing:
             # Recheck edited drafts and proposals saved before absorption reconciliation existed.
-            checked, choices = merge_engine.reconcile_absorptions(
-                unit.target_path, content, unit.absorb_paths_json, baseline_map, {}, [])
+            try:
+                checked, choices = merge_engine.reconcile_absorptions(
+                    unit.target_path, content, unit.absorb_paths_json, baseline_map, {}, [], profile=ws.profile)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
             reviewed = {(c['section'], c['key']) for c in unit.ai_proposal_json.get('unresolved_choices', [])
                         if c.get('kind') == 'absorption'}
             if delta.changes(content, checked) or any((c['section'], c['key']) not in reviewed for c in choices):
@@ -533,8 +572,7 @@ def commit_session(session_id: str, body: CommitSessionPayload, request: Request
         unit.committed_revision_id = rev.id
         created_ids.append(rev.id)
         if body.auto_approve:
-            decide(db, entry.id, rev.id, 'approved', f'多源汇总「{ms.name}」直通通过', user, team_id=team_id)
-            approved_count += 1
+            approvals.append((rev, f'多源汇总「{ms.name}」直通通过'))
 
         for absorbed_path in absorbed_existing:
             old_entry = entries.get(absorbed_path)
@@ -549,14 +587,15 @@ def commit_session(session_id: str, body: CommitSessionPayload, request: Request
                 }
                 created_ids.append(del_rev.id)
                 if body.auto_approve:
-                    decide(db, old_entry.id, del_rev.id, 'approved', f'多源汇总「{ms.name}」并入去重直通通过', user, team_id=team_id)
-                    approved_count += 1
+                    approvals.append((del_rev, f'多源汇总「{ms.name}」并入去重直通通过'))
 
+    if approvals:
+        approve_together(db, ws, approvals, user, require_native=ws.profile in node_markdown.MODERN)
     remaining = db.scalar(select(MergeUnit.id).where(
         MergeUnit.session_id == ms.id, MergeUnit.status.in_(['open', 'ready'])).limit(1))
     ms.status = 'partially_committed' if remaining else 'committed'
     ms.updated_at = now()
     audit(db, user, 'merge.commit', ms.id, team_id=team_id, revisions=created_ids, count=len(created_ids),
           auto_approve=body.auto_approve)
-    return {'created': len(created_ids), 'approved': approved_count, 'revision_ids': created_ids,
+    return {'created': len(created_ids), 'approved': len(approvals), 'revision_ids': created_ids,
             'session_status': ms.status}

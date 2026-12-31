@@ -15,6 +15,7 @@
  *        (default: desktop/build/windows-amd64)
  */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { isInstallerArtifact, verifyPortableExecutable } from "./package_desktop.mjs";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
@@ -44,7 +45,9 @@ if (!allowPrevious) {
 }
 
 // 2. The archive must come from this exact release, not merely share a basename.
-assert.equal(manifest.url, `https://github.com/${config.updates.github}/releases/download/${config.updates.tagPrefix}${manifest.version}/finesub-review-${manifest.version}-windows-amd64.tar.gz`);
+const legacy = allowPrevious && manifest.version === "0.4.1";
+const repo = legacy ? "Yuuu0109/finesub-review-desktop" : config.updates.github;
+assert.equal(manifest.url, `https://github.com/${repo}/releases/download/${config.updates.tagPrefix}${manifest.version}/finesub-review-${manifest.version}-windows-amd64.tar.gz`);
 
 // 2. The archive the manifest names.
 const archiveName = `finesub-review-${manifest.version}-windows-amd64.tar.gz`;
@@ -74,9 +77,26 @@ const tamperedDigest = createHash("sha256").update(tampered).digest();
 assert.ok(!verify(null, tamperedDigest, key, signature), "A tampered archive still verified");
 
 // 5. The portable executable itself.
-const exeName = "FineSub Review.exe";
+const exeName = legacy ? "FineSub Review.exe" : "FineSub Knowledge Hub.exe";
 const exe = await readFile(join(folder, exeName));
 verifyPortableExecutable(exe);
+
+// MyGo swaps files by name, then relaunches the original path. Check the
+// actual signed bytes, including the portable names GitHub gives downloads.
+const tar = (flag, ...args) => execFileSync("tar", [flag, archiveName, ...args],
+  { cwd: folder, timeout: 30000, maxBuffer: 128 * 1024 * 1024 });
+const launchers = legacy ? [] : ["FineSub Review.exe", "FineSub.Review.exe", "FineSub.Knowledge.Hub.exe"];
+const names = tar("-tzf").toString().trim().split(/\r?\n/);
+assert.deepEqual(names.sort(), [exeName, ...launchers].sort(), "Wrong update archive layout");
+assert.ok(tar("-xOzf", exeName).equals(exe), "Archive and portable executable differ");
+let launcher;
+for (const name of launchers) {
+  const bytes = tar("-xOzf", name);
+  assert.equal(bytes.subarray(0, 2).toString(), "MZ");
+  assert.ok(bytes.includes(Buffer.from(exeName)), `Wrong relaunch target in ${name}`);
+  launcher ??= bytes;
+  assert.ok(launcher.equals(bytes), `Mismatched launcher ${name}`);
+}
 
 // 6. SHA256SUMS covers the artifacts it lists, with the right digests.
 let sumsPath = join(folder, "SHA256SUMS");

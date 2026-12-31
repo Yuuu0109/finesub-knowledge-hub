@@ -12,6 +12,7 @@ def test_homepage_and_production_assets():
         assert response.status_code == 200
         assert 'text/html' in response.headers['content-type']
         assert 'id="app"' in response.text
+        assert '<title>FineSub Knowledge Hub · 知识库中心</title>' in response.text
         assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', response.text)
         assert any(path.endswith('.js') for path in assets)
         assert any(path.endswith('.css') for path in assets)

@@ -74,7 +74,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           pnpm install --frozen-lockfile
           pnpm test:desktop
-          pnpm build
+          node ../scripts/build_desktop.mjs
       - name: Browser interaction checks
         shell: pwsh
         run: |
@@ -83,8 +83,6 @@ jobs:
           node "$env:RUNNER_TEMP/ui-check/node_modules/playwright/cli.js" install chromium
           $env:PLAYWRIGHT_MODULE = "$env:RUNNER_TEMP/ui-check/node_modules/playwright"
           node scripts/verify_desktop_ui.mjs
-      - name: Embed the frontend into the Go shell
-        run: node scripts/embed_frontend.mjs
       - name: Go tests
         working-directory: desktop
         run: go test -v ./...
@@ -99,8 +97,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           mygo build -debug -skip-build-command
           $shortSha = $env:SOURCE_SHA.Substring(0, 8)
-          $exe = "finesub-review-dev-$shortSha.exe"
-          Copy-Item -LiteralPath 'build/windows-amd64/FineSub Review.exe' -Destination $exe
+          $exe = "finesub-knowledge-hub-dev-$shortSha.exe"
+          Copy-Item -LiteralPath 'build/windows-amd64/FineSub Knowledge Hub.exe' -Destination $exe
           "PORTABLE_EXE=desktop/$exe" >> $env:GITHUB_ENV
       - name: Build the signed release
         if: env.SIGNED_RELEASE == 'true'
@@ -108,7 +106,7 @@ jobs:
         env:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
           GH_TOKEN: ${{ github.token }}
-        run: mygo build
+        run: mygo build -skip-build-command
       - name: Verify signature, checksums and the portable executable
         if: env.SIGNED_RELEASE == 'true'
         run: node scripts/verify_desktop.mjs
@@ -121,7 +119,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $releaseDir = "output/desktop-${{ steps.metadata.outputs.version }}"
           node scripts/verify_desktop.mjs $releaseDir --portable-only
-          "PORTABLE_EXE=$releaseDir/FineSub Review.exe" >> $env:GITHUB_ENV
+          "PORTABLE_EXE=$releaseDir/FineSub Knowledge Hub.exe" >> $env:GITHUB_ENV
       - name: Verify Windows GUI subsystem and application icon
         run: |
           $exe = (Get-Item -LiteralPath $env:PORTABLE_EXE).FullName
@@ -147,7 +145,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: env.SIGNED_RELEASE == 'true'
         with:
-          name: finesub-review-windows
+          name: finesub-knowledge-hub-windows
           path: |
             output/desktop-*/
             release-notes.txt
@@ -169,7 +167,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: finesub-review-windows
+          name: finesub-knowledge-hub-windows
           path: release
       # Upload into a draft first. Clients must never see a partially uploaded feed.
       # Existing releases are deliberately not overwritten by reruns.
@@ -181,7 +179,10 @@ jobs:
           RELEASE_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          gh release create "$RELEASE_TAG" --draft --target "$RELEASE_COMMIT" --title "FineSub Review ${RELEASE_TAG#desktop-v}" --notes-file release/release-notes.txt
+          # Installed 0.4.1 clients follow the old repository's GitHub redirect.
+          curl --fail --silent --show-error --location --retry 3 https://api.github.com/repos/Yuuu0109/finesub-review-desktop |
+            jq -e --arg repo "$GH_REPO" '.id == 1435454636 and .full_name == $repo'
+          gh release create "$RELEASE_TAG" --draft --target "$RELEASE_COMMIT" --title "FineSub Knowledge Hub ${RELEASE_TAG#desktop-v}" --notes-file release/release-notes.txt
           gh release upload "$RELEASE_TAG" release/output/desktop-*/*
           flags=(--draft=false --latest=false)
           if [[ "${RELEASE_TAG#desktop-v}" == *-* ]]; then flags+=(--prerelease); fi

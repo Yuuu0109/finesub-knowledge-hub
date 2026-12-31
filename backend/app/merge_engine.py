@@ -17,7 +17,7 @@ import re
 import unicodedata
 import zipfile
 
-from . import compat, delta, materials, node_markdown
+from . import compat, delta, materials, native, node_markdown
 
 PUNCT_RE = re.compile(r'[\s!！?？·・._\-—~～()（）「」『』《》【】\[\]:：;；,，、/／\\"\'`]+')
 ALLOWED_AI_OPS = frozenset({'append_row', 'update_row', 'set_intro', 'conflict_choice'})
@@ -35,7 +35,9 @@ TABLE_TERM_DESC = frozenset({'说明', '描述', '备注', 'description', 'note'
 def _t2s(text: str) -> str:
     try:
         from opencc import OpenCC  # type: ignore
-        return _t2s_cache.setdefault('cc', OpenCC('t2s')).convert(text)
+        if 'cc' not in _t2s_cache:
+            _t2s_cache['cc'] = OpenCC('t2s')
+        return _t2s_cache['cc'].convert(text)
     except Exception:
         return text
 
@@ -56,8 +58,10 @@ def _split_aliases(raw: str) -> list[str]:
     return [x.strip() for x in re.split(r'[,、，/／;；]+', raw or '') if x.strip()]
 
 
-def _extract_rows_with_lines(content: str) -> tuple[str, list[dict]]:
+def _extract_rows_with_lines(content: str, *, view=None, category=None) -> tuple[str, list[dict]]:
     """Parse markdown into (intro, [{line, section, kind, key, body}])."""
+    if view and 'error' not in view:
+        return view['intro'], view['rows']
     try:
         cleaned = node_markdown.clean_lines(content)
     except ValueError:
@@ -88,6 +92,10 @@ def _extract_rows_with_lines(content: str) -> tuple[str, list[dict]]:
                 rows.append({'line': lineno, 'section': '背景', 'kind': 'note', 'key': '', 'body': body})
             continue
         sec, kind, k = delta.key(section, body)
+        if category == 'style' and kind == 'term':
+            # Offline compatibility preview. Native style sections contain
+            # prose, even when an example has several pipe-separated voices.
+            kind, k = 'note', ''
         rows.append({'line': lineno, 'section': sec, 'kind': kind, 'key': k, 'body': body})
     return intro, rows
 
@@ -195,7 +203,7 @@ def _parse_table_bytes(filename: str, data: bytes, default_category: str) -> lis
 
 
 def parse_source_upload(filename: str, data: bytes, *, default_category: str = 'common',
-                        profile: str = 'finesub-0.9.0') -> tuple[list[dict], dict]:
+                        profile: str = 'finesub-0.9.0', src=None) -> tuple[list[dict], dict]:
     """Parse any supported external source (ZIP / Markdown / raw notes / CSV / TSV) without hard-rejecting raw notes."""
     safe = compat.safe_path(filename)
     lower = safe.lower()
@@ -294,16 +302,19 @@ def parse_source_upload(filename: str, data: bytes, *, default_category: str = '
         raise ValueError('支持 ZIP（rendered/提取包/团队包）、Markdown、TXT 笔记及 CSV/TSV 表格')
 
     enriched = []
+    views = native.project(profile, ((d['category'], d['raw_content']) for d in raw_docs), src=src)
     for doc in raw_docs:
         content = doc['raw_content']
+        view = views.get((doc['category'], content))
         if profile in node_markdown.NODE_PROFILES:
-            try:
-                content = '\n'.join(line for _, line in node_markdown.clean_lines(content)).strip() + '\n'
-            except ValueError:
-                pass
+            # Remove private guidance, keeping line numbers stable for quotes.
+            visible = dict(node_markdown.clean_lines(content))
+            content = '\n'.join(visible.get(n, '') for n in range(1, max(visible, default=0) + 1)) + '\n'
         meta_info = compat.metadata(doc['raw_path'], content)
         _, val_errors = compat.validate(doc['raw_path'], content, profile)
-        intro, rows = _extract_rows_with_lines(content)
+        intro, rows = _extract_rows_with_lines(content, view=view, category=doc['category'])
+        if view and view.get('error'):
+            val_errors.append(view['error'])
         is_unstructured = bool(doc.get('unstructured')) or (not re.search(r'^##\s+', content, re.M))
         enriched.append({
             'category': doc['category'],
@@ -356,10 +367,15 @@ def _term_parts(body: str) -> list[str]:
     return [part.strip() for part in body.split('|', 3)]
 
 
+def _row_key(row):
+    key = row.get('token') or (exact_key(row['key']) if row['key'] else row['body'])
+    return row['section'], row['kind'], key
+
+
 def _merge_term_rows(base_row: dict | None, incoming_rows: list[dict]) -> tuple[str | None, list[dict], dict | None]:
     """Deterministically union term aliases when zh translation & desc match; otherwise emit conflict."""
     all_rows = ([base_row] if base_row else []) + incoming_rows
-    parsed = [(r, _term_parts(r['body'])) for r in all_rows if r['body'].count('|') >= 3]
+    parsed = [(r, r.get('fields') or _term_parts(r['body'])) for r in all_rows if r['body'].count('|') >= 3]
     if not parsed:
         return None, [], None
     zh_set = {p[1] for _, p in parsed if len(p) >= 2}
@@ -370,13 +386,22 @@ def _merge_term_rows(base_row: dict | None, incoming_rows: list[dict]) -> tuple[
         canonical_desc = next(iter(desc_set), '')
         merged_aliases: list[str] = []
         seen_alias = set()
-        for _, parts in parsed:
-            for a in _split_aliases(parts[2] if len(parts) >= 3 else ''):
-                ak = exact_key(a)
+        for row, parts in parsed:
+            aliases = row.get('aliases')
+            if aliases is None:
+                aliases = [(exact_key(a), a) for a in _split_aliases(parts[2])]
+            for ak, a in aliases:
                 if ak not in seen_alias:
                     seen_alias.add(ak)
                     merged_aliases.append(a)
-        body = f'{canonical_src} | {canonical_zh} | {"、".join(merged_aliases)} | {canonical_desc}'
+        first, fields = parsed[0]
+        original = first.get('aliases')
+        if original is None:
+            original = [(exact_key(a), a) for a in _split_aliases(fields[2])]
+        if fields[3] == canonical_desc and seen_alias == {token for token, _ in original}:
+            body = first['body']  # do not introduce whitespace-only revisions
+        else:
+            body = f'{canonical_src} | {canonical_zh} | {"、".join(merged_aliases)} | {canonical_desc}'
         ev_ids = [r['eid'] for r, _ in parsed]
         return body, ev_ids, None
     # Conflicting translation or description
@@ -417,7 +442,7 @@ def _render_document(title: str, intro: str, section_rows: dict[str, list[str]],
 
 
 def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], profile: str, *,
-                      exact_only: bool = False) -> list[dict]:
+                      exact_only: bool = False, src=None) -> list[dict]:
     """Run Stage-1 deterministic clustering, union-only merge, conflict detection and 4-bucket classification."""
     # Build lookup indexes from baseline docs
     base_by_path: dict[str, dict] = {}
@@ -425,32 +450,42 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
     name_to_bases: dict[str, set[str]] = defaultdict(set)
     fuzzy_to_bases: dict[str, set[str]] = defaultdict(set)
     base_terms: dict[str, set[str]] = {}
+    # Reparse at index time, as a session can have been uploaded under older
+    # grammar or under a different team profile. One isolated call per batch.
+    entries = [(p.split('/')[0], d['content']) for p, d in baseline_docs.items()]
+    entries.extend((d['category'], d.get('content', d.get('raw_content'))) for d in source_docs)
+    views = native.project(profile, entries, src=src)
 
     for path, info in baseline_docs.items():
         cat = path.split('/')[0]
         title = PurePosixPath(path).stem
         content = info['content']
-        intro, rows = _extract_rows_with_lines(content)
+        view = views.get((cat, content), {})
+        if view.get('error') or view.get('title', title) != title:
+            raise ValueError(f'基准库 {path} 不能按当前原生规则解析：{view.get("error", "标题和路径不同")}')
+        intro, rows = _extract_rows_with_lines(content, view=view, category=cat)
         meta = compat.metadata(path, content)
-        aliases = _split_aliases(meta['aliases'])
+        aliases = view['aliases'] if view else _split_aliases(meta['aliases'])
         try:
-            native_names = node_markdown.native_names(content, title)
+            native_names = view['names'] if view else node_markdown.native_names(content, title)
         except ValueError:
             native_names = []
         base_by_path[path] = {
             'path': path, 'category': cat, 'title': title, 'entry_id': info.get('entry_id'),
             'kind': info.get('kind') or meta['kind'], 'content': content, 'intro': intro, 'rows': rows,
+            'intro_line': view.get('intro_line', 2),
         }
-        ek = exact_key(title)
+        ek = view.get('title_key') or exact_key(title)
         exact_to_base[(cat, ek)] = path
         if cat != 'style':
-            for n in [title, *aliases, *native_names]:
+            names = [title, *native_names, *aliases]
+            for n, token in zip(names, view.get('match_keys') or map(exact_key, names), strict=True):
                 if n.strip():
-                    name_to_bases[exact_key(n)].add(path)
+                    name_to_bases[token].add(path)
                     fk = fuzzy_key(n)
                     if fk:
                         fuzzy_to_bases[fk].add(path)
-            base_terms[path] = {exact_key(r['key']) for r in rows if r['kind'] == 'term' and r['key']}
+            base_terms[path] = {_row_key(r)[2] for r in rows if r['kind'] == 'term' and r['key']}
 
     # Group source docs into logical entity clusters
     clusters: dict[str, dict] = {}
@@ -475,16 +510,27 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
     for doc in source_docs:
         cat = doc['category']
         title = doc['title']
+        text = doc.get('content', doc.get('raw_content'))
+        view = views.get((cat, text), {})
+        if view:
+            if view.get('error') or view['title'] != title:
+                doc = {**doc, 'unstructured': True}
+                view = {}
+            else:
+                doc = {**doc, 'intro': view['intro'], 'intro_line': view.get('intro_line', 2),
+                       'parsed_rows': view['rows']}
         if exact_only:
+            # A human may distinguish homonyms. Keep the projected row,
+            # quotes, original source path and identity untouched.
+            title = doc.get('split_title', title)
             path = f'{cat}/{title}.md'
             base_path = path if path in base_by_path else None
             ck = ('base:' if base_path else 'new:') + path.casefold()
             ensure_cluster(ck, cat, path, base_path)['source_docs'].append(doc)
             continue
-        ek = exact_key(title)
+        ek = view.get('title_key') or exact_key(title)
         fk = fuzzy_key(title)
-        doc_aliases = _split_aliases(doc.get('aliases', ''))
-        doc_terms = {exact_key(r['key']) for r in doc.get('parsed_rows', []) if r['kind'] == 'term' and r['key']}
+        doc_terms = {_row_key(r)[2] for r in doc.get('parsed_rows', []) if r['kind'] == 'term' and r['key']}
 
         # 1. Exact path / exact category+title match against baseline
         matched_base = exact_to_base.get((cat, ek))
@@ -493,8 +539,8 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
         # 2. Cross-category or alias/fuzzy match against baseline (non-style)
         if not matched_base and cat != 'style':
             alias_hits = set()
-            for n in [title, *doc_aliases]:
-                alias_hits |= name_to_bases.get(exact_key(n), set())
+            for token in view.get('match_keys') or map(exact_key, [title, *_split_aliases(doc.get('aliases', ''))]):
+                alias_hits |= name_to_bases.get(token, set())
             fuzzy_hits = set(fuzzy_to_bases.get(fk, set())) if fk else set()
             # Term Jaccard recall for very similar subjects
             term_hits = set()
@@ -571,10 +617,11 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
         base_intro = base_info['intro'] if base_info else ''
         intro_candidates: dict[str, list[str]] = defaultdict(list)
         if base_intro:
-            eid = 'B:L2'
+            line = base_info['intro_line']
+            eid = f'B:L{line}'
             evidence_pool[eid] = {
                 'source_code': 'B', 'label': '总库当前正式版', 'raw_path': target_path,
-                'line': 2, 'section': '简介', 'text': base_intro,
+                'line': line, 'section': '简介', 'text': base_intro,
             }
             intro_candidates[base_intro].append(eid)
 
@@ -590,7 +637,7 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
                 }
                 if r['section'] not in section_order:
                     section_order.append(r['section'])
-                row_key = (r['section'], r['kind'], exact_key(r['key']) if r['key'] else r['body'])
+                row_key = _row_key(r)
                 base_row_map[row_key].append(rec)
 
         # Register all source doc rows
@@ -609,14 +656,15 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
                 'raw_path': doc['raw_path'], 'title': doc['title'], 'unstructured': bool(doc.get('unstructured')),
             })
             if doc.get('intro'):
-                eid = f'{scode}:L2'
+                line = doc.get('intro_line', 2)
+                eid = f'{scode}:L{line}'
                 idx = 1
                 while eid in evidence_pool:
                     idx += 1
-                    eid = f'{scode}:L2_{idx}'
+                    eid = f'{scode}:L{line}_{idx}'
                 evidence_pool[eid] = {
                     'source_id': doc['source_id'], 'source_code': scode, 'label': doc['label'],
-                    'raw_path': doc['raw_path'], 'line': 2, 'section': '简介', 'text': doc['intro'],
+                    'raw_path': doc['raw_path'], 'line': line, 'section': '简介', 'text': doc['intro'],
                 }
                 intro_candidates[doc['intro']].append(eid)
             for r in doc.get('parsed_rows', []):
@@ -633,7 +681,7 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
                 }
                 if r['section'] not in section_order:
                     section_order.append(r['section'])
-                row_key = (r['section'], r['kind'], exact_key(r['key']) if r['key'] else r['body'])
+                row_key = _row_key(r)
                 inc_row_map[row_key].append(rec)
 
         # Resolve intro
@@ -656,7 +704,20 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
             sec, kind, _ = rkey
             b_list = base_row_map.get(rkey, [])
             i_list = inc_row_map.get(rkey, [])
-            if kind == 'term':
+            if views and len(b_list) > 1:
+                # Repeated labels or homonyms already in the library cannot
+                # safely be collapsed by selecting the first matching row.
+                by_body = defaultdict(list)
+                for rec in [*b_list, *i_list]:
+                    by_body[rec['body']].append(rec['eid'])
+                for rec in b_list:
+                    rendered_sections[sec].append(rec['body'])
+                    line_provenance.append({'section': sec, 'body': rec['body'],
+                                            'evidence_ids': by_body[rec['body']], 'synthesis': 'direct'})
+                if set(by_body) - {r['body'] for r in b_list}:
+                    conflicts.append({'section': sec, 'kind': kind, 'key': rkey[2],
+                                      'options': [{'body': b, 'evidence_ids': ids} for b, ids in by_body.items()]})
+            elif kind == 'term':
                 merged_body, ev_ids, conflict = _merge_term_rows(b_list[0] if b_list else None, i_list)
                 if conflict:
                     conflicts.append(conflict)
@@ -705,7 +766,14 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
         draft = _render_document(title, chosen_intro, rendered_sections, section_order)
         # Skip units that have zero effective changes against baseline and no ambiguities/conflicts
         if base_info and not cluster['ambiguous_reasons'] and not conflicts and not any_unstructured:
-            if not delta.changes(base_info['content'], draft):
+            if views:
+                # The baseline rows do not include the renderer's check notes.
+                before = [(r['section'], r['body']) for r in base_info['rows']]
+                after = [(sec, body) for sec, bodies in rendered_sections.items() for body in bodies]
+                unchanged = chosen_intro == base_intro and before == after
+            else:
+                unchanged = not delta.changes(base_info['content'], draft)
+            if unchanged:
                 continue
 
         _, val_errors = compat.validate(target_path, draft, profile, baseline=base_info['content'] if base_info else None)
@@ -724,8 +792,9 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
             bucket = 'pure_new'
 
         needs_ai = bucket in ('entity_ambiguity', 'field_conflict', 'unstructured_note')
+        parser_commit = node_markdown.MODERN[profile] if views else None
         stamp = compat.digest(json.dumps([
-            profile, ck, target_path, bucket, draft,
+            profile, parser_commit, ck, target_path, bucket, draft,
             sorted(evidence_pool.keys()), conflicts, cluster['ambiguous_reasons'],
         ], ensure_ascii=False, sort_keys=True))
 
@@ -739,7 +808,7 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
             'unit_stamp': stamp,
             'evidence_pool': evidence_pool,
             'conflicts': conflicts,
-            'candidates': [{'reasons': cluster['ambiguous_reasons'],
+            'candidates': [{'reasons': cluster['ambiguous_reasons'], 'parser_commit': parser_commit,
                             'titles': sorted(cluster['candidate_titles']),
                             'sources': source_summaries}],
             'line_provenance': line_provenance,
@@ -751,34 +820,54 @@ def build_merge_units(baseline_docs: dict[str, dict], source_docs: list[dict], p
     return units
 
 
-def split_distinct(unit: dict, baseline_docs: dict, source_docs: list[dict], profile: str) -> list[dict]:
+def split_distinct(unit: dict, baseline_docs: dict, source_docs: list[dict], profile: str, *,
+                   src=None, split_titles=None) -> list[dict]:
     """Rebuild only the original sources of this cluster, without another fuzzy match."""
     refs = {(s['source_id'], s['raw_path']) for c in unit['candidates'] for s in c['sources']}
     docs = [d for d in source_docs if (d['source_id'], d['raw_path']) in refs]
-    paths = {f'{d["category"]}/{d["title"]}.md' for d in docs}
+    if split_titles is not None:
+        if (len(docs) < 2 or len({d['raw_path'] for d in docs}) != 1
+                or len(docs) != len(split_titles) or set(split_titles) != {d['source_id'] for d in docs}):
+            raise ValueError('请为同一原始路径的每份来源分别指定标题')
+        titles = {source: title.strip() for source, title in split_titles.items()}
+        if any(not title or _sanitize_title(title) != title for title in titles.values()):
+            raise ValueError('拆分标题不能为空，不能含路径字符，长度最多 120 字')
+        if len({exact_key(title) for title in titles.values()}) != len(docs):
+            raise ValueError('拆分标题不能重名')
+        docs = [dict(d, split_title=titles[d['source_id']]) for d in docs]
+    paths = {f'{d["category"]}/{d.get("split_title", d["title"])}.md' for d in docs}
+    if split_titles is not None and (paths & baseline_docs.keys()) - {docs[0]['raw_path']}:
+        raise ValueError('拆分标题不能覆盖其他已发布条目')
     if len({p.casefold() for p in paths | {unit['target_path']}}) < 2:
         return []  # Identical names cannot be separated safely without a human.
     bases = {path: baseline_docs[path] for path in paths if path in baseline_docs}
-    return build_merge_units(bases, docs, profile, exact_only=True)
+    return build_merge_units(bases, docs, profile, exact_only=True, src=src)
 
 
 def reconcile_absorptions(target_path, content, absorb_paths, baseline_docs, evidence_pool, provenance, *,
-                          prefer_target=False):
+                          prefer_target=False, profile=None, src=None):
     """Union published facts before deleting aliases. Conflicting values require a human choice."""
-    intro, rows = _extract_rows_with_lines(content)
+    category = target_path.split('/')[0]
+    entries = [(category, content)] + [(category, baseline_docs[p]['content'])
+                                       for p in [target_path, *absorb_paths] if p in baseline_docs]
+    views = native.project(profile, entries, src=src)
+    for view in views.values():
+        if view.get('error'):
+            raise ValueError(view['error'])
+    intro, rows = _extract_rows_with_lines(content, view=views.get((category, content)), category=category)
     sections = defaultdict(list)
     positions = {}
     citations = {(p['section'], p['body']): p for p in provenance}
     choices = []
-    aliases = [PurePosixPath(p).stem for p in absorb_paths]
+    aliases = [views.get((category, baseline_docs.get(p, {}).get('content')), {}).get(
+        'quoted_title', PurePosixPath(p).stem) for p in absorb_paths]
     alias_ids = []
     use_aliases = not target_path.startswith('style/')
 
-    def row_key(r):
-        return r['section'], r['kind'], exact_key(r['key']) if r['key'] else r['body']
-
+    existing_rows = {}
     for r in rows:
-        positions[row_key(r)] = len(sections[r['section']])
+        positions[_row_key(r)] = len(sections[r['section']])
+        existing_rows[_row_key(r)] = r
         sections[r['section']].append(r['body'])
 
     def cite(section, body, ids, previous=None):
@@ -793,9 +882,12 @@ def reconcile_absorptions(target_path, content, absorb_paths, baseline_docs, evi
     for index, path in enumerate([target_path, *absorb_paths]):
         if path not in baseline_docs:
             continue
-        old_intro, old_rows = _extract_rows_with_lines(baseline_docs[path]['content'])
+        old_text = baseline_docs[path]['content']
+        old_view = views.get((category, old_text), {})
+        old_intro, old_rows = _extract_rows_with_lines(old_text, view=old_view, category=category)
         if old_intro:
-            old_rows.insert(0, {'line': 2, 'section': '简介', 'kind': 'intro', 'key': '', 'body': old_intro})
+            old_rows = [{'line': old_view.get('intro_line', 2), 'section': '简介',
+                         'kind': 'intro', 'key': '', 'body': old_intro}, *old_rows]
         for r in old_rows:
             sec, body = r['section'], r['body']
             eid = f'B:L{r["line"]}'
@@ -810,21 +902,27 @@ def reconcile_absorptions(target_path, content, absorb_paths, baseline_docs, evi
                 cite(sec, intro, [eid], previous)
                 continue
             if use_aliases and sec == '档案' and r['key'] in ('别名', '本名') and (index or r['key'] == '别名'):
-                aliases.extend(_split_aliases(re.sub(r'^(?:\[[^\]]+\]|[^:：]+[:：])\s*', '', body)))
+                aliases.extend(r['names'] if 'names' in r else
+                               _split_aliases(re.sub(r'^(?:\[[^\]]+\]|[^:：]+[:：])\s*', '', body)))
                 alias_ids.append(eid)
                 continue
-            key = row_key(r)
+            key = _row_key(r)
             if key not in positions:
                 positions[key] = len(sections[sec])
+                existing_rows[key] = r
                 sections[sec].append(body)
             pos = positions[key]
             existing = sections[sec][pos]
             if existing != body:
                 merged = None
                 if r['kind'] == 'term':
-                    merged, _, conflict = _merge_term_rows({**r, 'body': existing, 'eid': ''}, [{**r, 'eid': eid}])
+                    prior = existing_rows[key]
+                    merged, _, conflict = _merge_term_rows({**prior, 'body': existing, 'eid': ''}, [{**r, 'eid': eid}])
                     if conflict:
                         merged = None
+                    elif 'aliases' in prior:
+                        existing_rows[key] = {**prior, 'fields': _term_parts(merged),
+                                              'aliases': [*prior['aliases'], *r['aliases']]}
                 if merged:
                     body = merged
                 elif index == 0 and prefer_target:
@@ -844,24 +942,27 @@ def reconcile_absorptions(target_path, content, absorb_paths, baseline_docs, evi
             cite(sec, body, [eid], existing)
 
     if aliases and use_aliases:
-        profile = sections['档案']
-        idx = next((i for i, b in enumerate(profile) if re.match(r'^(?:\[别名\]|别名[:：])', b)), None)
-        current = profile[idx] if idx is not None else ''
-        names = _split_aliases(re.sub(r'^(?:\[别名\]|别名[:：])\s*', '', current))
+        archive = sections['档案']
+        idx = next((i for i, b in enumerate(archive) if re.match(r'^(?:\[别名\]|别名[:：])', b)), None)
+        current = archive[idx] if idx is not None else ''
+        names = next((r['names'] for r in rows if r['body'] == current and 'names' in r), None)
+        if names is None:
+            names = _split_aliases(re.sub(r'^(?:\[别名\]|别名[:：])\s*', '', current))
         prefix = '别名: ' if current.startswith('别名') else '[别名] '
         body = prefix + '、'.join(dict.fromkeys([*names, *aliases]))
         if idx is None:
-            profile.append(body)
+            archive.append(body)
         else:
-            profile[idx] = body
+            archive[idx] = body
         if alias_ids or current:
             cite('档案', body, alias_ids, current)
     return _render_document(PurePosixPath(target_path).stem, intro, sections, list(sections)), choices
 
 
-def reviewed_provenance(content, provenance, choices):
+def reviewed_provenance(content, provenance, choices, *, category=None, profile=None):
     """Keep the supporting quotes when a reviewer reconciles published values."""
-    intro, rows = _extract_rows_with_lines(content)
+    view = native.project(profile, [(category, content)]).get((category, content))
+    intro, rows = _extract_rows_with_lines(content, view=view, category=category)
     visible = {(r['section'], r['body']) for r in rows} | {('简介', intro)}
     kept = {(p['section'], p['body']): p for p in provenance if (p['section'], p['body']) in visible}
     evidence = defaultdict(list)
@@ -879,7 +980,7 @@ def reviewed_provenance(content, provenance, choices):
 
 
 def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content: str | None = None, *,
-                      baseline_docs: dict | None = None) -> dict:
+                      baseline_docs: dict | None = None, src=None) -> dict:
     """Zero-trust validation and deterministic rendering of a Runner AI proposal.
 
     Enforces:
@@ -928,7 +1029,21 @@ def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content
 
     # Start from deterministic draft (which preserves all baseline lines)
     base_draft = unit.get('deterministic_draft') or ''
-    intro, rows = _extract_rows_with_lines(base_draft)
+    # Use the same section-aware identities to locate AI edits as we did to
+    # resolve the sources. Never turn a line of dialogue into a term update.
+    updates = [(str(o.get('section') or '').strip(), str(o.get('body') or '').strip())
+               for o in ops if isinstance(o, dict) and o.get('op') in ('append_row', 'update_row')]
+    probes = [f'# 校验\n示例。\n## {s}\n- {b}\n' for s, b in updates]
+    views = native.project(profile, ((category, text) for text in [base_draft, *probes]), src=src)
+    intro, rows = _extract_rows_with_lines(base_draft, view=views.get((category, base_draft)), category=category)
+    keys = {(r['section'], r['body']): (r['kind'], r['key']) for r in rows}
+    for key, text in zip(updates, probes):
+        projected = views.get((category, text), {}).get('rows', [])
+        if len(projected) == 1:
+            row = projected[0]
+            keys[key] = (row['kind'], row['key'])
+        elif views:
+            raise ValueError('建议行无法按原生规则解析，请核对章节、标签和正文')
     section_order: list[str] = []
     section_rows: dict[str, list[str]] = defaultdict(list)
     for r in rows:
@@ -985,16 +1100,18 @@ def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content
                 section_order.append(section)
             if kind == 'update_row':
                 match_key_str = str(op.get('match_key') or '').strip()
-                _, new_kind, new_key = delta.key(section, body)
-                replaced = False
+                new_kind, new_key = keys.get((section, body), delta.key(section, body)[1:])
+                matches = []
                 for i, existing_body in enumerate(section_rows[section]):
-                    _, ekind, ekey = delta.key(section, existing_body)
+                    ekind, ekey = keys.get((section, existing_body), delta.key(section, existing_body)[1:])
                     if (match_key_str and match_key_str in existing_body) or (
                             new_kind == ekind and new_key and exact_key(new_key) == exact_key(ekey)):
-                        section_rows[section][i] = body
-                        replaced = True
-                        break
-                if not replaced and body not in section_rows[section]:
+                        matches.append(i)
+                if len(matches) > 1:
+                    raise ValueError('建议同时命中多行，请明确指定要修改的内容')
+                if matches:
+                    section_rows[section][matches[0]] = body
+                elif body not in section_rows[section]:
                     section_rows[section].append(body)
             elif body not in section_rows[section]:
                 section_rows[section].append(body)
@@ -1007,7 +1124,8 @@ def apply_ai_proposal(unit: dict, proposal: dict, profile: str, baseline_content
     rendered = _render_document(title, intro, section_rows, section_order)
     if absorb_paths or target_path != unit['target_path']:
         rendered, choices = reconcile_absorptions(target_path, rendered, absorb_paths, baseline_docs or {},
-                                                  evidence_pool, provenance, prefer_target=target_path != unit['target_path'])
+                                                  evidence_pool, provenance, prefer_target=target_path != unit['target_path'],
+                                                  profile=profile, src=src)
         unresolved_choices.extend(choices)
         if baseline_docs is not None:
             baseline_content = baseline_docs.get(target_path, {}).get('content')

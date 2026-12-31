@@ -61,6 +61,7 @@ def test_native_validation_and_publication(profile, tmp_path):
     row = a.get('/api/releases').json()[0]
     assert row['current'] and row['report']['native']['subjects'] == 3
     assert row['report']['native']['commit'] == grammar.MODERN[profile]
+    assert row['report']['native']['index_verification'] == 'native'
     assert zip_files(a, rid)['common/作品.md'] == COMMON
     with pytest.raises(ValueError, match='隔离团队库'):
         native.verify(profile, {}, target=tmp_path)

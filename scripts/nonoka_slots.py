@@ -29,7 +29,8 @@ BUNDLE_FORMAT = 'finesub-review-nonoka-bundle-1'
 STATE_FILE = 'slots-state.json'
 SLOT_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}$')
 MAX_BUNDLE_BYTES = 128 * 1024 * 1024
-PRIVATE_LABELS = ('[中之人]', '[真实姓名]', '[隐私]')
+PRIVATE_FIELD = re.compile(r'^\s*(?:[-*+]\s*)?\[\s*(?:中之人|真实姓名|隐私)\s*\]')
+INVENTORY_VERSION = 1
 
 
 def default_nonoka_knowledge_dir() -> Path:
@@ -40,6 +41,7 @@ def default_nonoka_knowledge_dir() -> Path:
 
 
 def default_slots_dir() -> Path:
+    # The desktop updater retains this directory across the Knowledge Hub rename.
     appdata = os.getenv('APPDATA')
     if appdata:
         return Path(appdata) / 'FineSub Review' / 'nonoka-slots'
@@ -167,7 +169,7 @@ def sqlite_online_copy(src_db: Path, dst_db: Path) -> None:
         src.close()
 
 
-def inventory_knowledge(folder: Path) -> str:
+def _inventory_files(folder: Path) -> dict[str, str]:
     """Digest knowledge.sqlite and rendered/ only (never hashes glossary/)."""
     ensure_regular(folder)
     files: dict[str, str] = {}
@@ -183,7 +185,35 @@ def inventory_knowledge(folder: Path) -> str:
                 path = ensure_regular(Path(parent) / name)
                 if path.is_file():
                     files[path.relative_to(folder).as_posix()] = sha256_bytes(path.read_bytes())
-    return sha256_bytes(json.dumps(files, sort_keys=True).encode('utf-8'))
+    return files
+
+
+def _inventory_digest(files: dict[str, str]) -> str:
+    # Keep the desktop's encoding/json format so pre-Hub desktops can still
+    # use this file. The keys can be arbitrary UTF-8 relative paths.
+    encoded = json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    for char in '<>&\u2028\u2029':
+        encoded = encoded.replace(char, f'\\u{ord(char):04x}')
+    return sha256_bytes(encoded.encode('utf-8'))
+
+
+def inventory_knowledge(folder: Path) -> str:
+    return _inventory_digest(_inventory_files(folder))
+
+
+def _matches_inventory(folder: Path, slot: dict, *, migrate: bool = False) -> bool:
+    files = _inventory_files(folder)
+    actual = _inventory_digest(files)
+    version = slot.get('inventory_version', 0)
+    if version not in (0, INVENTORY_VERSION):
+        raise ValueError('无法识别知识库清单版本，请升级客户端')
+    if slot.get('inventory') != actual:
+        if version or slot.get('inventory') != sha256_bytes(json.dumps(files, sort_keys=True).encode('utf-8')):
+            return False
+    # Migrate only on writes and only after checking the exact live payload.
+    if migrate and not version:
+        slot.update(inventory=actual, inventory_version=INVENTORY_VERSION)
+    return True
 
 
 def _rename_payload(src: Path, dst: Path) -> None:
@@ -260,25 +290,34 @@ def write_state(slots_dir: Path, state: dict) -> None:
 
 
 def verify_nonoka_bundle(bundle_path: Path, expected_sha256: str = '') -> tuple[dict, bytes]:
-    raw = bundle_path.read_bytes()
+    with bundle_path.open('rb') as bundle:
+        raw = bundle.read(MAX_BUNDLE_BYTES + 1)
     if len(raw) > MAX_BUNDLE_BYTES:
         raise ValueError('知识库包超过 128 MB 上限')
     actual_sha = sha256_bytes(raw)
     if expected_sha256 and actual_sha != expected_sha256.lower():
         raise ValueError('文件 SHA-256 与发布页记录不匹配，已拒绝导入')
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        names = z.namelist()
+        if sum(i.file_size for i in z.infolist()) > MAX_BUNDLE_BYTES:
+            raise ValueError('解压后内容超过 128 MB 上限')
+        names = [i.filename for i in z.infolist() if not i.is_dir()]
         if 'finesub-review-team-manifest.json' not in names or 'knowledge.sqlite' not in names:
             raise ValueError('不是有效的 Nonoka 预编译团队包（缺少 manifest 或 knowledge.sqlite）')
+        if z.getinfo('finesub-review-team-manifest.json').file_size > 4 * 1024 * 1024:
+            raise ValueError('团队包清单超过 4 MB 上限')
         manifest = json.loads(z.read('finesub-review-team-manifest.json').decode('utf-8'))
         if manifest.get('format') != BUNDLE_FORMAT:
             raise ValueError('未知的 Nonoka 团队包格式')
+        if (manifest.get('release') or {}).get('unresolved_merge'):
+            raise ValueError('合并草稿仍有待确认的冲突，请核对后重新合并')
         declared = manifest.get('files') or {}
+        if (not isinstance(declared, dict) or len(names) != len(set(names)) or 'knowledge.sqlite' not in declared or
+                set(names) != set(declared) | {'finesub-review-team-manifest.json'}):
+            raise ValueError('团队包的文件与清单不一致')
         for rel, digest in declared.items():
-            if rel.startswith('/') or '..' in Path(rel).parts:
+            if (rel != 'knowledge.sqlite' and not rel.startswith('rendered/') or
+                    '\\' in rel or ':' in rel or any(part in ('', '.', '..') for part in rel.split('/'))):
                 raise ValueError(f'压缩包包含非法路径：{rel}')
-            if rel not in names:
-                raise ValueError(f'压缩包缺少声明文件：{rel}')
             if sha256_bytes(z.read(rel)) != digest:
                 raise ValueError(f'压缩包内部文件校验失败：{rel}')
     manifest['bundle_sha256'] = actual_sha
@@ -326,7 +365,7 @@ def _save_back_active_slot(nonoka_dir: Path, slots_dir: Path, state: dict) -> bo
                 'kind': 'personal',
                 'label': '个人知识库',
                 'path': str(personal_dir),
-                'inventory': inv,
+                'inventory': inv, 'inventory_version': INVENTORY_VERSION,
                 'updated_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
             }
             state['active'] = 'personal'
@@ -335,12 +374,11 @@ def _save_back_active_slot(nonoka_dir: Path, slots_dir: Path, state: dict) -> bo
     slot = state['slots'][active]
     if not (nonoka_dir / 'knowledge.sqlite').is_file():
         return False
-    live_inv = inventory_knowledge(nonoka_dir)
-    if live_inv != slot.get('inventory'):
+    if not _matches_inventory(nonoka_dir, slot, migrate=True):
         live_dir = slots_dir / active / 'live'
         copy_knowledge_payload(nonoka_dir, live_dir)
         slot['path'] = str(live_dir)
-        slot['inventory'] = inventory_knowledge(live_dir)
+        slot.update(inventory=inventory_knowledge(live_dir), inventory_version=INVENTORY_VERSION)
         slot['dirty_saved_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
         return True
     return False
@@ -350,9 +388,8 @@ def cmd_status(nonoka_dir: Path, slots_dir: Path) -> dict:
     state = read_state(slots_dir)
     active = state.get('active')
     has_live_db = (nonoka_dir / 'knowledge.sqlite').is_file()
-    live_inv = inventory_knowledge(nonoka_dir) if has_live_db else ''
     active_slot = state.get('slots', {}).get(active) if active else None
-    has_unsaved_edits = bool(active_slot and has_live_db and live_inv != active_slot.get('inventory'))
+    has_unsaved_edits = bool(active_slot and has_live_db and not _matches_inventory(nonoka_dir, active_slot))
     glossary_dir = nonoka_dir / 'glossary'
     glossary_count = sum(1 for p in glossary_dir.rglob('*') if p.is_file()) if glossary_dir.is_dir() else 0
     return {
@@ -409,7 +446,7 @@ def cmd_apply_bundle(nonoka_dir: Path, slots_dir: Path, bundle_path: Path, expec
             'team': manifest.get('team') or {},
             'profile': manifest.get('profile', ''),
             'subjects': manifest.get('subjects', 0),
-            'inventory': inv,
+            'inventory': inv, 'inventory_version': INVENTORY_VERSION,
             'updated_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         }
         if prev_active and prev_active != chosen_slot:
@@ -444,7 +481,7 @@ def cmd_switch(nonoka_dir: Path, slots_dir: Path, target_slot: str, apply: bool 
         saved = _save_back_active_slot(nonoka_dir, slots_dir, state)
         prev = state.get('active')
         copy_knowledge_payload(slot_path, nonoka_dir)
-        slots[target_slot]['inventory'] = inventory_knowledge(nonoka_dir)
+        slots[target_slot].update(inventory=inventory_knowledge(nonoka_dir), inventory_version=INVENTORY_VERSION)
         if prev and prev != target_slot:
             state['previous'] = prev
         state['active'] = target_slot
@@ -461,60 +498,47 @@ def cmd_rollback(nonoka_dir: Path, slots_dir: Path, apply: bool = False) -> dict
 
 
 def _strip_private_lines(content: str, include_local: bool) -> tuple[str, int]:
-    if include_local:
-        return content, 0
-    kept, removed = [], 0
-    for line in content.splitlines():
-        stripped = line.lstrip('- ').strip()
-        if any(stripped.startswith(tag) for tag in PRIVATE_LABELS):
-            removed += 1
-            continue
-        kept.append(line)
-    return '\n'.join(kept).strip() + '\n', removed
+    # Human edit history, check notes and related entries can occur inside
+    # inline or multiline comments. Do not copy them into either projection.
+    content = re.sub(r'<!--.*?-->', '', content, flags=re.S)
+    if '<!--' in content:
+        raise ValueError('知识文件中有未闭合的注释')
+    lines = content.splitlines()
+    kept = [line.rstrip() for line in lines if include_local or not PRIVATE_FIELD.match(line)]
+    return '\n'.join(kept).strip() + '\n', len(lines) - len(kept)
 
 
-def _extract_via_native(backup_root: Path, finesub_src: Path, include_local: bool) -> dict:
-    """Read a backed-up SQLite store via an isolated Python subprocess using pinned FineSub code."""
-    probe = (
-        'import json, sys\n'
-        'from pathlib import Path\n'
-        'sys.path.insert(0, sys.argv[1])\n'
-        'root = Path(sys.argv[2])\n'
-        'include_local = sys.argv[3] == "1"\n'
-        'from finesub.llm.knowledge.node.repo import KnowledgeRepo\n'
-        'repo = KnowledgeRepo.open(root, auto_import=False)\n'
-        'try:\n'
-        '    docs, kinds, skipped_local = {}, {}, 0\n'
-        '    for s in repo.subjects():\n'
-        '        vis = s.payload.get("visibility", "")\n'
-        '        if not include_local and vis in ("local", "local_only"):\n'
-        '            skipped_local += 1\n'
-        '            continue\n'
-        '        cat = s.payload["category"]\n'
-        '        surface = s.payload["surface"]\n'
-        '        path = f"{cat}/{surface}.md"\n'
-        '        docs[path] = repo.entry_text(s.local_id)\n'
-        '        if cat == "common" and s.payload.get("entry_type"):\n'
-        '            kinds[path] = s.payload["entry_type"]\n'
-        '    print(json.dumps({"docs": docs, "kinds": kinds, "skipped_local": skipped_local, "rev": repo.rev}, ensure_ascii=False))\n'
-        'finally:\n'
-        '    KnowledgeRepo.forget(root)\n'
-    )
+def _extract_via_native(source: Path, finesub_src: Path, include_local: bool, check_shareable: bool) -> dict:
+    """Use the desktop extractor in an isolated interpreter, with an operator-selected engine."""
+    probe = """
+import json, runpy, sys
+from pathlib import Path
+project, engine, source = map(Path, sys.argv[1:])
+sys.path.insert(0, str(project / 'backend'))
+from app.native import identify
+identify(engine)
+extract = runpy.run_path(str(project / 'desktop/nonoka_import.py'))['extract_documents']
+sys.path.insert(0, str(engine))
+result = extract(Path.cwd() / 'knowledge', source, **json.load(sys.stdin))
+print(json.dumps(result, ensure_ascii=False))
+"""
     with tempfile.TemporaryDirectory(prefix='extract-probe-') as tmp:
-        env = {k: v for k, v in os.environ.items() if k.upper() in ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'LANG')}
-        env.update(HOME=tmp, USERPROFILE=tmp, FINESUB_KNOWLEDGE_ROOT=str(backup_root))
+        env = {k: v for k, v in os.environ.items() if k.upper() in ('PATH', 'SYSTEMROOT', 'WINDIR', 'LANG')}
+        env.update({k: tmp for k in ('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP')})
+        env['FINESUB_KNOWLEDGE_ROOT'] = str(Path(tmp) / 'knowledge')
         proc = subprocess.run(
             [sys.executable, '-B', '-I', '-X', 'utf8', '-c', probe,
-             str(finesub_src.resolve()), str(backup_root), '1' if include_local else '0'],
+             str(Path(__file__).resolve().parents[1]), str(finesub_src.resolve()), str(source.resolve())],
             cwd=tmp, env=env, capture_output=True, text=True, encoding='utf-8', timeout=60,
+            input=json.dumps({'include_local': include_local, 'check_shareable': check_shareable}),
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         )
         if proc.returncode != 0:
-            raise ValueError(f'原生只读提取失败：{proc.stderr[:400]}')
+            raise ValueError('原生只读提取失败，请检查引擎版本与知识库完整性')
         return json.loads(proc.stdout)
 
 
-def _load_bundle_docs(bundle_zip: Path) -> dict[str, str]:
+def _load_bundle_docs(bundle_zip: Path | io.BytesIO) -> dict[str, str]:
     docs: dict[str, str] = {}
     with zipfile.ZipFile(bundle_zip) as z:
         for name in z.namelist():
@@ -529,8 +553,9 @@ def _load_bundle_docs(bundle_zip: Path) -> dict[str, str]:
 
 def cmd_extract_source(source: Path, out_zip: Path, *, finesub_src: Path | None = None,
                        include_local: bool = False, diff_against: Path | None = None,
-                       label: str = '') -> dict:
+                       label: str = '', model_paths: set[str] | None = None) -> dict:
     """Safely extract read-only sanitized Markdown source bundle from a Nonoka/FineSub knowledge store."""
+    ensure_regular(source)
     if source.is_file() and source.name == 'knowledge.sqlite':
         source_dir = source.parent
         sqlite_path = source
@@ -547,34 +572,46 @@ def cmd_extract_source(source: Path, out_zip: Path, *, finesub_src: Path | None 
     schema_version = 0
     method = 'rendered-fallback'
 
-    with tempfile.TemporaryDirectory(prefix='nonoka-extract-') as tmp:
-        backup_root = Path(tmp) / 'knowledge'
-        if sqlite_path.is_file():
-            backup_db = backup_root / 'knowledge.sqlite'
-            sqlite_online_copy(sqlite_path, backup_db)
-            conn = sqlite3.connect(backup_db.resolve().as_uri() + '?mode=ro', uri=True)
-            try:
-                schema_version = conn.execute('PRAGMA user_version').fetchone()[0]
-            finally:
-                conn.close()
-            if finesub_src is not None:
-                extracted = _extract_via_native(backup_root, finesub_src, include_local)
-                docs = extracted['docs']
-                kinds = extracted['kinds']
-                skipped_local_subjects = extracted['skipped_local']
-                method = 'native-sqlite-backup'
-        if not docs:
-            rendered = source_dir / 'rendered'
-            if not rendered.is_dir():
-                raise ValueError('未提供 --finesub-src 且目录中不存在 rendered/ 投影')
-            for category in ('common', 'streamer', 'style'):
-                cat_dir = rendered / category
-                if not cat_dir.is_dir():
+    skipped_local_nodes = 0
+    if ensure_regular(sqlite_path).exists():
+        if not sqlite_path.is_file():
+            raise ValueError('knowledge.sqlite 不是数据库文件')
+        for suffix in ('-wal', '-shm', '-journal'):
+            ensure_regular(Path(str(sqlite_path) + suffix))
+        if finesub_src is None:
+            configured = [os.environ[v] for v in ('REVIEW_FS09_SRC', 'REVIEW_FS10_SRC') if os.environ.get(v)]
+            if len(configured) != 1:
+                raise ValueError('请用 --finesub-src 指定已验证的原生引擎，不能用 Markdown 代替数据库的可见性检查')
+            finesub_src = Path(configured[0])
+        extracted = _extract_via_native(sqlite_path, finesub_src, include_local, model_paths is not None)
+        schema_version = extracted['schema']
+        skipped_local_subjects = extracted['skippedSubjects']
+        skipped_local_nodes = extracted['skippedNodes']
+        method = 'native-sqlite-backup'
+        for doc in extracted['documents']:
+            path = doc['path']
+            if path in docs or not re.fullmatch(r'(common|streamer|style)/[^/\\:\x00-\x1f]+\.md', path):
+                raise ValueError('知识库包含重名或无效的条目文件名')
+            docs[path] = doc['body']
+            if path.startswith('common/') and doc['kind']:
+                kinds[path] = doc['kind']
+            if model_paths is not None and doc.get('shareable') and not _strip_private_lines(doc['body'], False)[1]:
+                model_paths.add(path)
+    else:
+        # Only an explicitly selected Markdown source can take this branch.
+        # An empty native extraction is a real result, never permission to
+        # substitute an older full rendering.
+        rendered = source_dir if source_dir.name == 'rendered' else source_dir / 'rendered'
+        if not ensure_regular(rendered).is_dir():
+            raise ValueError('找不到知识库数据库或 rendered/ 投影')
+        for category in ('common', 'streamer', 'style'):
+            cat_dir = ensure_regular(rendered / category)
+            if not cat_dir.is_dir():
+                continue
+            for md in sorted(cat_dir.glob('*.md')):
+                if md.name.casefold() == 'index.md' or md.name.startswith('.'):
                     continue
-                for md in sorted(cat_dir.glob('*.md')):
-                    if md.name == 'index.md' or md.name.startswith('.'):
-                        continue
-                    docs[f'{category}/{md.name}'] = md.read_text(encoding='utf-8-sig')
+                docs[f'{category}/{md.name}'] = ensure_regular(md).read_text(encoding='utf-8-sig')
 
     sanitized: dict[str, str] = {}
     for path, text in sorted(docs.items()):
@@ -603,16 +640,20 @@ def cmd_extract_source(source: Path, out_zip: Path, *, finesub_src: Path | None 
 
     manifest = {
         'format': 'finesub-review-source-extract-1',
-        'label': label or source_dir.name,
+        'label': label or '本机提取',
         'method': method,
         'source_schema': schema_version,
         'include_local': include_local,
         'exported_count': len(sanitized),
         'skipped_local_subjects': skipped_local_subjects,
+        'skipped_local_nodes': skipped_local_nodes,
         'skipped_private_lines': skipped_private_lines,
         'skipped_unchanged': skipped_unchanged,
         'extracted_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
     }
+    if method == 'rendered-fallback':
+        manifest['warning'] = '仅有 Markdown，无法验证节点可见性。请逐项检查后再分享。'
+        manifest['entries'] = sorted(sanitized)
     out_files['source-manifest.json'] = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_zip, 'w', compression=zipfile.ZIP_DEFLATED) as z:
@@ -622,14 +663,14 @@ def cmd_extract_source(source: Path, out_zip: Path, *, finesub_src: Path | None 
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description='Nonoka Sub X 知识库槽位切换与只读提取工具')
+    parser = argparse.ArgumentParser(description='FineSub Knowledge Hub · Nonoka Sub X 知识库切换与提取工具')
     parser.add_argument('--nonoka-dir', type=Path, default=default_nonoka_knowledge_dir())
     parser.add_argument('--slots-dir', type=Path, default=default_slots_dir())
     sub = parser.add_subparsers(dest='command', required=True)
 
     sub.add_parser('status', help='查看 Nonoka 当前知识库槽位与未保存改动状态')
 
-    ap = sub.add_parser('apply-bundle', help='验证并应用审核站导出的 Nonoka 预编译团队包')
+    ap = sub.add_parser('apply-bundle', help='验证并应用团队服务器导出的 Nonoka 预编译团队包')
     ap.add_argument('--bundle', type=Path, required=True)
     ap.add_argument('--sha256', default='')
     ap.add_argument('--slot', default='')
@@ -642,11 +683,11 @@ def main(argv=None) -> int:
     rb = sub.add_parser('rollback', help='回退到上一个激活槽位')
     rb.add_argument('--apply', action='store_true')
 
-    ex = sub.add_parser('extract-source', help='只读备份并脱敏提取 knowledge.sqlite，供审核站合并或本地融合')
+    ex = sub.add_parser('extract-source', help='按节点可见性导出数据库，或从单独的 rendered 目录提取内容')
     ex.add_argument('--source', type=Path, required=True)
     ex.add_argument('--out', type=Path, required=True)
     ex.add_argument('--finesub-src', type=Path, default=None)
-    ex.add_argument('--include-local', action='store_true')
+    ex.add_argument('--include-local', action='store_true', help='包含仅本地可见的内容，仅用于个人备份或融合')
     ex.add_argument('--diff-against', type=Path, default=None)
     ex.add_argument('--label', default='')
 

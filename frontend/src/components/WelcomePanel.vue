@@ -10,9 +10,9 @@ import Icon from "./Icon.vue";
       <div class="welcome-paper">
         <Icon name="book" :size="32" />
         <i></i><i></i><i></i><i></i>
-        <span><Icon name="check" :size="26" /></span>
+        <span><Icon name="users" :size="26" /></span>
       </div>
     </div>
-    <span class="welcome-footer">FineSub Review</span>
+    <span class="welcome-footer">FineSub Knowledge Hub</span>
   </aside>
 </template>

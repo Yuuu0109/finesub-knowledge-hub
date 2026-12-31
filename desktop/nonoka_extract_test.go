@@ -76,6 +76,9 @@ func TestExtractCurrentNonokaSource(t *testing.T) {
 		manifest["format"] != "finesub-review-source-extract-1" || manifest["exported_count"] != float64(3) {
 		t.Fatalf("unexpected files: %v", files)
 	}
+	if manifest["warning"] == nil || len(manifest["entries"].([]any)) != info.Exported {
+		t.Fatal("missing Markdown-only visibility warning or entry list")
+	}
 	if !strings.Contains(files["rendered/common/index.md"], "山海 [作品]") ||
 		!strings.Contains(files["rendered/common/山海.md"], "- [本名] 山海") {
 		t.Fatal("missing content or entry type")

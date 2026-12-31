@@ -1,4 +1,4 @@
-module finesub-review-desktop
+module finesub-knowledge-hub
 
 go 1.27.3
 

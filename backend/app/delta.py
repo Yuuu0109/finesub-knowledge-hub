@@ -1,5 +1,5 @@
 """Compare human projections without treating renderer hints as new facts."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import re
 
 from . import node_markdown
@@ -35,26 +35,53 @@ def key(section, body):
     return section, 'intro' if section == '简介' else 'note', ''
 
 
-def changes(before, after):
+def records(content, projection):
+    if not projection or 'error' in projection:
+        return [(key(section, body), body, body) for section, body in rows(content)]
+    result = []
+    intro = projection['intro']
+    if intro:
+        result.append((('简介', 'intro', ''), intro, intro))
+    for row in projection['rows']:
+        body = row['body']
+        value = body
+        if row['kind'] == 'term':
+            # Only the four term columns allow separator padding. Spaces,
+            # quotes and pipes inside ordinary examples are content.
+            source, zh, _, desc = row['fields']
+            value = (source, zh, frozenset(token for token, _ in row['aliases']), desc)
+        result.append(((row['section'], row['kind'], row['key']), value, body))
+    return result
+
+
+def _unmatched(items, other):
+    counts = Counter(value for value, _ in other)
+    for value, body in items:
+        if counts[value]:
+            counts[value] -= 1
+        else:
+            yield body
+
+
+def changes(before, after, category=None, projections=None):
     """Match stable labels, terms and exact notes first. Never infer a file deletion."""
-    old, new = rows(before), rows(after)
-    if old == new:
+    lookup = projections or {}
+    old = records(before, lookup.get((category, before)))
+    new = records(after, lookup.get((category, after)))
+    if [r[:2] for r in old] == [r[:2] for r in new]:
         return []
     # Avoid returning thousands of very long fragments for pathological input.
     if len(old) + len(new) > 3000:
         return [{'section': '长文档', 'before': before, 'after': after, 'kind': 'document'}]
     groups = defaultdict(lambda: ([], []))
     for side, data in enumerate((old, new)):
-        for section, body in data:
-            groups[key(section, body)][side].append(body)
+        for identity, value, body in data:
+            groups[identity][side].append((value, body))
     result = []
     for (section, kind, _), (left, right) in groups.items():
         if left == right:
             continue
-        for value in left.copy():
-            if value in right:
-                left.remove(value)
-                right.remove(value)
+        left, right = list(_unmatched(left, right)), list(_unmatched(right, left))
         if len(left) == len(right) == 1 and kind != 'note':
             result.append({'section': section, 'kind': kind, 'before': left[0], 'after': right[0]})
         else:

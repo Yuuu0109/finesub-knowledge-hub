@@ -201,7 +201,8 @@ onUnmounted(() => {
 <template>
   <div class="page-heading">
     <div>
-      <h1>发布版本</h1>
+      <h1>共享与同步</h1>
+      <p class="muted small-text">{{ desktop ? "替换前会保存原库，个人改动不会自动合入团队版本。" : "下载已发布的团队知识库，或核对手上的版本。" }}</p>
     </div>
     <button class="button" @click="load">
       <Icon name="refresh" :size="17" />刷新

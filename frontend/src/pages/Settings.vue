@@ -9,14 +9,14 @@ defineProps<{ accountOnly?: boolean }>();
 const { user, people, settings, toast, refresh } = useApp();
 const busy = ref(false),
   userOpen = ref(false),
-  tab = ref("members"),
+  tab = ref("knowledge"),
   name = ref(settings.value.name),
   profile = ref(settings.value.profile);
 const memberName = ref(user.value?.name || "");
 async function saveMemberName() {
   await act(async () => {
     user.value = await post("/auth/name", { name: memberName.value });
-    toast("审核署名已保存");
+    toast("成员署名已保存");
   });
 }
 const newUser = ref({ username: "", name: "", password: "", role: "admin" }),
@@ -30,7 +30,7 @@ const actions: Record<string, string> = {
   "auth.login": "登录",
   "auth.password": "修改密码",
   "access.enter": "口令进入",
-  "access.name": "修改审核署名",
+  "access.name": "修改成员署名",
   "user.create": "创建账号",
   "user.update": "调整账号",
   "settings.update": "更新设置",
@@ -43,7 +43,8 @@ const actions: Record<string, string> = {
   "merge.source.add": "上传汇总资料",
   "merge.index": "整理汇总资料",
   "merge.proposal": "提交模型提案",
-  "merge.commit": "汇总结果入审",
+  "merge.split": "按来源拆分词条",
+  "merge.commit": "提交汇总结果",
   "import.upload": "上传知识",
   "import.confirm": "确认导入",
   "entry.revise": "修订正文",
@@ -58,7 +59,7 @@ const actions: Record<string, string> = {
   "contribution.baseline": "接入历史正式版本",
   "team.download": "下载团队包",
   "review.resolve": "处理成员意见",
-  "review.decide": "管理员裁决",
+  "review.decide": "管理员确认处理结果",
   "release.request": "创建发布任务",
   "release.complete": "完成发布",
   "release.compensate": "按历史版本生成补偿修订",
@@ -162,14 +163,14 @@ function detailTitle(value: unknown) {
         {{
           accountOnly
             ? user?.passcode_member
-              ? "我的审核署名"
+              ? "我的署名"
               : "账号与登录安全"
             : "管理设置"
         }}
       </h1>
     </div>
     <button
-      v-if="!accountOnly && user?.role === 'admin'"
+      v-if="!accountOnly && user?.role === 'admin' && tab === 'members'"
       class="button primary"
       @click="userOpen = true"
     >
@@ -178,13 +179,10 @@ function detailTitle(value: unknown) {
   </div>
   <template v-if="!accountOnly && user?.role === 'admin'"
     ><div class="settings-tabs tabs">
-      <button :class="{ active: tab === 'members' }" @click="tab = 'members'">
-        成员管理</button
-      ><button
-        :class="{ active: tab === 'knowledge' }"
-        @click="tab = 'knowledge'"
-      >
+      <button :class="{ active: tab === 'knowledge' }" @click="tab = 'knowledge'">
         知识库设置</button
+      ><button :class="{ active: tab === 'members' }" @click="tab = 'members'">
+        成员管理</button
       ><button
         v-if="user?.is_super_admin"
         :class="{ active: tab === 'teams' }"
@@ -395,7 +393,7 @@ function detailTitle(value: unknown) {
     </div>
     <form v-if="user?.passcode_member" @submit.prevent="saveMemberName">
       <label
-        >审核署名<input
+        >成员署名<input
           v-model="memberName"
           required
           maxlength="80"

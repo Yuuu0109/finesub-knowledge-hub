@@ -32,7 +32,7 @@ const tabs = computed(() => [
 
 <template>
   <section class="ingest-hub">
-    <nav v-if="tabs.length > 1" class="hub-tabs" aria-label="导入与汇总方式">
+    <nav v-if="tabs.length > 1" class="hub-tabs" aria-label="整理与合并方式">
       <button
         v-for="t in tabs"
         :key="t.id"

@@ -140,10 +140,10 @@ def test_nonoka_bundle_publish_slot_switch_glossary_guard_and_extract(tmp_path, 
     with zipfile.ZipFile(extract_out) as z:
         assert '[中之人]' in z.read('rendered/common/私人追番.md').decode('utf-8')
 
-    # Default extract (without --include-local) removes private [中之人] line from rendered fallback too.
+    # Explicitly selecting a Markdown folder cannot infer native visibility.
     extract_sanitized = tmp_path / 'personal-sanitized.zip'
     ex2 = _run_slots(nonoka_dir, slots_dir, 'extract-source',
-                     '--source', slots_dir / 'personal' / 'live',
+                     '--source', slots_dir / 'personal' / 'live' / 'rendered',
                      '--out', extract_sanitized)
     assert ex2['skipped_private_lines'] == 1
     with zipfile.ZipFile(extract_sanitized) as z:
@@ -152,7 +152,7 @@ def test_nonoka_bundle_publish_slot_switch_glossary_guard_and_extract(tmp_path, 
     # Diff extraction against team bundle only exports modified entries.
     diff_out = tmp_path / 'team-diff.zip'
     ex3 = _run_slots(nonoka_dir, slots_dir, 'extract-source',
-                     '--source', nonoka_dir, '--out', diff_out, '--diff-against', bundle_path)
+                     '--source', nonoka_dir, '--finesub-src', NONOKA_SRC, '--include-local', '--out', diff_out, '--diff-against', bundle_path)
     assert ex3['exported_count'] == 1 and ex3['skipped_unchanged'] == 0
 
     # A second installation into the same team must keep locally learned edits.
@@ -344,3 +344,102 @@ def test_desktop_converts_earlier_releases_in_an_isolated_store(tmp_path, profil
                           "WHERE field='misheard' AND valid_to_rev IS NULL AND value=?", ('ヒロ',)).fetchone()
     finally:
         db.close()
+
+
+def test_unversioned_inventory_matches_desktop_and_python(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
+    import nonoka_slots as slots
+
+    fixture = json.loads((ROOT / 'desktop/testdata/slot_inventory.json').read_text(encoding='utf-8'))
+    root = tmp_path / 'knowledge'
+    (root / 'rendered/empty').mkdir(parents=True)
+    assert slots.inventory_knowledge(root) == slots.sha256_bytes(b'{}')
+    for name, text in fixture['files'].items():
+        p = root / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(text.encode())
+    assert slots.inventory_knowledge(root) == fixture['go']
+    for key in ('go', 'python'):
+        state_dir = tmp_path / key
+        entry = {'inventory': fixture[key], 'kind': 'personal'}
+        state = {'format': slots.STATE_FORMAT, 'active': 'personal', 'slots': {'personal': entry}}
+        slots.write_state(state_dir, state)
+        assert not slots.cmd_status(root, state_dir)['has_unsaved_edits']
+        assert slots.read_state(state_dir) == state
+        assert not slots._save_back_active_slot(root, state_dir, state)
+        assert entry['inventory'] == fixture['go'] and entry['inventory_version'] == 1
+        assert not (state_dir / 'personal').exists()
+    (root / 'knowledge.sqlite').write_bytes(b'changed')
+    assert slots.cmd_status(root, state_dir)['has_unsaved_edits']
+
+
+def test_missing_engine_never_substitutes_rendered_for_sqlite(tmp_path, monkeypatch):
+    for var in ('REVIEW_FS09_SRC', 'REVIEW_FS10_SRC'):
+        monkeypatch.delenv(var, raising=False)
+    root, slots = tmp_path / 'local', tmp_path / 'slots'
+    md = root / 'rendered/common/角色.md'
+    md.parent.mkdir(parents=True)
+    md.write_text('# 角色\n普通资料。\n<!-- 旧资料\n不能分享 -->\n## 档案\n- [ 真实姓名 ] 不可外发\n- [本名] 角色\n', encoding='utf-8')
+    (root / 'knowledge.sqlite').write_bytes(b'broken')
+    output = tmp_path / 'filtered.zip'
+    assert '--finesub-src' in _run_slots(root, slots, 'extract-source', '--source', root, '--out', output, ok=False)
+    assert not output.exists()
+    result = _run_slots(root, slots, 'extract-source', '--source', root / 'rendered', '--out', output)
+    assert '可见性' in result['warning'] and result['entries'] == ['common/角色.md']
+    with zipfile.ZipFile(output) as z:
+        text = z.read('rendered/common/角色.md').decode()
+        assert '本名' in text and '不能分享' not in text and '不可外发' not in text
+
+
+@pytest.mark.parametrize('profile', native.SOURCES)
+def test_cli_native_filter_never_leaks_hidden_rows_or_falls_back(tmp_path, monkeypatch, profile):
+    if not native.configured(profile):
+        pytest.skip('Requires the matching pinned engine')
+    src = Path(os.environ[native.SOURCES[profile]])
+    root, slots = tmp_path / 'local', tmp_path / 'slots'
+    name = 'common/月湾.md'
+    content = '# 月湾\n合成游戏。\n## 档案\n- [本名] 月湾\n## 角色\n- ルミナ|露米娜|Lumina|领航员。\n'
+    native.verify(profile, {
+        name: {'content': content, 'kind': '游戏'},
+        'common/月湾·私密.md': {'content': '# 月湾·私密\n隐藏关系。\n## 档案\n- [本名] 月湾·私密\n', 'kind': '游戏'},
+    }, src=src, target=root, compact_store=True)
+    hidden = root / 'rendered/common/隐藏.md'
+    hidden.write_text('# 隐藏\n禁止回退。', encoding='utf-8')
+    output = tmp_path / 'filtered.zip'
+    args = ('extract-source', '--source', root, '--out', output, '--finesub-src', src)
+    result = _run_slots(root, slots, *args)
+    assert result['exported_count'] == 0 and result['skipped_local_subjects'] == 2
+    with zipfile.ZipFile(output) as z:
+        assert z.namelist() == ['source-manifest.json']
+    db = sqlite3.connect(root / 'knowledge.sqlite')
+    try:
+        db.execute("UPDATE node_versions SET visibility=CASE WHEN local_id IN "
+                   "(SELECT local_id FROM nodes WHERE kind='term') THEN 'local' ELSE 'shareable' END")
+        subjects = dict(db.execute("SELECT json_extract(payload, '$.surface'), local_id FROM node_versions "
+                                   "WHERE valid_to_rev IS NULL AND local_id IN "
+                                   "(SELECT local_id FROM nodes WHERE kind='subject')"))
+        public, private = subjects['月湾'], subjects['月湾·私密']
+        db.execute("UPDATE node_versions SET visibility='local' WHERE local_id=?", (private,))
+        rev = db.execute("SELECT max(rev) FROM revisions").fetchone()[0]
+        db.execute("INSERT INTO links (link_id, created_rev) VALUES ('fixture', ?)", (rev,))
+        db.execute("INSERT INTO link_versions (link_id, valid_from_rev, source_id, rel, target_id) "
+                   "VALUES ('fixture', ?, ?, 'part_of', ?)", (rev, private, public))
+        db.execute("INSERT INTO line_acks (node_id, rev, value, created_at) VALUES (?, ?, '过往标记', CURRENT_TIMESTAMP)",
+                   (public, rev))
+        db.commit()
+    finally:
+        db.close()
+    result = _run_slots(root, slots, *args)
+    assert result['skipped_local_nodes'] >= 1 and result['exported_count'] == 1
+    with zipfile.ZipFile(output) as z:
+        assert '[本名] 月湾' in z.read('rendered/' + name).decode()
+        all_text = ''.join(z.read(path).decode() for path in z.namelist())
+        for secret in ['ルミナ', 'Lumina', '领航员', '隐藏', '禁止回退', '私密', '过往标记']:
+            assert secret not in all_text
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
+    import nonoka_slots
+    model_paths = set()
+    nonoka_slots.cmd_extract_source(root, output, finesub_src=src, include_local=True, model_paths=model_paths)
+    assert model_paths == set()
+    with zipfile.ZipFile(output) as z:
+        assert 'Lumina' in z.read('rendered/' + name).decode()

@@ -108,7 +108,8 @@ def sign_in(page, origin=None):
         page.goto(origin, wait_until='domcontentloaded')
     page.locator('#access-passphrase').fill(GATE)
     button(page, '进入知识库').click()
-    expect(page.locator('.question[aria-busy=false]')).to_be_visible()
+    expect(page.get_by_role('heading', name='知识条目')).to_be_visible()
+    expect(page.locator('.question')).to_have_count(0)
 
 
 def capture(page, folder, name):
@@ -119,7 +120,7 @@ def capture(page, folder, name):
 
 
 def choose_file(page, filename='云岸.md', data=DOC.encode()):
-    page.locator('input[type=file]').set_input_files(
+    page.locator('.contribute input[type=file]').set_input_files(
         {'name': filename, 'mimeType': 'application/octet-stream', 'buffer': data})
     page.get_by_placeholder('例如第 3 期 02:18，或公开资料链接').fill('合成演示 · 场景设定表')
     button(page, '预览差异').click()
@@ -137,6 +138,46 @@ def navigate(page, label):
     if button(page, '打开导航').is_visible():
         button(page, '打开导航').click()
     page.locator('#app-navigation').get_by_text(label, exact=True).click()
+
+
+def open_review(page):
+    navigate(page, '团队知识库')
+    button(page, '改动审核').click()
+
+
+def verify_merge(page, captures):
+    navigate(page, '整理与合并')
+    button(page, '多源汇总').click()
+    page.get_by_label('任务名称').fill('同名词条整理')
+    button(page, '新建').click()
+    split = button(page, '按来源拆分')
+    for label, subject in [('来源甲', '城市'), ('来源乙', '角色')]:
+        doc = f'# 山海\n{subject}。\n## 背景\n- [类型] {subject}\n'
+        page.get_by_label('选择来源文件').set_input_files(
+            {'name': '山海.md', 'mimeType': 'text/markdown', 'buffer': doc.encode()})
+        page.get_by_label('来源名称').fill(label)
+        button(page, '上传到团队').click()
+        expect(page.locator('.source-tags')).to_contain_text(label)
+        if label == '来源甲':
+            expect(split).to_have_count(0)
+    split.click()
+    dialog = page.get_by_role('dialog')
+    expect(dialog).to_contain_text('不会保留手动编辑的内容')
+    submit_split = button(page, '确认拆分')
+    expect(submit_split).to_be_disabled()
+    second = dialog.get_by_label(re.compile('来源乙'))
+    second.fill('  ')
+    expect(submit_split).to_be_disabled()
+    second.fill('云岸')
+    submit_split.click()
+    expect(dialog.get_by_role('alert')).to_contain_text('不能覆盖')
+    second.fill('山海角色')
+    capture(page, captures, 'web-split')
+    submit_split.click()
+    expect(dialog).to_have_count(0)
+    expect(page.locator('.unit-card')).to_have_count(2)
+    assert sorted(page.locator('.unit-head strong').all_text_contents()) == ['山海', '山海角色']
+    expect(split).to_have_count(0)
 
 
 def web(browser, origin, captures, metrics):
@@ -167,14 +208,22 @@ def web(browser, origin, captures, metrics):
             metrics[label + '_bytes'] = sum(p.stat().st_size for p in assets)
             metrics[label + '_gzip_bytes'] = sum(len(gzip.compress(p.read_bytes(), 6)) for p in assets)
         capture(author, captures, 'phone-empty')
-        author.locator('.finish').get_by_text('提交改动').click()
+        button(author, '提交改动').click()
         choose_file(author)
         author.get_by_text('全选可提交项').wait_for()
         capture(author, captures, 'phone-preview')
         submit(author)
-        navigate(author, '待审核')
+        open_review(author)
         expect(author.locator('.finish h2')).to_contain_text('暂无')
         member = new(360, 740)
+        button(member, '翻译风格').click()
+        expect(member).to_have_url(re.compile('category=style'))
+        button(member, '通用知识').click()
+        expect(member).to_have_url(re.compile('category=common'))
+        expect(button(member, '云岸')).to_be_visible()
+        assert member.locator('.table-scroll').evaluate('el => el.scrollWidth <= el.clientWidth')
+        capture(member, captures, 'phone-library')
+        button(member, '改动审核').click()
         expect(member.locator('.sheet h2')).to_have_text('云岸')
         capture(member, captures, 'phone-card')
         for option in ('ok', 'issue', 'unsure'):
@@ -209,29 +258,32 @@ def web(browser, origin, captures, metrics):
         admin.locator('input[autocomplete=username]').fill('fixture')
         admin.locator('input[autocomplete=current-password]').fill(ADMIN)
         button(admin, '登录').click()
+        expect(button(admin, '管理设置')).to_be_visible()
+        expect(admin.get_by_role('heading', name='知识条目')).to_be_visible()
+        button(admin, '改动审核').click()
         expect(admin.locator('.task')).to_contain_text('需要出处')
         expect(admin.locator('.task')).to_contain_text('不确定')
         capture(admin, captures, 'web-triage')
         button(admin, '通过').click()
         admin.get_by_text('暂无待审核内容').wait_for()
         # No votes are required to bulk-confirm an ordinary new entry.
-        navigate(admin, '导入与汇总')
+        navigate(admin, '整理与合并')
         docs = {'common/校车.md': '# 校车\n合成简介。\n## 场景\n- [地点] 校园\n'}
         bundle = compat.make_zip(compat.build_files(docs, PROFILE)[0])
         choose_file(admin, 'team.zip', bundle)
         submit(admin)
-        navigate(admin, '待审核')
+        open_review(admin)
         admin.get_by_text('全选本页（0/1）').click()
         button(admin, '批量通过 · 1').click()
         admin.get_by_text('暂无待审核内容').wait_for()
-        navigate(admin, '发布版本')
+        navigate(admin, '共享与同步')
         expect(admin.get_by_label('选择全部可发布变更（2）')).to_be_checked()
         button(admin, '创建发布 · 2').click()
         start = monotonic()
         button(admin, '确认并生成发布包').click()
         admin.get_by_text('校验并下载独立包').wait_for(timeout=30000)
         metrics['publish_to_visible_ms'] = round((monotonic() - start) * 1000)
-        navigate(member, '发布版本')
+        navigate(member, '共享与同步')
         expect(member.locator('.release-actions a')).to_have_count(1)
         expect(member.locator('a[href*="archive=true"]')).to_have_count(0)
         expect(member.locator('.release-candidates')).to_have_count(0)
@@ -256,13 +308,13 @@ def web(browser, origin, captures, metrics):
         picker.set_input_files({'name': 'bad.zip', 'mimeType': 'application/zip', 'buffer': b'invalid'})
         expect(member.locator('.check-result')).to_contain_text('未匹配')
         # An explicit self-review by one administrator and compensating publication.
-        navigate(admin, '导入与汇总')
+        navigate(admin, '整理与合并')
         choose_file(admin, '云岸.md', DOC.replace('晴', '雪').encode())
         submit(admin)
-        navigate(admin, '待审核')
+        open_review(admin)
         button(admin, '通过').click()
         admin.get_by_text('暂无待审核内容').wait_for()
-        navigate(admin, '发布版本')
+        navigate(admin, '共享与同步')
         expect(admin.get_by_label('选择全部可发布变更（1）')).to_be_checked()
         button(admin, '创建发布 · 1').click()
         button(admin, '确认并生成发布包').click()
@@ -277,7 +329,7 @@ def web(browser, origin, captures, metrics):
         expect(admin.locator('.package-info')).to_have_count(3, timeout=30000)
         expect(admin.locator('.team-version h2')).to_contain_text('回退至')
         metrics['compensation'] = 'ok'
-        navigate(author, '导入与汇总')
+        navigate(author, '整理与合并')
         choose_file(author)
         author.get_by_text('没有新变化，无需提交。').wait_for()
         button(author, '调整提交').click()
@@ -303,10 +355,11 @@ def web(browser, origin, captures, metrics):
         expect(author.locator('.evidence')).to_contain_text('自制合成资料')
         capture(author, captures, 'phone-reference')
         submit(author)
-        navigate(member, '待审核')
+        open_review(member)
         expect(member.locator('.source')).to_contain_text('第 2 行')
         expect(member.locator('.pace span')).to_contain_text('已答 0 / 1')
         capture(member, captures, 'phone-evidence')
+        verify_merge(admin, captures)
         assert not errors, errors
         metrics['web'] = 'ok'
     except Exception:
@@ -403,6 +456,7 @@ def desktop(exe, tmp, origin, metrics):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--finesub-src', type=Path, required=True)
+    parser.add_argument('--executable', type=Path, help='Optional local Chromium executable')
     parser.add_argument('--channel', default='msedge', help='Playwright browser channel, e.g. chromium or msedge')
     parser.add_argument('--desktop', type=Path, help='Unsigned unbundled test binary built with go build')
     parser.add_argument('--screenshots', action='store_true')
@@ -420,7 +474,8 @@ def main():
         tmp = Path(folder)
         configure(tmp, args.finesub_src.resolve())
         with server() as origin, sync_playwright() as pw:
-            browser = pw.chromium.launch(channel=args.channel, headless=True,
+            browser = pw.chromium.launch(executable_path=args.executable,
+                                         channel=None if args.executable else args.channel, headless=True,
                                          args=['--disable-background-networking'])
             try:
                 web(browser, origin, captures, metrics)

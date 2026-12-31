@@ -224,9 +224,9 @@ class ShareableStore:
         return node
 
 
-def extract(resources, info):
-    root = load_engine(resources)
-    schema = snapshot_database(Path(info['source']), root)
+def extract_documents(root, source, include_local, check_shareable=False):
+    """Read an isolated snapshot for both the desktop and the standalone CLI."""
+    schema = snapshot_database(source, root)
     from finesub.llm.knowledge.node.repo import KnowledgeRepo, rendered_file_name
     from finesub.llm.knowledge.node.render import render_subject
 
@@ -234,10 +234,10 @@ def extract(resources, info):
     result = {'schema': schema, 'documents': [], 'skippedSubjects': 0, 'skippedNodes': 0}
     try:
         public = ShareableStore(repo.store)
-        store = repo.store if info['includeLocal'] else public
+        store = repo.store if include_local else public
         size = 0
         for subject in repo.subjects():
-            if not info['includeLocal'] and public.node(subject.local_id) is None:
+            if not include_local and public.node(subject.local_id) is None:
                 result['skippedSubjects'] += 1
                 continue
             category = subject.payload['category']
@@ -248,11 +248,22 @@ def extract(resources, info):
             size += len(text.encode('utf-8'))
             if size > 30 * 1024 * 1024 or len(result['documents']) >= 1999:
                 raise ValueError('知识库过大，请分批提取')
-            result['documents'].append({'path': category + '/' + rendered_file_name(subject),
-                                        'body': text, 'kind': subject.payload.get('entry_type') or ''})
+            doc = {'path': category + '/' + rendered_file_name(subject),
+                   'body': text, 'kind': subject.payload.get('entry_type') or ''}
+            if check_shareable:
+                # Compare both projections of the same snapshot. A mixed entry
+                # must stay local as a whole, including its title and aliases.
+                doc['shareable'] = public.node(subject.local_id) is not None and text == render_subject(
+                    public, subject.local_id, mode='human', preview='partial')
+            result['documents'].append(doc)
         result['skippedNodes'] = len(public.skipped)
     finally:
         KnowledgeRepo.forget(root)
+    return result
+
+
+def extract(resources, info):
+    result = extract_documents(load_engine(resources), Path(info['source']), info['includeLocal'])
     Path('documents.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
 
 

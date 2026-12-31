@@ -42,7 +42,72 @@ def apply_proposals(repo, proposals):
         raise ValueError(str(result.rejected_ops or result.conflicts or result.rollback_reason))
 
 
-def stage(root, documents, proposals, compact_store=False):
+def project_entry(category, content):
+    """Read the same editable projection that FineSub harvests. No database IO."""
+    from finesub.llm.knowledge.base import _match_normalize, _parse_entry_for_index, join_names
+    from finesub.llm.knowledge.node.edit import _bare_line
+    from finesub.llm.knowledge.node.importer import (
+        EMPTY_SLOT_RE, ImportFormatError, classify_line, parse_entry_text, split_names,
+    )
+    from finesub.llm.knowledge.node.presets import preset_for_category
+
+    try:
+        parsed = parse_entry_text(Path('entry.md'), content)
+    except ImportFormatError as exc:
+        return {'error': str(exc)}
+    if parsed.recategorized_reason:
+        return {'error': '原生重分类历史需单独迁移'}
+    preset = preset_for_category(category)
+    title, _, names, aliases = _parse_entry_for_index(content)
+    rows = []
+    for section in parsed.sections:
+        spec = preset.section(section.name)
+        if spec is None:
+            return {'error': f'{category} 不支持章节「{section.name}」'}
+        for line, raw, _ in section.lines:
+            # _bare_line also removes only the check notes managed by FineSub.
+            body = _bare_line(raw).strip()
+            if not body or EMPTY_SLOT_RE.fullmatch(body):
+                continue
+            kind, data = classify_line(body, spec, preset=preset)
+            if kind == 'invalid':
+                return {'error': f'第 {line} 行：{data["error"]}'}
+            label = data.get('label', '')
+            row = {'line': line, 'section': section.name, 'body': body,
+                   'kind': 'label' if label else 'note', 'label': label, 'key': label}
+            if kind == 'term':
+                surface = data['surface'].strip()
+                key = f'[{label}] {surface}' if label else surface
+                # Keep the visible form of each alias (including native quoting)
+                # separate from its identity. A slash can be part of a name.
+                terms = [[_match_normalize(a), join_names([a])] for a in split_names(data['alias_text'])]
+                row.update(kind='term', key=key, token=_match_normalize(key), aliases=terms,
+                           fields=[key, data['zh'].strip(), data['alias_text'].strip(), data['desc'].strip()])
+            elif label == '别名' and section.name == '档案' and category != 'style':
+                row['names'] = [join_names([name]) for name in aliases]
+            elif label == '本名' and section.name == '档案' and category != 'style':
+                row['names'] = [join_names([name]) for name in names]
+            rows.append(row)
+    return {'intro': parsed.intro.strip(), 'rows': rows, 'title': parsed.h1,
+            'title_key': _match_normalize(parsed.h1), 'quoted_title': join_names([parsed.h1]),
+            'match_keys': [_match_normalize(n) for n in (title, *names, *aliases)],
+            'names': list(names), 'aliases': list(aliases)}
+
+
+def verify_indexes(repo, package_indexes):
+    """Compare native parsed entries while keeping the existing ZIP wire format."""
+    from finesub.llm.knowledge.base import parse_index_text
+
+    for category in ('common', 'streamer'):
+        def signature(items):
+            return sorted((i.key, i.entry_type or ('其他' if category == 'common' else ''),
+                           sorted(i.native_names), sorted(i.aliases), i.intro.replace('|', '／'))
+                          for i in items)
+        if signature(repo.index_entries(category)) != signature(parse_index_text(package_indexes[category])):
+            raise ValueError(f'{category} 团队包与原生索引不匹配，请核对名称、别名与类型')
+
+
+def stage(root, documents, proposals, compact_store=False, package_indexes=None):
     from finesub.llm.knowledge.base import _match_normalize, _parse_entry_for_index
     from finesub.text import t2s_converter
     from finesub.llm.knowledge.node.edit import edit_subject
@@ -112,6 +177,9 @@ def stage(root, documents, proposals, compact_store=False):
             output['preview'] = {p: after.get(p, (None, ''))[0] for p in sorted(before.keys() | after.keys())
                                  if before.get(p) != after.get(p)}
             output['kinds'] = {p: v[1] for p, v in after.items()}
+        if package_indexes is not None:
+            verify_indexes(repo, package_indexes)
+            output['index_verification'] = 'native'
         repo.refresh_rendered()
         result = {'subjects': len(repo.subjects()), 'native_rev': repo.rev, 'normalization': 'opencc-t2s',
                   'style_migrations': migrations, **output}
@@ -125,7 +193,14 @@ def stage(root, documents, proposals, compact_store=False):
 if __name__ == '__main__':
     sys.path.insert(0, sys.argv[1])
     try:
-        report = stage(Path(sys.argv[2]), **json.load(sys.stdin))
+        payload = json.load(sys.stdin)
+        if 'entries' in payload:
+            from finesub.text import t2s_converter
+            if t2s_converter() is None:
+                raise ValueError('原生解析需要 opencc-python-reimplemented')
+            report = {'projections': [project_entry(*entry) for entry in payload['entries']]}
+        else:
+            report = stage(Path(sys.argv[2]), **payload)
     except Exception as exc:
         report = {'error': f'{type(exc).__name__}: {exc}'}
     print(json.dumps(report, ensure_ascii=False))

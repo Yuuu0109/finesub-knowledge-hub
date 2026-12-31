@@ -29,21 +29,25 @@ def identify(src):
     profile = grammar.profile_for_schema(6, version)
     if profile not in SOURCES:
         raise ValueError('不支持的原生版本')
+    if node_digest(src) != NODE_DIGEST:
+        raise ValueError('原生模块与固定版本不符，未写入')
+    return {'profile': profile, 'engine': host, 'commit': grammar.MODERN[profile], 'schema': 6}
+
+
+def node_digest(src):
     h = hashlib.sha256()
     for file in ('apply.py', 'edit.py', 'importer.py', 'proposals.py', 'presets.py', 'repo.py', 'schema.py',
                  'presets/common.toml', 'presets/streamer.toml', 'presets/style.toml'):
         h.update((src / 'finesub/llm/knowledge/node' / file).read_bytes().replace(b'\r\n', b'\n'))
-    if h.hexdigest() != NODE_DIGEST:
-        raise ValueError('原生模块与固定版本不符，未写入')
-    return {'profile': profile, 'engine': host, 'commit': grammar.MODERN[profile], 'schema': 6}
+    return h.hexdigest()
 
 
 def configured(profile):
     return bool(os.getenv(SOURCES.get(profile, 'REVIEW_UNSUPPORTED'))) and profile in SOURCES
 
 
-def verify(profile, documents, *, src=None, target=None, proposals=None, compact_store=False):
-    """Stage into a brand new store. Never open a user's existing database."""
+def _invoke(profile, payload, *, src=None, target=None):
+    """Keep the selected FineSub version, imports and any knowledge IO isolated."""
     if profile not in SOURCES or src is None and not configured(profile):
         raise ValueError(f'需要管理员配置 {SOURCES.get(profile, "已验证的原生引擎")} 才能原生校验')
     src = Path(src or os.environ[SOURCES[profile]]).resolve()
@@ -64,8 +68,7 @@ def verify(profile, documents, *, src=None, target=None, proposals=None, compact
             result = subprocess.run(
                 [sys.executable, '-B', '-I', '-X', 'utf8', str(Path(__file__).with_name('native_probe.py')),
                  str(src), str(root)], cwd=directory, env=env, capture_output=True, timeout=90,
-                input=json.dumps({'documents': documents, 'proposals': proposals,
-                                  'compact_store': bool(compact_store)}, ensure_ascii=False).encode(),
+                input=json.dumps(payload, ensure_ascii=False).encode(),
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except subprocess.TimeoutExpired as exc:
             raise ValueError('原生校验超时，未发布') from exc
@@ -74,14 +77,52 @@ def verify(profile, documents, *, src=None, target=None, proposals=None, compact
         report = json.loads(result.stdout)
         if 'error' in report:
             raise ValueError('原生校验失败：' + report['error'][:500])
-        return {**engine, **report, 'verification': 'native-roundtrip', 'shared_snapshot': False}
+        return {**engine, **report}
 
 
-def build_nonoka_bundle(profile, documents, *, team_meta=None, release_meta=None, src=None):
+def project(profile, entries, *, src=None):
+    """Parse a batch without creating a database, never executing an uploaded engine.
+
+    Keys are (category, original text). Scope the lookup to the request so an old
+    preview cannot outlive the pinned engine or leak between teams.
+    """
+    if profile not in SOURCES or (src is None and not configured(profile)):
+        return {}
+    unique = dict.fromkeys((cat, content) for cat, content in entries
+                           if cat in grammar.CATEGORIES and content)
+    if not unique:
+        return {}
+    report = _invoke(profile, {'entries': list(unique)}, src=src)
+    result = dict(zip(unique, report['projections'], strict=True))
+    for (_, content), view in result.items():
+        # FineSub removes guidance before numbering lines. Evidence cites
+        # positions in the source, not the shorter parsed projection.
+        if 'error' in view:
+            continue
+        lines = grammar.clean_lines(content)
+        if view['intro']:
+            view['intro_line'] = next((number for number, line in lines[1:] if line.strip()), 2)
+        for row in view['rows']:
+            if not 1 <= row['line'] <= len(lines):
+                raise ValueError('原生解析行号与来源不一致，请核对文件换行和注释')
+            row['line'] = lines[row['line'] - 1][0]
+    return result
+
+
+def verify(profile, documents, *, src=None, target=None, proposals=None, compact_store=False,
+           package_indexes=None):
+    """Stage into a brand new store. Never open a user's existing database."""
+    result = _invoke(profile, {'documents': documents, 'proposals': proposals,
+                               'compact_store': bool(compact_store), 'package_indexes': package_indexes},
+                     src=src, target=target)
+    return {**result, 'verification': 'native-roundtrip', 'shared_snapshot': False}
+
+
+def build_nonoka_bundle(profile, documents, *, team_meta=None, release_meta=None, src=None, package_indexes=None):
     """Validate in an isolated native store and package knowledge.sqlite + rendered/ for Nonoka Sub X."""
     with tempfile.TemporaryDirectory(prefix='finesub-nonoka-bundle-') as directory:
         stage = Path(directory) / 'knowledge'
-        report = verify(profile, documents, src=src, target=stage, compact_store=True)
+        report = verify(profile, documents, src=src, target=stage, compact_store=True, package_indexes=package_indexes)
         files = {}
         digests = {}
         for current, _, names in os.walk(stage):

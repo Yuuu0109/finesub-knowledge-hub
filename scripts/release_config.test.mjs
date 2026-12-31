@@ -18,3 +18,19 @@ test('reject missing and empty release notes', () => {
   assert.throws(() => releaseMetadata(config, pkg, source, '# Nothing'));
   assert.throws(() => releaseMetadata(config, pkg, source, '## 0.4.1 — date\n\n## 0.4.0 — date\n- old'));
 });
+
+test('Knowledge Hub keeps the installed Review update channel and profile', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const read = name => readFile(new URL('../desktop/' + name, import.meta.url), 'utf8');
+  const current = JSON.parse(await read('mygo.json'));
+  assert.equal(current.name, 'FineSub Knowledge Hub');
+  assert.equal(current.identifier, 'com.finesub.review');
+  assert.equal(current.slug, 'finesub-review');
+  assert.equal(current.updates.github, 'Yuuu0109/finesub-knowledge-hub');
+  assert.equal(current.updates.publicKey, '1lrzm1qHE6saKJscB2Yu/tfDLzs2qU9KGXTMshqvoGw=');
+  assert.equal(current.updates.tagPrefix, 'desktop-v');
+  assert.equal(current.updates.deltas, 0);
+  const main = await read('main.go');
+  assert.match(main, /profileName\s*=\s*"FineSub Review"/);
+  assert.match(main, /mygo\.App\.SetName\(profileName\)/);
+});

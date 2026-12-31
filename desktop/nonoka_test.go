@@ -254,6 +254,35 @@ func TestVerifyNonokaBundleRejectsTamperedOrInvalidFiles(t *testing.T) {
 	}
 }
 
+func TestNonokaRejectsUnresolvedLocalMerge(t *testing.T) {
+	database := []byte(sqliteHeaderMagic + "draft")
+	manifest, err := json.Marshal(NonokaBundleManifest{
+		Format:  nonokaBundleFormat,
+		Files:   map[string]string{"knowledge.sqlite": sha256Hex(database)},
+		Release: map[string]any{"merged_local": true, "unresolved_merge": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	archive := zip.NewWriter(&buf)
+	for name, data := range map[string][]byte{"finesub-review-team-manifest.json": manifest, "knowledge.sqlite": database} {
+		entry, err := archive.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := verifyNonokaBundle(buf.Bytes(), ""); err == nil || !strings.Contains(err.Error(), "待确认") {
+		t.Fatalf("expected unresolved local merge rejection, got %v", err)
+	}
+}
+
 func TestApplyNonokaReleaseOverHTTPWithSharedCookieClient(t *testing.T) {
 	tmp := t.TempDir()
 	origCfgDir := localConfigDir
@@ -406,5 +435,65 @@ func TestLocalNonokaImporter(t *testing.T) {
 	input.Subjects++
 	if _, err := buildLocalNonokaBundle(appDir, buf.Bytes(), input); err == nil || !strings.Contains(err.Error(), "条目数") {
 		t.Fatalf("unexpected count should prevent installation: %v", err)
+	}
+}
+
+func TestSlotInventoryMatchesLegacyPythonAndGo(t *testing.T) {
+	raw, err := os.ReadFile("testdata/slot_inventory.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sample struct {
+		Files      map[string]string
+		Go, Python string
+	}
+	if err := json.Unmarshal(raw, &sample); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "rendered", "empty"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := inventoryKnowledge(root); err != nil || got != sha256Hex([]byte("{}")) {
+		t.Fatalf("empty directories affect the inventory: %q, %v", got, err)
+	}
+	for path, contents := range sample.Files {
+		p := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := inventoryKnowledge(root); err != nil || got != sample.Go {
+		t.Fatalf("new digest %v, err %v", got, err)
+	}
+	for _, old := range []string{sample.Go, sample.Python} {
+		slots := t.TempDir()
+		st := NonokaSlotsState{
+			Format: nonokaStateFormat,
+			Active: "personal",
+			Slots:  map[string]NonokaSlotRecord{"personal": {Kind: "personal", Inventory: old}},
+		}
+		if err := writeNonokaState(slots, st); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := buildNonokaStatus(root, slots); err != nil || v.HasUnsavedEdits {
+			t.Fatalf("legacy version differs: %+v, %v", v, err)
+		}
+		if saved, _, err := saveBackActiveSlot(root, slots, &st); err != nil || saved {
+			t.Fatalf("legacy save: %v, %v", saved, err)
+		}
+		if migrated := st.Slots["personal"]; migrated.Inventory != sample.Go || migrated.InventoryVersion != 1 {
+			t.Fatalf("unexpected migration: %+v", migrated)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "knowledge.sqlite"), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	slot := NonokaSlotRecord{Inventory: sample.Python}
+	if got, err := checkInventory(root, &slot); err != nil || got == slot.Inventory || slot.Inventory != sample.Python {
+		t.Fatalf("actual edit mistaken for a migration: %q, %v", got, err)
 	}
 }

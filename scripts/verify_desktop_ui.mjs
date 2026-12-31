@@ -150,7 +150,7 @@ try {
             parts.end();
           };
           if (window.scenario.offline) {
-            answer(503, 'Offline', { detail: '审核服务暂时不可用' });
+            answer(503, 'Offline', { detail: '团队服务暂时不可用' });
             return;
           }
           if (path === '/api/bootstrap') {
@@ -367,13 +367,15 @@ try {
 
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   const nav = page.getByRole('navigation', { name: '主导航' });
-  await page.getByRole('heading', { name: '知识库工具' }).waitFor();
-  assert.deepEqual(await nav.getByRole('button').allTextContents(), ['本地知识库']);
+  await page.getByRole('heading', { name: '知识库配置' }).waitFor();
+  assert.equal(await page.title(), 'FineSub Knowledge Hub · 知识库中心');
+  assert.equal(await page.locator('.desktop-caption').textContent(), 'FineSub Knowledge Hub');
+  assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库']);
   assert.equal(await page.locator('.login-screen, dialog[open], .global-search, .user-card').count(), 0);
   await page.evaluate(() => { location.hash = '#/entries'; });
   await page.keyboard.press('Control+k');
   assert.equal(await page.getByRole('textbox', { name: '搜索知识库' }).count(), 0);
-  await click('本地知识库');
+  await click('我的知识库');
   await page.screenshot({ path: join(evidence, 'local-home.png') });
   await click('存放位置');
   await page.locator('dialog[open] .location[open] .mono-path').filter({ hasText: 'AppData' }).waitFor();
@@ -408,7 +410,7 @@ try {
   assert.deepEqual(await page.evaluate(() => window.localCalls.at(-1)), ['shell.DiscardLocalKnowledge', 'plan']);
   assert.deepEqual(await page.evaluate(() => window.requests), []);
   assert.deepEqual(await page.evaluate(() => window.sessionCalls), [['shell.RestoreReviewSession', serverAddress]]);
-  checks.push('默认本地首页，云端路由和搜索受限，提取、替换与合并另存均无需审核服务，冲突须明确选择');
+  checks.push('默认本地首页，云端路由和搜索受限，提取、替换与合并另存均无需团队服务，冲突须明确选择');
   await page.setViewportSize({ width: 1200, height: 900 });
   await click('本机配置');
   const local = page.getByRole('dialog', { name: '本机配置' });
@@ -581,7 +583,7 @@ try {
   assert.equal(await extract.getByRole('button', { name: '保存到电脑' }).count(), 0);
   await page.evaluate(() => { window.scenario.cancelPick = false; });
   await click('选择文件夹');
-  await see('无法区分私人内容，分享前请检查。');
+  await see('Markdown 缺少节点可见性信息，无法区分私人内容，分享前请逐条确认。');
   await extract.getByRole('button', { name: '关闭弹窗' }).click();
   await local.getByRole('button', { name: '关闭弹窗' }).click();
   assert.deepEqual(await page.evaluate(() => window.extractCalls.at(-1)), ['shell.DiscardNonokaSource', 'preview']);
@@ -592,6 +594,8 @@ try {
   // button says so while the answer is outstanding.
   await click(`v${version} · 检查中`);
   await see('正在检查更新');
+  assert.equal(await page.locator('.update-version strong').textContent(), 'FineSub Knowledge Hub');
+  assert.equal(await page.locator('.update-footer a').getAttribute('href'), 'https://github.com/Yuuu0109/finesub-knowledge-hub/releases');
   await click('关闭');
   assert.equal(await page.locator('dialog[open]').count(), 0);
   await gated('finishStartupCheck');
@@ -715,7 +719,7 @@ try {
   await see('已安装 · 重启生效');
   assert.equal(await page.evaluate(() => window.counts.install), 2, 'reopening must not install again');
   await click('稍后重启');
-  await click('本地知识库');
+  await click('我的知识库');
   await click('登录');
   await login.getByRole('button', { name: '管理员', exact: true }).click();
   assert.ok(await login.getByLabel('记住此设备（成员 30 天，管理员 12 小时）').isChecked());
@@ -733,10 +737,13 @@ try {
   await page.getByRole('button', { name: '管理设置' }).waitFor();
   assert.equal(await page.evaluate(() => window.requests.filter(p => p === '/api/auth/enter').length), 1);
   assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.RememberDevice', serverAddress, true]);
-  assert.deepEqual((await nav.getByRole('button').allTextContents()).slice(0, 2), ['本地知识库', '待审核']);
-  await nav.getByRole('button', { name: '待审核' }).click();
-  checks.push('同一弹窗完成口令和管理员登录，重试管理员密码复用成员身份，待审核下移至第二项');
+  assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库', '团队知识库', '整理与合并', '共享与同步']);
+  await nav.getByRole('button', { name: '团队知识库' }).click();
+  await page.getByRole('heading', { name: '知识条目', exact: true }).waitFor();
+  await click('改动审核');
   await page.getByRole('heading', { name: '待审核', exact: true }).waitFor();
+  assert.equal(await nav.getByRole('button', { name: '团队知识库' }).getAttribute('aria-current'), 'page');
+  checks.push('同一弹窗完成口令和管理员登录，重试管理员密码复用成员身份，从团队知识库进入改动审核');
   await page.screenshot({ path: join(evidence, 'dashboard.png'), fullPage: true });
   await page.keyboard.press('Control+k');
   assert.equal(await page.getByRole('textbox', { name: '搜索知识库', exact: true }).evaluate(el => el === document.activeElement), true);
@@ -744,7 +751,7 @@ try {
   await page.getByRole('textbox', { name: '搜索知识库', exact: true }).fill('木漏れ日');
   assert.equal(await page.evaluate(() => window.requests.length), before, 'typing should not send requests');
   await page.keyboard.press('Enter');
-  await page.getByRole('heading', { name: '知识库', exact: true }).waitFor();
+  await page.getByRole('heading', { name: '知识条目', exact: true }).waitFor();
   await page.waitForFunction(() => window.requests.some(p => p.includes('/api/entries?') && new URLSearchParams(p.split('?')[1]).get('q') === '木漏れ日'));
   await page.getByRole('button', { name: '木漏れ日', exact: true }).waitFor();
   for (const [width, height] of [[1280, 860], [900, 640], [390, 844]]) {
@@ -762,6 +769,8 @@ try {
   checks.push('Ctrl+K聚焦、提交搜索、1280/900/390布局无页面横向溢出');
   await page.setViewportSize({ width: 1280, height: 860 });
   await click('管理设置');
+  await page.getByLabel('知识库名称', { exact: true }).waitFor();
+  await click('成员管理');
   await click('创建管理员账号');
   const modal = page.getByRole('dialog');
   const account = modal.getByLabel('账号', { exact: true });
@@ -794,7 +803,7 @@ try {
   await libraryName.fill('');
   await click('保存设置');
   await validation(libraryName, '请输入知识库名称');
-  await click('导入与汇总');
+  await click('整理与合并');
   await click('多源汇总');
   const sessionName = page.getByLabel('任务名称');
   await sessionName.press('Enter');
@@ -873,7 +882,7 @@ try {
   await modal.screenshot({ path: join(evidence, 'import-validation.png') });
   await click('取消');
   await page.setViewportSize({ width: 1280, height: 860 });
-  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '发布版本' }).click();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '共享与同步' }).click();
   const legacy = page.locator('.release-card').filter({ hasText: '知识库 · 2026-12-29 02:30' });
   const native = page.locator('.release-card').filter({ hasText: '原生版本' });
   await native.getByRole('button', { name: '回退到此版本' }).click();
@@ -934,7 +943,7 @@ try {
   await click('登录');
   await validation(modal.getByLabel('密码', { exact: true }), '请输入密码');
   await click('取消');
-  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '发布版本' }).click();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '共享与同步' }).click();
   const current = page.locator('.team-version');
   await current.getByRole('link', { name: '下载知识库包', exact: true }).waitFor();
   assert.equal(await page.getByText('审核归档', { exact: true }).count(), 0);
@@ -997,9 +1006,14 @@ try {
   }
   checks.push('普通成员可在当前版本和历史发布下载及替换，审核归档、发布和回退仍隐藏，窄屏无横向溢出');
   await page.setViewportSize({ width: 1280, height: 860 });
-  await click('本地知识库');
+  await click('我的知识库');
+  await page.evaluate(key => localStorage.setItem(key, '#/entries?category=style'), routeKey);
   await page.reload();
   await see('测试署名');
+  await page.getByRole('heading', { name: '知识条目', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '翻译风格', exact: true }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), routeKey), null);
+  checks.push('旧版重启路由按服务器隔离，恢复知识库和分类筛选后清除');
   assert.ok(await page.evaluate(() => window.requests.includes('/api/auth/me') && !window.requests.includes('/api/auth/enter')));
   await click('退出知识库');
   await page.getByRole('button', { name: '登录', exact: true }).waitFor();
@@ -1011,7 +1025,7 @@ try {
   await see('测试署名');
   assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.RememberDevice', serverAddress, false]);
   await page.reload();
-  await page.getByRole('heading', { name: '知识库工具' }).waitFor();
+  await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.requests), []);
   await page.evaluate(() => sessionStorage.setItem('mock-member', 'revoked'));
   await page.reload();
@@ -1041,14 +1055,14 @@ try {
   await see('已在本机退出，服务器暂时无法确认退出状态');
   assert.deepEqual(await page.evaluate(() => window.sessionCalls.at(-1)), ['shell.ForgetReviewSession', serverAddress, false]);
   await page.reload();
-  await page.getByRole('heading', { name: '知识库工具' }).waitFor();
+  await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.requests), []);
-  checks.push('离线退出管理员后只恢复原成员，离线退出成员后重启不再请求审核服务器');
+  checks.push('离线退出管理员后只恢复原成员，离线退出成员后重启不再请求团队服务器');
   await page.evaluate(() => { window.scenario.offline = true; });
   await click('登录');
-  await alert('审核服务暂时不可用');
+  await alert('团队服务暂时不可用');
   await click('取消');
-  await page.getByRole('heading', { name: '知识库工具' }).waitFor();
+  await page.getByRole('heading', { name: '知识库配置' }).waitFor();
   assert.equal(await page.locator('.global-search, .login-screen, dialog[open]').count(), 0);
   await page.setViewportSize({ width: 900, height: 640 });
   await page.evaluate(() => sessionStorage.setItem('finesub-review.server-setup', '1'));

@@ -37,6 +37,15 @@ const fileInput = ref<HTMLInputElement | null>(null);
 
 const editing = ref<MergeUnit | null>(null);
 const draftText = ref("");
+const splitting = ref<MergeUnit | null>(null);
+const splitTitles = ref<Record<string, string>>({});
+const splitError = ref("");
+const titleHint = computed(() => {
+  const titles = Object.values(splitTitles.value).map((t) => t.trim().toLowerCase());
+  if (titles.some((t) => !t)) return "请为每个来源填写词条名";
+  if (new Set(titles).size !== titles.length) return "各来源的词条名须不同，可以保留一个原名";
+  return "";
+});
 const runnerProvider = ref<"codex" | "agy" | "openai_compat" | "gemini">("codex");
 const localConfig = ref<LocalConfigView | null>(null);
 const runnerState = ref<MergeRunnerState | null>(null);
@@ -197,9 +206,23 @@ function openEditor(unit: MergeUnit) {
   draftText.value = unit.final_content || unit.deterministic_draft || "";
 }
 
-async function saveUnit(action: "ready" | "skip" | "edit", unit?: MergeUnit) {
-  const target = unit || editing.value;
-  if (!active.value || !target) return;
+function splitSources(unit: MergeUnit) {
+  // Only independent sources with the same path can be safely disambiguated here.
+  const sources = unit.candidates?.flatMap((candidate) => candidate.sources || []) || [];
+  if (sources.length < 2 || !sources.every((s) => s.source_id && s.title && s.raw_path && s.raw_path === sources[0]?.raw_path))
+    return [];
+  return new Set(sources.map((s) => s.source_id)).size === sources.length ? sources : [];
+}
+
+function openSplit(unit: MergeUnit) {
+  splitError.value = "";
+  splitTitles.value = Object.fromEntries(splitSources(unit).map((s) => [s.source_id, s.title]));
+  splitting.value = unit;
+}
+
+async function saveUnit(action: "ready" | "skip" | "edit" | "split", unit?: MergeUnit) {
+  const target = action === "split" ? splitting.value : unit || editing.value;
+  if (!active.value || !target || busy.value || (action === "split" && titleHint.value)) return;
   busy.value = true;
   try {
     await api(`/merge-sessions/${active.value.id}/units/${target.id}/resolve`, {
@@ -207,12 +230,21 @@ async function saveUnit(action: "ready" | "skip" | "edit", unit?: MergeUnit) {
       body: JSON.stringify({
         action,
         content: action === "edit" ? draftText.value : undefined,
+        split_titles: action === "split"
+          ? Object.fromEntries(Object.entries(splitTitles.value).map(([id, title]) => [id, title.trim()]))
+          : undefined,
       }),
     });
     editing.value = null;
+    if (action === "split") {
+      splitting.value = null;
+      bucketFilter.value = "all";
+      toast("已按来源拆分，请核对各词条");
+    }
     await openSession(active.value.id);
   } catch (e) {
-    toast((e as Error).message, true);
+    if (action === "split") splitError.value = (e as Error).message;
+    else toast((e as Error).message, true);
   } finally {
     busy.value = false;
   }
@@ -541,6 +573,9 @@ onUnmounted(() => {
               </div>
               <div class="tools" v-if="u.status !== 'committed'">
                 <button class="button small" :disabled="busy" @click="openEditor(u)">查看 / 编辑</button>
+                <button v-if="active.status !== 'committed' && splitSources(u).length" class="button small" :disabled="busy" @click="openSplit(u)">
+                  按来源拆分
+                </button>
                 <button v-if="u.status !== 'ready'" class="button small" :disabled="busy" @click="saveUnit('ready', u)">确认</button>
                 <button v-if="u.status !== 'skipped'" class="text-button" :disabled="busy" @click="saveUnit('skip', u)">跳过</button>
               </div>
@@ -561,6 +596,21 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <Modal v-if="splitting" title="按来源拆分" :busy="busy" @close="splitting = null">
+      <form class="split-form" @input="splitError = ''" @submit.prevent="saveUnit('split')">
+        <p class="callout">同名词条指向不同对象时，可以分别命名。拆分将按各来源原文重建词条，不会保留手动编辑的内容。</p>
+        <label v-for="source in splitSources(splitting)" :key="source.source_id">
+          {{ source.code }} · {{ source.label }}
+          <input v-model="splitTitles[source.source_id]" required maxlength="120" :disabled="busy" placeholder="填写词条名" />
+        </label>
+        <p v-if="titleHint" class="small-text muted" role="status">{{ titleHint }}</p>
+        <p v-if="splitError" class="form-error" role="alert">{{ splitError }}</p>
+        <div class="modal-actions">
+          <button class="button" type="button" :disabled="busy" @click="splitting = null">取消</button>
+          <button class="button primary" :disabled="busy || !!titleHint">确认拆分</button>
+        </div>
+      </form>
+    </Modal>
     <Modal v-if="editing" :title="editing.target_path" @close="editing = null">
       <textarea v-model="draftText" rows="16" class="mono-editor"></textarea>
       <div class="modal-actions">
@@ -609,6 +659,8 @@ onUnmounted(() => {
 .unit-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
 .unit-head > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .conflict-list { margin: 8px 0 0 18px; padding: 0; font-size: 13px; color: var(--ink-2); }
+.split-form { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.split-form label { display: grid; gap: 6px; }
 .mono-editor { width: 100%; font-family: var(--font-mono); font-size: 13px; line-height: 1.55; }
 @media (max-width: 900px) { .merge-grid { grid-template-columns: 1fr; } }
 @media (max-width: 720px) {

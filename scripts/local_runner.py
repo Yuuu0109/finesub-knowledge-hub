@@ -1,5 +1,5 @@
 """Local-first dual-track AI runner (CLI subscription & API key) for:
-1. `cloud-sync`: lease MergeSession AI tasks from finesub-review, run locally, and submit grounded proposals.
+1. `cloud-sync`: lease MergeSession AI tasks from FineSub Knowledge Hub, run locally, and submit grounded proposals.
 2. `local-merge`: fuse a verified team Nonoka bundle with the user's private local Nonoka library
    and compile/activate an isolated `merged-<slug>` slot. An enabled model receives merge evidence.
 
@@ -17,6 +17,7 @@ import argparse
 from collections import deque
 import ctypes
 from ctypes import wintypes
+import io
 import json
 import os
 from pathlib import Path
@@ -554,7 +555,7 @@ def make_provider(provider_name: str, *, model: str = '', cli_path: str = '', co
 
 
 class ReviewClient:
-    """Minimal cookie+CSRF HTTP client for cloud-sync against finesub-review."""
+    """Minimal cookie+CSRF HTTP client for cloud-sync against FineSub Knowledge Hub."""
 
     def __init__(self, server: str):
         import http.cookiejar
@@ -643,33 +644,43 @@ def run_local_merge(
     expected_team_sha256: str = '',
     apply_slot: bool = False,
     max_repairs: int = 2,
+    model_scope: str | None = None,
 ) -> dict:
     """Fuse a verified team Nonoka bundle (high-priority baseline) with a private local Nonoka library.
 
     An enabled model receives merge evidence. Output is compiled via the pinned native engine
     into an isolated `merged-<slug>` Nonoka bundle and optionally activated via `nonoka_slots`.
     """
+    if provider is not None and model_scope not in ('shareable', 'all'):
+        raise ValueError('启用模型前请用 --model-scope 指定允许提供的资料范围')
+    if provider is None and model_scope is not None:
+        raise ValueError('使用 --model-scope 时需要明确指定 --provider')
     manifest, raw_team = nonoka_slots.verify_nonoka_bundle(team_bundle, expected_team_sha256)
+    if model_scope == 'shareable' and (manifest.get('release') or {}).get('merged_local'):
+        raise ValueError('团队基准包含本地融合资料，请改用团队发布包或停用模型')
     profile = manifest['profile']
     team_meta = manifest.get('team') or {'id': 'default', 'slug': 'default', 'name': '团队知识库'}
     team_slug = team_meta.get('slug') or 'default'
 
     # 1. Load team baseline documents from verified Nonoka bundle
-    team_docs_raw = nonoka_slots._load_bundle_docs(team_bundle)
+    team_docs_raw = nonoka_slots._load_bundle_docs(io.BytesIO(raw_team))
     baseline_docs = {}
-    with zipfile.ZipFile(team_bundle) as z:
+    with zipfile.ZipFile(io.BytesIO(raw_team)) as z:
         index_files = [(n, z.read(n)) for n in z.namelist() if n.endswith('common/index.md')]
     team_kinds = compat.index_types(index_files)
     for path, content in team_docs_raw.items():
         # Unchanged Windows entries also go through the native compiler, which splits on LF.
         baseline_docs[path] = {'entry_id': None, 'content': content.replace('\r\n', '\n'), 'kind': team_kinds.get(path, '')}
 
-    # 2. Read-only extract personal library (including personal local entries since this stays 100% local)
+    # 2. Keep the full personal library for the local result. Mixed-visibility
+    # sources never reach a model in shareable mode, not even as evidence.
     with tempfile.TemporaryDirectory(prefix='finesub-local-merge-') as tmp:
         personal_zip = Path(tmp) / 'personal-extract.zip'
+        model_paths = set() if model_scope == 'shareable' else None
         nonoka_slots.cmd_extract_source(personal_source, personal_zip, finesub_src=finesub_src,
-                                        include_local=True, label='本机个人知识库')
-        parsed_personal, _ = merge_engine.parse_source_upload(personal_zip.name, personal_zip.read_bytes(), profile=profile)
+                                        include_local=True, label='本机个人知识库', model_paths=model_paths)
+        parsed_personal, _ = merge_engine.parse_source_upload(
+            personal_zip.name, personal_zip.read_bytes(), profile=profile, src=finesub_src)
         source_docs = [{
             'source_id': 'personal', 'source_code': 'S1', 'label': '本机个人知识库',
             'trust_tier': 'member_library', 'category': d['category'], 'raw_path': d['raw_path'],
@@ -679,11 +690,16 @@ def run_local_merge(
         } for d in parsed_personal]
 
         # 3. Stage-1 deterministic merge (team baseline preserved; personal additions & unique entries kept)
-        units = merge_engine.build_merge_units(baseline_docs, source_docs, profile)
+        units = merge_engine.build_merge_units(baseline_docs, source_docs, profile, src=finesub_src)
         merged_docs = {p: {'content': info['content'], 'kind': info['kind']} for p, info in baseline_docs.items()}
 
         ai_summary = {'units_total': len(units), 'ai_processed': 0, 'ai_skipped_no_provider': 0,
+                      'ai_skipped_private': 0, 'model_scope': model_scope,
                       'unresolved_conflicts': []}
+
+        def pending_review(path, reason):
+            # Report where to review without echoing private text/evidence.
+            ai_summary['unresolved_conflicts'].append({'path': path, 'reason': reason})
 
         pending = deque(units)
         while pending:
@@ -691,7 +707,9 @@ def run_local_merge(
             content = unit['deterministic_draft']
             target_path = unit['target_path']
             if unit['ai_status'] == 'pending':
-                if provider is not None:
+                sources = {s['raw_path'] for c in unit['candidates'] for s in c['sources']}
+                permitted = model_paths is None or bool(sources) and sources <= model_paths
+                if provider is not None and permitted:
                     task = {
                         'unit_id': unit['cluster_key'], 'bucket': unit['bucket'],
                         'category': unit['category'], 'target_path': target_path,
@@ -705,39 +723,39 @@ def run_local_merge(
                         applied = merge_engine.apply_ai_proposal(
                             unit, proposal, profile,
                             baseline_content=baseline_docs.get(target_path, {}).get('content'),
-                            baseline_docs=baseline_docs)
+                            baseline_docs=baseline_docs, src=finesub_src)
                         if not applied['validation_errors']:
                             target_path = applied['target_path']
                             content = applied['rendered']
                             ai_summary['ai_processed'] += 1
                             if applied.get('entity_verdict') == 'distinct':
-                                parts = merge_engine.split_distinct(unit, baseline_docs, source_docs, profile)
+                                parts = merge_engine.split_distinct(unit, baseline_docs, source_docs, profile,
+                                                                    src=finesub_src)
                                 if parts:
                                     pending.extend(parts)
                                     content = None
                                     break
                             if applied.get('entity_verdict'):
                                 content = None  # Keep the published copy until a human resolves the ambiguity.
-                            if applied['unresolved_choices']:
-                                ai_summary['unresolved_conflicts'].append({
-                                    'path': target_path, 'choices': applied['unresolved_choices'],
-                                })
+                            if applied['unresolved_choices'] or unit['conflicts']:
+                                pending_review(target_path, '存在待确认的分歧')
                             break
                         repair_errors = applied['validation_errors']
+                    else:
+                        pending_review(target_path, '模型建议未通过校验')
+                        content = None
                 else:
-                    ai_summary['ai_skipped_no_provider'] += 1
+                    ai_summary['ai_skipped_no_provider' if provider is None else 'ai_skipped_private'] += 1
                     if unit['bucket'] == 'entity_ambiguity':
                         # Never compile a fuzzy match without confirmation, even if all fields agree.
-                        parts = merge_engine.split_distinct(unit, baseline_docs, source_docs, profile)
+                        parts = merge_engine.split_distinct(unit, baseline_docs, source_docs, profile, src=finesub_src)
                         if parts:
                             pending.extend(parts)
                         else:
-                            ai_summary['unresolved_conflicts'].append({
-                                'path': target_path, 'candidates': unit['candidates'], 'conflicts': unit['conflicts'],
-                            })
+                            pending_review(target_path, '需确认是否为同一条目')
                         continue
                     if unit['conflicts']:
-                        ai_summary['unresolved_conflicts'].append({'path': target_path, 'conflicts': unit['conflicts']})
+                        pending_review(target_path, '存在字段分歧')
 
             # Only include documents that validate cleanly under the target profile (never corrupt Nonoka store)
             if content is None:
@@ -746,12 +764,15 @@ def run_local_merge(
                                             baseline=baseline_docs.get(target_path, {}).get('content'))
             if not val_errors:
                 merged_docs[target_path] = {'content': content, 'kind': unit['kind_hint']}
+            else:
+                pending_review(target_path, '未通过知识库校验')
 
         # 4. Compile fused knowledge base via pinned native engine into a clean Nonoka bundle
         bundle_bytes, native_report = native.build_nonoka_bundle(
             profile, merged_docs,
             team_meta={**team_meta, 'name': f"{team_meta.get('name', team_slug)}（本地融合）"},
-            release_meta={**(manifest.get('release') or {}), 'merged_local': True},
+            release_meta={**(manifest.get('release') or {}), 'merged_local': True,
+                          'unresolved_merge': bool(ai_summary['unresolved_conflicts'])},
             src=finesub_src,
         )
         out_bundle.parent.mkdir(parents=True, exist_ok=True)
@@ -759,6 +780,8 @@ def run_local_merge(
         bundle_sha = compat.digest(bundle_bytes)
 
         slot_result = None
+        if apply_slot and ai_summary['unresolved_conflicts']:
+            raise ValueError('还有待确认的冲突，已保存合并草稿，未切换知识库。请核对来源后重新合并')
         if apply_slot and nonoka_dir is not None and slots_dir is not None:
             slot_result = nonoka_slots.cmd_apply_bundle(
                 nonoka_dir, slots_dir, out_bundle, bundle_sha,
@@ -779,11 +802,12 @@ def run_local_merge(
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description='FineSub Review 本机双轨 AI 汇总与 Nonoka 个人库本地融合工具')
+    parser = argparse.ArgumentParser(description='FineSub Knowledge Hub 团队汇总与 Nonoka 个人库本地融合工具')
     sub = parser.add_subparsers(dest='command', required=True)
 
-    def add_provider_args(p):
-        p.add_argument('--provider', choices=['agy', 'codex', 'openai_compat', 'gemini', 'anthropic', 'none'], default='codex')
+    def add_provider_args(p, default):
+        p.add_argument('--provider', choices=['agy', 'codex', 'openai_compat', 'gemini', 'anthropic', 'none'],
+                       default=default, help=f'模型提供方，默认 {default}')
         p.add_argument('--model', default='')
         p.add_argument('--cli-path', default='')
         p.add_argument('--codex-home', default='', help='Codex 登录目录，汇总时不能含有 AGENTS.md 或 AGENTS.override.md')
@@ -791,7 +815,7 @@ def main(argv=None) -> int:
         p.add_argument('--base-url', default='')
         p.add_argument('--timeout', type=int, default=180)
 
-    cs = sub.add_parser('cloud-sync', help='从审核站租借 MergeSession 分片，本机模型跑完后回传')
+    cs = sub.add_parser('cloud-sync', help='从团队服务器租借 MergeSession 分片，本机模型跑完后回传')
     cs.add_argument('--server', required=True)
     cs.add_argument('--session', required=True)
     cs.add_argument('--team', default='default')
@@ -799,7 +823,7 @@ def main(argv=None) -> int:
     cs.add_argument('--username', default='admin')
     cs.add_argument('--password', default=os.getenv('REVIEW_ADMIN_PASSWORD', ''))
     cs.add_argument('--batch-size', type=int, default=5)
-    add_provider_args(cs)
+    add_provider_args(cs, 'codex')
 
     lm = sub.add_parser('local-merge', help='在本机将团队 Nonoka 包与个人 Nonoka 知识库融合为 merged 槽位')
     lm.add_argument('--team-bundle', type=Path, required=True)
@@ -810,10 +834,14 @@ def main(argv=None) -> int:
     lm.add_argument('--nonoka-dir', type=Path, default=nonoka_slots.default_nonoka_knowledge_dir())
     lm.add_argument('--slots-dir', type=Path, default=nonoka_slots.default_slots_dir())
     lm.add_argument('--apply', action='store_true', help='编译完成后直接切入 Nonoka 的 merged 槽位')
-    add_provider_args(lm)
+    add_provider_args(lm, 'none')
+    lm.add_argument('--model-scope', choices=['shareable', 'all'],
+                    help='允许发给模型的资料。shareable 允许团队发布内容和完整可分享的个人条目，all 还包括私人资料')
 
     args = parser.parse_args(argv)
     try:
+        if args.command == 'local-merge' and args.provider != 'none' and args.model_scope is None:
+            raise ValueError('启用模型前请用 --model-scope 指定允许提供的资料范围')
         provider = make_provider(args.provider, model=args.model, cli_path=args.cli_path,
                                  codex_home=args.codex_home, api_key=args.api_key,
                                  base_url=args.base_url, timeout=args.timeout)
@@ -826,7 +854,7 @@ def main(argv=None) -> int:
         else:
             result = run_local_merge(
                 args.team_bundle, args.personal_source,
-                provider=provider, finesub_src=args.finesub_src, out_bundle=args.out,
+                provider=provider, model_scope=args.model_scope, finesub_src=args.finesub_src, out_bundle=args.out,
                 nonoka_dir=args.nonoka_dir, slots_dir=args.slots_dir,
                 expected_team_sha256=args.team_sha256, apply_slot=args.apply,
             )

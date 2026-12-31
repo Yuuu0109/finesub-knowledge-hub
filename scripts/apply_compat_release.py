@@ -1,6 +1,7 @@
 """Explicit existing-knowledge compatibility import, dry-run by default."""
 import argparse
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -58,11 +59,13 @@ def main():
     parser.add_argument('--apply', action='store_true', help='Explicitly write after backup and successful dry-run')
     args = parser.parse_args()
     sys.path.insert(0, str(args.finesub_src.resolve()))
+    # Avoid probing host-managed locations during the engine compatibility check.
+    root = args.knowledge_root.resolve()
+    os.environ['FINESUB_KNOWLEDGE_ROOT'] = str(root)
     check_engine()  # Refuse unsupported engines before opening a writable store.
     profile = engine_profile()
     expected_schema = node_markdown.NODE_PROFILES[profile]['schema']
     rows = read_archive(args.archive, expected_profile=profile)
-    root = args.knowledge_root.resolve()
     if not (root / 'knowledge.sqlite').is_file():
         raise ValueError('兼容工具只接受已有原生知识库，不能凭 Markdown 重建旧节点类型')
     with closing(sqlite3.connect((root / 'knowledge.sqlite').as_uri() + '?mode=ro', uri=True)) as check:

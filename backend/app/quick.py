@@ -13,7 +13,7 @@ from sqlalchemy import select
 from . import compat, delta, native, node_markdown
 from .db import DEFAULT_TEAM_ID, Entry, QuickVote, Release, Review, Revision, User
 from .security import admin, current_team_id, current_user, db_session
-from .services import (audit, compatibility_baseline, current_revisions, decide, get_team, new_revision,
+from .services import (approve_together, audit, compatibility_baseline, current_revisions, decide, get_team, new_revision,
                        prepare_release, publication_candidates, require, require_in_team, revision_view, snapshot,
                        workspace_lock)
 
@@ -65,13 +65,24 @@ def pending(db, rid, team_id=DEFAULT_TEAM_ID):
     return r
 
 
-def parts(db, r):
+def _projections(db, profile, revisions):
+    if not native.configured(profile):
+        return {}
+    prior = {r.base_published for r in revisions if r.base_published}
+    old = db.scalars(select(Revision).where(Revision.id.in_(prior))).all() if prior else []
+    try:
+        return native.project(profile, ((r.category, r.content) for r in [*revisions, *old]))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+def parts(db, r, projections):
     old = db.get(Revision, r.base_published) if r.base_published else None
     if r.operation == 'delete':
         rows = [{'section': '删除整个条目', 'kind': 'document', 'before': old.content if old else r.content, 'after': ''}]
     else:
         try:
-            rows = delta.changes(old.content if old else '', r.content)
+            rows = delta.changes(old.content if old else '', r.content, r.category, projections)
         except ValueError:
             rows = []
         # Native create_entry needs an intro. A generated heading is context, not a second fact.
@@ -131,8 +142,9 @@ def cards(request: Request, user=member, db=session):
     last = next((v for v in voted if v.author_id == user.id and v.revision_id not in completed), None)
     answered = {(v.revision_id, v.part) for v in voted}
     items, total, done, previous = [], 0, 0, None
+    projections = _projections(db, get_team(db, team_id).profile, pending_revs)
     for r in pending_revs:
-        for row in parts(db, r):
+        for row in parts(db, r, projections):
             total += 1
             if r.id in completed or (r.id, row['part']) in answered:
                 done += 1
@@ -176,7 +188,8 @@ def vote(body: Answer, request: Request, user=member, db=session):
     same = linked_ids(db, user)
     if r.author_id in same:
         raise HTTPException(403, '提交人不能为自己的修订投票')
-    if not any(p['part'] == body.part for p in parts(db, r)):
+    views = _projections(db, get_team(db, team_id).profile, [r])
+    if not any(p['part'] == body.part for p in parts(db, r, views)):
         raise HTTPException(409, '题目已变化')
     existing = db.scalar(select(QuickVote).where(QuickVote.revision_id == r.id,
                          QuickVote.part == body.part, QuickVote.author_id.in_(same)))
@@ -203,9 +216,12 @@ def undo(body: Undo, request: Request, user=member, db=session):
     return {'ok': True}
 
 
-def names(r):
+def names(r, projections):
     if r.category not in ('common', 'streamer') or r.operation == 'delete':
         return set()
+    view = projections.get((r.category, r.content))
+    if view and 'match_keys' in view:
+        return set(view['match_keys'])
     try:
         native_names = node_markdown.native_names(r.content, r.title)
     except ValueError:
@@ -228,13 +244,15 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
     for review in db.scalars(select(Review).where(Review.revision_id.in_(ids), Review.verdict != 'reply')):
         records[review.revision_id].append(review)
     owners = defaultdict(set)
-    for other in [*current, *db.scalars(select(Revision).where(Revision.id.in_(list(base.values()))))]:
-        for name in names(other):
+    all_revisions = [*current, *db.scalars(select(Revision).where(Revision.id.in_(list(base.values()))))]
+    projections = _projections(db, ws.profile, all_revisions)
+    for other in all_revisions:
+        for name in names(other, projections):
             owners[name].add(other.entry_id)
     items = []
     for r in selected:
         risks, errors = [], []
-        rows = parts(db, r)
+        rows = parts(db, r, projections)
         if r.operation == 'delete' or any(not row['after'] for row in rows):
             risks.append('删除')
         if r.origin.get('edited_from'):
@@ -250,10 +268,13 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
             risks.append('结构、身份或术语')
         if base.get(r.entry_id) != r.base_published:
             risks.append('发布基线冲突')
-        if any(len(owners[n]) > 1 for n in names(r)):
+        if any(len(owners[n]) > 1 for n in names(r, projections)):
             risks.append('名称或别名冲突')
         if r.operation != 'delete':
             warnings, errors = compat.validate(r.path, r.content, ws.profile, baseline=compatibility_baseline(db, r))
+            issue = projections.get((r.category, r.content), {}).get('error')
+            if issue and not errors:
+                errors.append(issue)
             if warnings:
                 risks.append('兼容提示')
             if errors:
@@ -332,28 +353,8 @@ def bulk(body: Bulk, request: Request, user=manager, db=session):
                 raise HTTPException(409, f'「{item["title"]}」发布基线已变化，请先在详情页处理')
     elif any(i['risks'] for i in items):
         raise HTTPException(409, '风险项必须逐条处理')
-    target = snapshot(db, team_id)
-    for item in items:
-        if item['operation'] == 'delete':
-            target.pop(item['entry_id'], None)
-        else:
-            target[item['entry_id']] = item['id']
-    if native.configured(ws.profile):
-        docs = {r.path: {'content': r.content, 'kind': r.kind}
-                for r in db.scalars(select(Revision).where(Revision.id.in_(list(target.values()))))}
-        try:
-            report = native.verify(ws.profile, docs)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-    elif not body.allow_risks:
-        try:
-            report = native.verify(ws.profile, {})
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-    else:
-        report = {'verification': 'compat-only', 'profile': ws.profile}
-    for item in items:
-        decide(db, item['entry_id'], item['id'], 'approved', '管理员批量通过', user, team_id=team_id)
+    report = approve_together(db, ws, [(require(db, Revision, i['id']), '管理员批量通过') for i in items],
+                              user, require_native=not body.allow_risks)
     release_id = None
     if body.publish:
         candidates = publication_candidates(db, team_id)
