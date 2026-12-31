@@ -142,7 +142,7 @@ export async function verifyEditorUI(host, evidence) {
     await button('晴海').click();
   }
   async function switchLibrary(label) {
-    await button('返回').click();
+    await nav.getByRole('button', { name: '我的知识库' }).click();
     await page.waitForURL('**/#/local');
     await page.locator('.slot-row').filter({ hasText: label }).getByRole('button', { name: '切换' }).click();
     await page.getByRole('heading', { name: label, exact: true }).waitFor();
@@ -176,6 +176,7 @@ export async function verifyEditorUI(host, evidence) {
     }
     await openEditor();
     assert.equal(await page.locator('.editor-label').innerText(), '活动资料库');
+    assert.equal(await page.locator('.topbar-title').getByRole('button').count(), 0);
     assert.equal(await body.inputValue(), original);
     await checkSharedDraft();
     const search = page.getByLabel('搜索词条', { exact: true });
@@ -194,10 +195,6 @@ export async function verifyEditorUI(host, evidence) {
       }
     }
     await button('全部').click();
-    const initialBodyWidth = (await body.boundingBox()).width;
-    await button('收起主导航').click();
-    await nav.waitFor({ state: 'hidden' });
-    assert.ok((await body.boundingBox()).width > initialBodyWidth);
     const divider = page.getByRole('separator', { name: '调整列表宽度' });
     const leftWidth = () => page.getByLabel('知识条目').evaluate(el => el.offsetWidth);
     const initialWidth = await leftWidth();
@@ -212,9 +209,7 @@ export async function verifyEditorUI(host, evidence) {
     await divider.press('ArrowLeft');
     const resized = await leftWidth();
     assert.ok(resized > initialWidth && resized < draggedWidth);
-    await screenshot('collapsed');
-    await button('展开主导航').click();
-    await nav.waitFor();
+    await screenshot('resized');
 
     await button('潮汐').click();
     await chapters.selectOption({ label: '备注' });

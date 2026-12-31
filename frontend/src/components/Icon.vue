@@ -21,8 +21,6 @@ import {
   MessageSquareText,
   Minus,
   Monitor,
-  PanelLeftClose,
-  PanelLeftOpen,
   Pencil,
   Plus,
   RotateCw,
@@ -37,8 +35,6 @@ import {
 
 const icons = {
   more: Ellipsis,
-  collapse: PanelLeftClose,
-  expand: PanelLeftOpen,
   local: Monitor,
   book: BookOpen,
   merge: Merge,

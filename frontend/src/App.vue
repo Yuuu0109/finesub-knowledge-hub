@@ -54,7 +54,6 @@ const routePath = computed(() => route.value.split("?")[0] || home);
 const editingLocal = computed(() => desktop && routePath.value === "local/edit");
 const editor = ref<{ canLeave: () => boolean }>();
 const editorLabel = ref("");
-const compactEditor = ref(false);
 const routeQuery = computed(() => route.value.split("?").slice(1).join("?"));
 const page = computed(() => !user.value ? home : routePath.value.split("/")[0] || home),
   selectedId = computed(() => routePath.value.split("/")[1] || "");
@@ -390,7 +389,7 @@ onUnmounted(() => {
       </section>
     </div>
   </main>
-  <div v-else class="app-shell" :class="{ 'compact-editor': editingLocal && compactEditor }">
+  <div v-else class="app-shell">
     <div v-if="sidebar" class="sidebar-overlay" @click="sidebar = false"></div>
     <aside id="app-navigation" class="sidebar" :class="{ expanded: sidebar }">
       <div class="sidebar-header">
@@ -461,18 +460,7 @@ onUnmounted(() => {
           >
             <Icon name="menu" />
           </button>
-          <template v-if="editingLocal">
-            <button
-              class="icon-button editor-sidebar-toggle"
-              :aria-label="compactEditor ? '展开主导航' : '收起主导航'"
-              :title="compactEditor ? '展开主导航' : '收起主导航'"
-              aria-controls="app-navigation"
-              :aria-expanded="!compactEditor"
-              @click="compactEditor = !compactEditor"
-            ><Icon :name="compactEditor ? 'expand' : 'collapse'" :size="18" /></button>
-            <button class="text-button" @click="go('local')"><Icon name="back" :size="16" />返回</button>
-            <strong class="editor-label">{{ editorLabel || '编辑知识库' }}</strong>
-          </template>
+          <strong v-if="editingLocal" class="editor-label">{{ editorLabel || '编辑知识库' }}</strong>
           <strong v-else>{{ title }}</strong>
         </div>
         <div v-if="user" class="topbar-actions">
