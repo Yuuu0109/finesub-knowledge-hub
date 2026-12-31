@@ -10,7 +10,7 @@ from sqlalchemy import delete, select, update
 from . import compat, delta, native, node_markdown
 from .db import (Asset, Audit, Batch, DEFAULT_TEAM_ID, Decision, Entry, ImportItem, Job, QuickVote, Release,
                  Review, Revision, Session, init_db, now)
-from .services import (admins, compensate, current_revisions, export_baseline, get_team, notify,
+from .services import (admins, compensate, current_revisions, export_baseline, get_team, has_native_history, notify,
                        published_revision_ids, sync_default_workspace, workspace_lock)
 from .share_receipts import record_published_pushes
 
@@ -150,9 +150,7 @@ def publish(db, release):
         if parent_release:
             prior_rows = _snapshot_revisions(db, before, team_id)
             # Releases predating Nonoka bundles have no SQLite history to inherit.
-            # A missing/damaged *declared* bundle must never take that path.
-            if (parent_release.nonoka_bundle is None and not any(
-                    key.startswith('nonoka_') for key in parent_release.report)):
+            if not has_native_history(parent_release.nonoka_bundle is not None, parent_release.report):
                 # The earliest reports only had per-revision digests. Never
                 # import an old ZIP as a replacement for the server snapshot.
                 if 'sha256' in parent_release.report and (

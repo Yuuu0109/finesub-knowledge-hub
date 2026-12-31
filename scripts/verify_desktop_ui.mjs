@@ -74,7 +74,8 @@ try {
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(({ version, newer, serverAddress, oldAddress }) => {
     // Simulate upgrading with a custom server and a pending settings redirect.
-    localStorage.setItem('finesub-review.server', oldAddress);
+    if (localStorage.getItem('finesub-review.server') === null)
+      localStorage.setItem('finesub-review.server', oldAddress);
     sessionStorage.setItem('finesub-review.server-setup', 'true');
     // The scenario the mock answers with, and what the page was seen asking for.
     window.scenario = { check: 'new', install: 'ok' };
@@ -720,7 +721,7 @@ try {
   await click('完成');
   checks.push('仅保留历史的预览可另存完整库，未勾选私人内容也须确认，取消无副作用，备份不切换知识库');
   assert.deepEqual(await page.evaluate(() => window.requests), []);
-  assert.deepEqual(await page.evaluate(() => window.sessionCalls), [['shell.RestoreReviewSession', serverAddress]]);
+  assert.deepEqual(await page.evaluate(() => window.sessionCalls), []);
   checks.push('默认本地首页，云端路由和搜索受限，提取、替换与合并另存均无需团队服务，冲突须明确选择');
   checks.push('本地合并区分应用与 ZIP 的历史范围，仅手动启动模型，失败可重试，更新预览后可选择合并建议');
   checks.push('继续合入仅在上轮选择完成后可用，取消保留原预览，追加来源后同名冲突单独处理并显示学习记录统计');
@@ -970,6 +971,18 @@ try {
   assert.equal(await page.locator('dialog[open]').count(), 0);
 
   await click('登录');
+  const switchServer = page.getByRole('dialog', { name: '切换团队服务器？' });
+  assert.ok((await switchServer.innerText()).includes(serverAddress));
+  assert.equal(await page.locator('input[type=password]').count(), 0);
+  await switchServer.getByRole('button', { name: '取消' }).click();
+  await checkFixedServer();
+  assert.equal(await page.evaluate(() => localStorage.getItem('finesub-review.server')), oldAddress);
+  assert.deepEqual(await page.evaluate(() => [window.requests, window.sessionCalls]), [[], []]);
+  await click('登录');
+  await switchServer.getByRole('button', { name: '确认切换' }).click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('finesub-review.server')), serverAddress);
+  assert.deepEqual(await page.evaluate(() => window.sessionCalls), [['shell.RestoreReviewSession', serverAddress]]);
+  checks.push('升级后先确认新的团队服务器地址，取消保留原设置，确认前不恢复会话或发送请求');
   const login = page.getByRole('dialog', { name: '登录', exact: true });
   const submitLogin = login.getByRole('button', { name: '登录', exact: true });
   const adminLogin = page.getByRole('dialog', { name: '管理员登录', exact: true });
@@ -1605,7 +1618,7 @@ try {
     await local.screenshot({ path: join(evidence, 'local-tools-' + width + '.png') });
   }
   await local.getByRole('button', { name: '关闭弹窗' }).click();
-  checks.push('忽略旧服务器地址与设置页标记，登录、会话恢复、汇总和知识库替换只使用内置服务器，界面隐藏地址');
+  checks.push('确认后重启沿用内置服务器，登录、会话恢复、汇总和知识库替换均使用已确认的地址');
   assert.deepEqual(errors, []);
   await writeFile(join(evidence, 'result.json'), JSON.stringify({
     mode: 'mocked window.mygo, no native execution', version, offered: newer, checks, notes, pageErrors: errors

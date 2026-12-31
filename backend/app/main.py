@@ -19,9 +19,9 @@ from .db import (AccessGate, AccessSession, Asset, Audit, Batch, DEFAULT_TEAM_ID
 from .security import (access_session, admin, can_manage_team, current_team_id, current_user, db_session,
                        hash_password, resolve_team, super_admin, team_passphrase_hash, token_hash, user_view,
                        verify_password)
-from .services import (admins, audit, compatibility_baseline, confirm_batch, current_revisions, decide, get_team,
-                       new_revision, notify, prepare_release, publication_candidates, require, require_in_team,
-                       revision_view, rollback_plan, snapshot, sync_default_workspace, workspace_lock)
+from .services import (admins, audit, check_profile_change, compatibility_baseline, confirm_batch, current_revisions,
+                       decide, get_team, new_revision, notify, prepare_release, publication_candidates, require,
+                       require_in_team, revision_view, rollback_plan, snapshot, sync_default_workspace, workspace_lock)
 
 
 @asynccontextmanager
@@ -406,6 +406,7 @@ def update_team(team_id: str, body: TeamUpdate, user=Depends(super_admin, scope=
         active_count = db.scalar(select(func.count()).select_from(Team).where(Team.active.is_(True)))
         if active_count <= 1:
             raise HTTPException(409, '至少需要保留一个启用中的团队')
+    check_profile_change(db, team, body.profile)
     team.name, team.profile, team.active = body.name, body.profile, body.active
     sync_default_workspace(db, team)
     if not team.active:
@@ -459,6 +460,7 @@ def settings(request: Request, user=Depends(current_user, scope='function'), db=
 def update_settings(body: SettingsPayload, request: Request, user=Depends(admin, scope='function'), db=Depends(db_session, scope='function')):
     team_id = current_team_id(request)
     ws = workspace_lock(db, team_id)
+    check_profile_change(db, ws, body.profile)
     ws.name, ws.profile = body.name, body.profile
     sync_default_workspace(db, ws)
     audit(db, user, 'settings.update', ws.id, team_id=team_id, **body.model_dump())

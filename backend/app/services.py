@@ -71,6 +71,22 @@ def workspace_lock(db, team_id=DEFAULT_TEAM_ID):
     return team
 
 
+def has_native_history(has_bundle, report):
+    # A missing but declared bundle must never be mistaken for a Markdown-only release.
+    return has_bundle or any(key.startswith('nonoka_') for key in report)
+
+
+def check_profile_change(db, team, profile):
+    if profile == team.profile or profile not in node_markdown.MODERN or not team.latest_release:
+        return
+    # Check the actual parent under the team lock, without fetching its ZIP.
+    parent = db.execute(select(
+        Release.profile, Release.report, Release.nonoka_bundle.is_not(None).label('has_bundle')
+    ).where(Release.team_id == team.id, Release.id == team.latest_release)).one_or_none()
+    if parent and parent.profile != profile and has_native_history(parent.has_bundle, parent.report):
+        raise HTTPException(409, f'切换导出规则后无法继承当前发布包的原生历史，请保留 {parent.profile}')
+
+
 def audit(db, user, action, target='', team_id=DEFAULT_TEAM_ID, **detail):
     db.add(Audit(team_id=team_id, actor_id=user.id if user else None, action=action, target_id=target, detail=detail))
 

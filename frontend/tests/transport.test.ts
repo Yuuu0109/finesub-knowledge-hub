@@ -89,9 +89,18 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
     const { request, scopedDraftKey, saveDesktopDownload } = await import("../src/transport.ts");
     const form = new FormData();
     form.append("files", new Blob(["知识正文"], { type: "text/markdown" }), "知识.md");
+    // Upgrading must not silently send a passphrase, password or file to another origin.
+    for (const path of ["/auth/enter", "/auth/login", "/imports"]) {
+      await assert.rejects(request(path, { method: "POST", body: form }), /确认团队服务器/);
+    }
+    assert.equal(captured.request, undefined);
+    const { confirmTeamServer, needsServerConfirmation } = await import("../src/server.ts");
+    assert.equal(needsServerConfirmation(), true);
+    confirmTeamServer();
+    assert.equal(store.get("finesub-review.server"), DEFAULT_SERVER);
     const response = await request("/imports", { method: "POST", headers: { "X-CSRF-Token": "test-csrf" }, body: form });
 
-    // 1. A saved address from an older release cannot redirect requests.
+    // 1. Only the explicitly accepted destination is used.
     assert.equal(captured.request.url, DEFAULT_SERVER + "/api/imports");
     assert.equal(captured.request.method, "POST");
     const headers = new Headers(captured.request.headers);
@@ -121,6 +130,12 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
     }
 
     assert.equal(scopedDraftKey("same-user-and-entry"), DEFAULT_SERVER + ":same-user-and-entry");
+    store.set("finesub-review.server", DEFAULT_SERVER + "/");
+    assert.equal(needsServerConfirmation(), false);
+    store.delete("finesub-review.server");
+    assert.equal(needsServerConfirmation(), false);
+    store.set("finesub-review.server", "invalid address");
+    await assert.rejects(request("/bootstrap"), /确认团队服务器/);
   } finally {
     delete (globalThis as any).mygo;
   }

@@ -1,5 +1,23 @@
 export const DEFAULT_SERVER = "https://49.234.185.63";
 
+const serverKey = "finesub-review.server";
+
+// Older clients only stored an explicit override. Never use it as a request
+// target, or send data to a different origin without the user's approval.
+export function needsServerConfirmation(): boolean {
+  const saved = localStorage.getItem(serverKey);
+  return saved !== null && saved !== DEFAULT_SERVER && saved !== DEFAULT_SERVER + "/";
+}
+
+export function confirmTeamServer(): void {
+  localStorage.setItem(serverKey, DEFAULT_SERVER);
+}
+
+export function confirmedTeamServer(): string {
+  if (needsServerConfirmation()) throw new Error("请先确认团队服务器地址");
+  return DEFAULT_SERVER;
+}
+
 const defaultHost = new URL(DEFAULT_SERVER).hostname;
 
 /** Connection errors can include both the request URL and the dialled host. */

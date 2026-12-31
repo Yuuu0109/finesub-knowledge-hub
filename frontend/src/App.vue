@@ -2,10 +2,11 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { api, post, setCsrf, type User, type Notice, type TeamInfo, date } from "./api";
 import { forgetReviewSession, request, restoreReviewSession, saveReviewSession } from "./transport";
-import { redactDefaultServer } from "./server";
+import { confirmTeamServer, DEFAULT_SERVER, needsServerConfirmation, redactDefaultServer } from "./server";
 import Icon from "./components/Icon.vue";
 import Brand from "./components/Brand.vue";
 import Modal from "./components/Modal.vue";
+import MessageDialog from "./components/MessageDialog.vue";
 import FormValidation from "./components/FormValidation.vue";
 import TeamAccessFields from "./components/TeamAccessFields.vue";
 const emit = defineEmits<{ signedIn: [value: boolean] }>();
@@ -25,6 +26,7 @@ const user = ref<User | null>(null),
   notices = ref<Notice[]>([]);
 const home = "local";
 const loginOpen = ref(false);
+const serverConfirmationOpen = ref(false);
 const asAdmin = ref(false);
 const savedAdminUsername = ref("");
 const connecting = ref(false);
@@ -157,9 +159,23 @@ function chooseRole(admin: boolean) {
   password.value = "";
 }
 function openLogin() {
+  if (needsServerConfirmation()) {
+    serverConfirmationOpen.value = true;
+    return;
+  }
   chooseRole(!!user.value);
   loginOpen.value = true;
   if (!user.value) void connect();
+}
+function acceptTeamServer() {
+  serverConfirmationOpen.value = false;
+  try {
+    confirmTeamServer();
+  } catch {
+    toast("无法保存服务器地址，未连接团队服务器", true);
+    return;
+  }
+  openLogin();
 }
 function setIdentity(result: { user: User; csrf: string }) {
   user.value = result.user;
@@ -271,7 +287,7 @@ async function markRead() {
   }
 }
 async function connect() {
-  if (connecting.value) return;
+  if (connecting.value || needsServerConfirmation()) return;
   connecting.value = true;
   loginError.value = "";
   accessConfigured.value = false;
@@ -477,6 +493,15 @@ onUnmounted(() => {
         </div>
       </main>
     </div>
+    <MessageDialog
+      v-if="serverConfirmationOpen"
+      icon="shield"
+      title="切换团队服务器？"
+      :message="`此版本的服务器与原设置不同。切换后，登录信息和你提交的知识库内容将发送到 ${DEFAULT_SERVER}。`"
+      confirm-label="确认切换"
+      @close="serverConfirmationOpen = false"
+      @confirm="acceptTeamServer"
+    />
     <Modal v-if="loginOpen" :title="user ? '管理员登录' : '登录'" :busy="loginBusy" @close="closeLogin">
       <p v-if="connecting" role="status">正在连接团队…</p>
       <div v-else-if="!user && !accessConfigured">

@@ -1,6 +1,6 @@
 import { call } from "mygo-runtime";
 import { api } from "./api";
-import { DEFAULT_SERVER } from "./server";
+import { confirmedTeamServer } from "./server";
 
 export const maxPushEntries = 2000;
 
@@ -27,7 +27,7 @@ export async function readStructuredPush(selection: PushSelection, team: string,
     throw new Error("请重新选择要分享的本机词条");
   // Only the official wire bundles go into the upload. Selection keys, local
   // node mappings and the library path stay on the desktop.
-  const json = await call<string>("shell.ReadStructuredPush", id, keys, DEFAULT_SERVER, team, user);
+  const json = await call<string>("shell.ReadStructuredPush", id, keys, confirmedTeamServer(), team, user);
   const file = new File([json], "分享词条.finesub.json", { type: "application/json" });
   if (!file.size || file.size > 30 * 1024 * 1024)
     throw new Error("没有可分享内容或超过 30 MB，请重新选择词条");
@@ -50,6 +50,6 @@ export function listPushReceipts(page: number) {
 
 export function bindStructuredReceipt(id: string) {
   return call<{ nodes: number; items: number; unchanged: boolean; changed: number }>(
-    "shell.BindStructuredReceipt", DEFAULT_SERVER, id,
+    "shell.BindStructuredReceipt", confirmedTeamServer(), id,
   );
 }

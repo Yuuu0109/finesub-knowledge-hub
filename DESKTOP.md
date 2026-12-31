@@ -2,7 +2,7 @@
 
 Windows 客户端用 MyGo 0.7.1 和系统 WebView2 运行 Vue 界面。可以离线管理本机知识库。需要共享时再连接团队服务器。桌面端没有内置 Python 解释器或 FineSub 引擎。操作 SQLite 时使用本机 Nonoka X 的配套运行环境。详细步骤见[协作指南](TEAM_REVIEW.md)。
 
-Windows 客户端固定连接内置团队服务器。界面不显示服务器地址，旧版保存的自定义地址不再生效。FineSub 原生共享库仍需单独配置。
+Windows 客户端固定连接内置团队服务器。若旧版保存了不同的服务器地址，升级后首次点击「登录」会显示新的目标地址。确认切换后才会连接并保存该地址。取消会保留原设置，仍可离线使用本地知识库。FineSub 原生共享库仍需单独配置。
 
 [原生 Go 桌面端迁移计划](NATIVE_UI_MIGRATION.md)记录后续方案、工作量和验收标准。下文描述当前 WebView2 版本。
 
@@ -152,7 +152,7 @@ node scripts/package_desktop.mjs
 1. 对齐 `desktop/mygo.json`、`desktop/main.go`、`frontend/package.json` 和 `CHANGELOG.md` 中的版本。用 `node scripts/release_config.mjs` 核对。签名密钥沿用仓库中已有的 `MYGO_UPDATER_PRIVATE_KEY`，密钥不匹配时应停止。
 2. 先核对旧仓库地址仍可匿名读取 Release 列表、清单和签名归档。若需复验 0.4.1 的旧构建，保留原始校验表及其中列出的安装器和脚本，将下载的便携文件名恢复为 `FineSub Review.exe`，运行 `node scripts/verify_desktop.mjs <旧版目录> --allow-previous-version`。
 3. 正式发布时推送对应的 `desktop-v<版本>` 标签，或在 Windows desktop build 手动选择 `publish`。CI 会验证构建及便携包，先上传到草稿，附件齐全才公开。请勿覆盖已发布的版本。
-4. 在 Windows 用安装版和从 GitHub 下载的原名便携版分别检查更新、下载安装并重启，核对版本、会话、草稿、当前位置和库列表。确认旧版曾保存自定义地址的客户端也只连接内置团队服务器。手动检查可绕过 24 小时缓存。新版功能涉及 API 和 worker 的部分还需要配套部署服务端。
+4. 在 Windows 用安装版和从 GitHub 下载的原名便携版分别检查更新、下载安装并重启，核对版本、会话、草稿、当前位置和库列表。旧版保存了不同地址时，检查确认前没有团队请求，取消后仍能本地编辑，确认后重启只连接已确认的服务器。手动检查可绕过 24 小时缓存。新版功能涉及 API 和 worker 的部分还需要配套部署服务端。
 
 ## 历史验收
 
