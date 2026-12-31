@@ -148,6 +148,35 @@ export function getNonokaStatus(): Promise<NonokaStatusView> {
   return call<NonokaStatusView>("shell.NonokaStatus");
 }
 
+export type LocalEntrySummary = { id: string; name: string; category: string; intro: string };
+export type LocalEntry = LocalEntrySummary & { content: string; version: string };
+export type LocalEntryList = {
+  libraryKey: string;
+  label: string;
+  entries: LocalEntrySummary[];
+  readOnlyReason?: string;
+};
+export type LocalEntrySave = {
+  state: "saved" | "conflict" | "confirm";
+  entry: LocalEntry;
+  changes?: string[];
+};
+
+export function listLocalEntries() {
+  return call<LocalEntryList>("shell.ListLocalEntries");
+}
+
+export function readLocalEntry(libraryKey: string, id: string) {
+  return call<LocalEntry>("shell.ReadLocalEntry", libraryKey, id);
+}
+
+export function saveLocalEntry(input: Pick<LocalEntry, "id" | "version" | "content"> & {
+  libraryKey: string;
+  confirmed: boolean;
+}) {
+  return call<LocalEntrySave>("shell.SaveLocalEntry", input);
+}
+
 export function pickNonokaDir(): Promise<NonokaStatusView | null> {
   return call<NonokaStatusView | null>("shell.PickNonokaDir");
 }

@@ -10,6 +10,7 @@ import {
   Clock,
   Copy,
   Download,
+  Ellipsis,
   FileText,
   FolderOpen,
   KeyRound,
@@ -20,6 +21,8 @@ import {
   MessageSquareText,
   Minus,
   Monitor,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   RotateCw,
@@ -33,6 +36,9 @@ import {
 } from "@lucide/vue";
 
 const icons = {
+  more: Ellipsis,
+  collapse: PanelLeftClose,
+  expand: PanelLeftOpen,
   local: Monitor,
   book: BookOpen,
   merge: Merge,

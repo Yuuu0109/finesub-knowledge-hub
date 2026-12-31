@@ -11,6 +11,7 @@ import FormValidation from "./components/FormValidation.vue";
 import TeamAccessFields from "./components/TeamAccessFields.vue";
 const emit = defineEmits<{ signedIn: [value: boolean] }>();
 const LocalLibrary = defineAsyncComponent(() => import("./pages/LocalLibrary.vue"));
+const LocalEditor = defineAsyncComponent(() => import("./pages/LocalEditor.vue"));
 const Entries = defineAsyncComponent(() => import("./pages/Entries.vue"));
 const ReviewPage = defineAsyncComponent(() => import("./pages/ReviewPage.vue"));
 const Streamer = defineAsyncComponent(() => import("./pages/Streamer.vue"));
@@ -50,6 +51,10 @@ const toastMessage = ref(""),
 let toastTimer: ReturnType<typeof setTimeout>,
   poll: ReturnType<typeof setInterval>;
 const routePath = computed(() => route.value.split("?")[0] || home);
+const editingLocal = computed(() => desktop && routePath.value === "local/edit");
+const editor = ref<{ canLeave: () => boolean }>();
+const editorLabel = ref("");
+const compactEditor = ref(false);
 const routeQuery = computed(() => route.value.split("?").slice(1).join("?"));
 const page = computed(() => !user.value ? home : routePath.value.split("/")[0] || home),
   selectedId = computed(() => routePath.value.split("/")[1] || "");
@@ -60,12 +65,16 @@ const teamNav = [
   { id: "releases", label: "共享与同步", icon: "download" },
 ] as const;
 const nav = computed(() => [
-  ...(desktop ? [{ id: "local", label: "我的知识库", icon: "local" as const }] : []),
+  ...(desktop ? [
+    { id: "local", label: "我的知识库", icon: "local" as const },
+    { id: "local/edit", label: "编辑知识库", icon: "edit" as const },
+  ] : []),
   ...(user.value ? teamNav : []),
 ]);
 watch(user, value => emit("signedIn", !!value));
 // Keep old bookmarks and saved update routes under the new sections.
 const section = computed(() => {
+  if (editingLocal.value) return "local/edit";
   if (ingestPages.has(page.value)) return "contribute";
   if (["quick", "dashboard", "review", "streamer", "mine"].includes(page.value)) return "entries";
   return page.value;
@@ -89,6 +98,11 @@ function go(target: string, id?: string, query?: string) {
   sidebar.value = false;
 }
 function hashChanged() {
+  if (editingLocal.value && editor.value && !editor.value.canLeave()) {
+    history.replaceState(null, "", "#/" + route.value);
+    return;
+  }
+  editorLabel.value = "";
   route.value = location.hash.slice(2) || home;
 }
 function closeSidebar(event: KeyboardEvent) {
@@ -376,7 +390,7 @@ onUnmounted(() => {
       </section>
     </div>
   </main>
-  <div v-else class="app-shell">
+  <div v-else class="app-shell" :class="{ 'compact-editor': editingLocal && compactEditor }">
     <div v-if="sidebar" class="sidebar-overlay" @click="sidebar = false"></div>
     <aside id="app-navigation" class="sidebar" :class="{ expanded: sidebar }">
       <div class="sidebar-header">
@@ -447,7 +461,19 @@ onUnmounted(() => {
           >
             <Icon name="menu" />
           </button>
-          <strong>{{ title }}</strong>
+          <template v-if="editingLocal">
+            <button
+              class="icon-button editor-sidebar-toggle"
+              :aria-label="compactEditor ? '展开主导航' : '收起主导航'"
+              :title="compactEditor ? '展开主导航' : '收起主导航'"
+              aria-controls="app-navigation"
+              :aria-expanded="!compactEditor"
+              @click="compactEditor = !compactEditor"
+            ><Icon :name="compactEditor ? 'expand' : 'collapse'" :size="18" /></button>
+            <button class="text-button" @click="go('local')"><Icon name="back" :size="16" />返回</button>
+            <strong class="editor-label">{{ editorLabel || '编辑知识库' }}</strong>
+          </template>
+          <strong v-else>{{ title }}</strong>
         </div>
         <div v-if="user" class="topbar-actions">
           <button
@@ -459,6 +485,7 @@ onUnmounted(() => {
             管理员登录
           </button>
           <form
+            v-if="!editingLocal"
             class="global-search"
             @submit.prevent="search"
           >
@@ -487,8 +514,9 @@ onUnmounted(() => {
           <Icon name="users" :size="16" />登录
         </button>
       </header>
-      <main v-if="desktop && page === 'local'" class="page">
-        <LocalLibrary />
+      <main v-if="desktop && page === 'local'" class="page" :class="{ 'editor-page': editingLocal }">
+        <LocalEditor v-if="editingLocal" ref="editor" @label="editorLabel = $event" />
+        <LocalLibrary v-else />
       </main>
       <main
         v-else-if="user"

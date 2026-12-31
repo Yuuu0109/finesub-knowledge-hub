@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { DEFAULT_SERVER as serverAddress } from '../frontend/src/server.ts';
 import { checkCompactActions, checkFieldSizes, checkNumericFont, controlStyle } from './ui_assertions.mjs';
 import { verifyStorageUI } from './verify_storage_ui.mjs';
+import { verifyEditorUI } from './verify_editor_ui.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = resolve(import.meta.dirname, '..'), dist = join(root, 'frontend/dist');
@@ -498,7 +499,8 @@ try {
   await windowButton('关闭').click();
   assert.equal(await page.evaluate(() => window.counts.close), 1);
   checks.push('窗口按钮保留点击区，模拟最小化、最大化与还原，草稿拦截关闭后可重试');
-  assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库']);
+  assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库', '编辑知识库']);
+  await checkIcon(nav.getByRole('button', { name: '编辑知识库' }), 'pencil');
   await checkIcon(nav.getByRole('button', { name: '我的知识库' }), 'monitor');
   await checkIcon(page.getByRole('button', { name: '刷新本地知识库' }), 'rotate-cw', 17);
   assert.doesNotMatch(await sidebar.innerText(), /本地模式|知识库中心/);
@@ -541,8 +543,12 @@ try {
   await home.locator('.library-name code').filter({ hasText: 'AppData' }).waitFor();
   assert.equal(await pickFolder(home).count(), 0);
   checks.push('我的知识库仅在未识别知识库时显示选择文件夹，取消、错误重试、手选与刷新回显正确');
+  assert.equal(await home.getByRole('button', { name: '编辑知识库' }).count(), 0);
+  assert.equal(await home.getByRole('button', { name: '提取知识库' }).count(), 0);
+  await click('更多知识库操作');
   await click('提取知识库');
   await page.getByRole('dialog', { name: '提取知识库' }).getByRole('button', { name: '取消' }).click();
+  await click('更多知识库操作');
   await click('替换知识库');
   await page.evaluate(() => { window.scenario.cancelPick = true; });
   await click('选择并预览');
@@ -753,6 +759,7 @@ try {
   const origin = extract.getByLabel('从哪里提取');
   const localOnly = extract.getByLabel('包含仅自己可见的内容');
   const beforeExtract = await page.evaluate(() => window.requests.length);
+  await click('更多知识库操作');
   await home.getByRole('button', { name: '提取知识库' }).click();
   assert.equal(await origin.inputValue(), 'current');
   assert.equal(await localOnly.isChecked(), false);
@@ -798,6 +805,7 @@ try {
   assert.ok(await page.evaluate(() => !window.extractCalls.some(([method]) => method === 'shell.ReadNonokaSource')));
   checks.push('连接前可提取当前库和目录，取消、隐私选择、保存及关闭均不发出上传请求');
   checks.push(await verifyStorageUI(page, evidence));
+  checks.push(await verifyEditorUI(page, evidence));
   // Opening the settings entry during the startup check must reuse the pending request.
   assert.equal(await updateButton.count(), 0);
   await click('本机配置');
@@ -995,7 +1003,7 @@ try {
     ['shell.SaveReviewSession', serverAddress, 'mika'],
   ]);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /test-passphrase|test-password/);
-  assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库', '团队知识库', '整理与合并', '共享与同步']);
+  assert.deepEqual(await nav.getByRole('button').allTextContents(), ['我的知识库', '编辑知识库', '团队知识库', '整理与合并', '共享与同步']);
   assert.doesNotMatch(await sidebar.innerText(), /本地模式|知识库中心|美香字幕组知识库/);
   assert.equal(await nav.getByRole('button', { name: '团队知识库' }).getAttribute('title'), '美香字幕组知识库');
   await nav.getByRole('button', { name: '团队知识库' }).click();

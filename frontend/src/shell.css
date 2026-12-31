@@ -6,6 +6,27 @@ button:disabled { filter: none; }
 .panel, .document-panel { box-shadow: var(--shadow-sm); }
 .panel-heading { min-height: 60px; }
 .page { max-width: 1720px; margin-inline: auto; }
+.page.editor-page {
+  height: calc(100dvh - var(--app-top) - var(--topbar-h));
+  padding: clamp(12px, 1.6vw, 24px);
+  min-height: 420px;
+}
+.topbar-title:has(.editor-label) { min-width: 0; }
+.editor-label {
+  padding-left: 16px;
+  border-left: 1px solid var(--line-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (min-width: 761px) {
+  .compact-editor .sidebar { display: none; }
+  .compact-editor .main-shell { margin-left: 0; width: 100%; }
+  .desktop-bar:has(~ .desktop-connected .compact-editor) { margin-left: 0; }
+  .desktop-bar:has(~ .desktop-connected .compact-editor) .desktop-caption { display: inline-flex; }
+}
+@media (max-width: 760px) {
+  .icon-button.editor-sidebar-toggle { display: none; }
+}
 .global-search kbd { border: 1px solid var(--line-1); border-radius: var(--r-xs); padding: 1px 5px; color: var(--ink-3); white-space: nowrap; }
 .workflow-overview { border-radius: var(--r-lg); margin-bottom: 24px; box-shadow: var(--shadow-sm); }
 .workflow-overview > button { position: relative; padding: 22px 20px; gap: 14px; }
