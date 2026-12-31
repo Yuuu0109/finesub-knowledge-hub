@@ -3,8 +3,9 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import Icon from "../components/Icon.vue";
 import LocalKnowledgeDialog from "../components/LocalKnowledgeDialog.vue";
 import NonokaExtract from "../components/NonokaExtract.vue";
+import NonokaFolderPicker from "../components/NonokaFolderPicker.vue";
 import NonokaSlots from "../components/NonokaSlots.vue";
-import { getNonokaStatus, openDesktopTools, type NonokaStatusView } from "../desktopLocal";
+import { getNonokaStatus, type NonokaStatusView } from "../desktopLocal";
 
 const status = ref<NonokaStatusView | null>(null);
 const operation = ref<"merge" | "replace" | "">("");
@@ -42,9 +43,7 @@ onUnmounted(() => window.removeEventListener("desktop-local-changed", load));
         <h1>知识库配置</h1>
         <p class="muted small-text">在本机管理 Nonoka 知识库，合并结果可先另存为 ZIP。</p>
       </div>
-      <button class="button small" :disabled="busy" @click="openDesktopTools('nonoka')">
-        <Icon name="settings" :size="16" />存放位置
-      </button>
+      <NonokaFolderPicker v-model="status" :busy="busy" @error="error = $event" />
     </div>
     <div class="panel">
       <div class="library-current">
@@ -57,7 +56,8 @@ onUnmounted(() => window.removeEventListener("desktop-local-changed", load));
             <span v-if="status?.hasUnsavedEdits" class="badge pending">有本地改动</span>
             <span v-else-if="status?.hasLiveDb && current?.subjects" class="muted small-text">{{ current.subjects }} 个词条</span>
           </div>
-          <code class="muted small-text">{{ status?.nonokaDir }}</code>
+          <code v-if="status?.hasLiveDb" class="muted small-text">{{ status.nonokaDir }}</code>
+          <span v-else-if="status && !loading" class="muted small-text">请选择包含 knowledge.sqlite 的文件夹</span>
         </div>
         <button class="icon-button" aria-label="刷新本地知识库" :disabled="busy" @click="load">
           <Icon name="refresh" :size="17" />

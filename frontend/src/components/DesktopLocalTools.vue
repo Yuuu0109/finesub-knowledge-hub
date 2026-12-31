@@ -4,6 +4,7 @@ import Modal from "./Modal.vue";
 import Icon from "./Icon.vue";
 import LLMModelInput from "./LLMModelInput.vue";
 import NonokaExtract from "./NonokaExtract.vue";
+import NonokaFolderPicker from "./NonokaFolderPicker.vue";
 import NonokaSlots from "./NonokaSlots.vue";
 import FormValidation from "./FormValidation.vue";
 import {
@@ -11,7 +12,6 @@ import {
   saveLocalConfig,
   testLLMConfig,
   getNonokaStatus,
-  pickNonokaDir,
   notifyDesktopLocalChanged,
   isCLIProvider,
   providerNames,
@@ -25,7 +25,6 @@ import {
 const emit = defineEmits<{ checkUpdate: [] }>();
 const open = ref(false);
 const tab = ref<"llm" | "nonoka">("llm");
-const showLocation = ref(false);
 const busy = ref(false);
 const testing = ref(false);
 const switchingSlot = ref("");
@@ -37,7 +36,6 @@ const llmForm = ref<HTMLFormElement>();
 const cfg = ref<LocalConfigView | null>(null);
 const nonoka = ref<NonokaStatusView | null>(null);
 
-const nonokaDir = ref("");
 const provider = ref<LLMProviderId>("codex");
 const model = ref("");
 const baseUrl = ref("");
@@ -112,7 +110,6 @@ function editBaseUrl(event: Event) {
 
 function syncForm(view: LocalConfigView) {
   cfg.value = view;
-  nonokaDir.value = view.nonokaDir;
   provider.value = view.llm.provider;
   model.value = view.llm.model;
   baseUrl.value = view.llm.baseUrl;
@@ -125,7 +122,6 @@ function syncForm(view: LocalConfigView) {
 
 function buildInput() {
   return {
-    nonokaDir: nonokaDir.value.trim(),
     provider: provider.value,
     model: model.value.trim(),
     baseUrl: baseUrl.value.trim(),
@@ -154,7 +150,7 @@ async function openDialog(initialTab: "llm" | "nonoka" = "llm") {
   drafts.clear();
   cfg.value = null;
   tab.value = initialTab;
-  showLocation.value = initialTab === "nonoka";
+  nonoka.value = null;
   error.value = "";
   notice.value = "";
   testResult.value = null;
@@ -198,28 +194,6 @@ async function runTest() {
   } finally {
     testing.value = false;
   }
-}
-
-async function chooseNonokaDir() {
-  busy.value = true;
-  error.value = "";
-  notice.value = "";
-  try {
-    const updated = await pickNonokaDir();
-    syncForm(updated);
-    nonoka.value = await getNonokaStatus();
-    notice.value = "已更换知识库文件夹";
-    notifyDesktopLocalChanged();
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function restoreDefaultDir() {
-  nonokaDir.value = "";
-  await save();
 }
 
 function handleOpenEvent(event: Event) {
@@ -404,26 +378,11 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
               </span>
               <span v-if="nonoka.hasUnsavedEdits" class="badge pending">有未同步改动</span>
             </div>
-            <NonokaExtract small :current="nonoka?.hasLiveDb" :disabled="busy || !!switchingSlot" />
-          </div>
-          <details class="location" :open="showLocation">
-            <summary>存放位置</summary>
-            <code class="mono-path">{{ nonoka?.nonokaDir || cfg?.effectiveNonokaDir || "—" }}</code>
             <div class="tools">
-              <button type="button" class="button small" :disabled="busy || !!switchingSlot" @click="chooseNonokaDir">
-                更换文件夹
-              </button>
-              <button
-                v-if="cfg?.nonokaDir"
-                type="button"
-                class="text-button"
-                :disabled="busy || !!switchingSlot"
-                @click="restoreDefaultDir"
-              >
-                恢复默认
-              </button>
+              <NonokaFolderPicker v-model="nonoka" :busy="busy || !!switchingSlot" @error="error = $event" />
+              <NonokaExtract small :current="nonoka?.hasLiveDb" :disabled="busy || !!switchingSlot" />
             </div>
-          </details>
+          </div>
 
           <NonokaSlots
             v-model="nonoka"

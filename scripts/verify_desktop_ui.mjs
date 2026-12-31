@@ -305,6 +305,7 @@ try {
         };
         if (method === 'shell.SaveLocalConfig') {
           const input = args[0] || {};
+          if ('nonokaDir' in input) throw new Error('保存模型配置不应覆盖知识库位置');
           window.localLLM = {
             provider: input.provider, model: input.model, baseUrl: input.baseUrl,
             hasApiKey: !!input.apiKey, apiKeyMask: input.apiKey ? 'sk-••••1234' : '',
@@ -333,9 +334,20 @@ try {
         if (method === 'shell.SaveNonokaSource') return window.scenario.cancelSave ? '' : 'C:\\Downloads\\source.zip';
         if (method === 'shell.ReadNonokaSource') return 'UEsA/w==';
         if (method === 'shell.DiscardNonokaSource') return;
+        if (method === 'shell.PickNonokaDir') {
+          if (window.scenario.picker === 'cancel') return null;
+          if (window.scenario.picker === 'invalid') throw new Error('未找到有效的 knowledge.sqlite，请选择包含该文件的知识库文件夹');
+          window.scenario.missingLibrary = false;
+          window.scenario.manualLibrary = true;
+          return window.mygo.call('shell.NonokaStatus');
+        }
         if (method === 'shell.NonokaStatus' && window.scenario.failNonoka) throw new Error('知识库状态读取失败');
+        if (method === 'shell.NonokaStatus' && window.scenario.missingLibrary) return {
+          nonokaDir: 'C:\\Test\\knowledge', slotsDir: '', dirExists: false, hasLiveDb: false,
+          active: '', activeLabel: '', previous: '', hasUnsavedEdits: false, glossaryFiles: 0, slots: [],
+        };
         if (method === 'shell.NonokaStatus') return {
-          nonokaDir: 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
+          nonokaDir: window.scenario.manualLibrary ? 'D:\\Library\\knowledge' : 'C:\\Users\\Test\\AppData\\Roaming\\Nonoka X\\engines\\finesub-knowledge\\knowledge',
           slotsDir: 'C:\\Users\\Test\\AppData\\Roaming\\FineSub Knowledge Hub\\nonoka-slots',
           dirExists: true, hasLiveDb: true, active: 'team-default', activeLabel: '美香字幕组', previous: 'personal',
           hasUnsavedEdits: false, glossaryFiles: 2,
@@ -474,9 +486,46 @@ try {
   assert.equal(await page.getByRole('textbox', { name: '搜索知识库' }).count(), 0);
   await click('我的知识库');
   await page.screenshot({ path: join(evidence, 'local-home.png') });
-  await click('存放位置');
-  await page.locator('dialog[open] .location[open] .mono-path').filter({ hasText: 'AppData' }).waitFor();
+  const home = page.locator('.library-home');
+  const pickFolder = scope => scope.getByRole('button', { name: '选择文件夹', exact: true });
+  assert.equal(await pickFolder(home).count(), 0);
+  assert.doesNotMatch(await home.innerText(), /存放位置|更换文件夹/);
+  await page.evaluate(() => { window.scenario.missingLibrary = true; window.scenario.picker = 'cancel'; });
+  await click('刷新本地知识库');
+  await pickFolder(home).waitFor();
+  await checkIcon(pickFolder(home), 'folder-open', 16);
+  await page.screenshot({ path: join(evidence, 'local-home-missing.png') });
+  await pickFolder(home).click();
+  assert.equal(await home.getByRole('status').count(), 0);
+  await page.evaluate(() => { window.scenario.picker = 'invalid'; });
+  await pickFolder(home).click();
+  await alert('未找到有效的 knowledge.sqlite');
+  assert.ok(await pickFolder(home).isVisible());
+  await page.evaluate(() => { window.scenario.picker = 'valid'; });
+  await pickFolder(home).click();
+  await home.getByText('D:\\Library\\knowledge', { exact: true }).waitFor();
+  assert.equal(await pickFolder(home).count(), 0);
+  await page.evaluate(() => { window.scenario.manualLibrary = false; window.scenario.missingLibrary = true; });
+  await click('刷新本地知识库');
+  await pickFolder(home).waitFor();
+  await click('本机配置');
+  const settings = page.getByRole('dialog', { name: '本机配置' });
+  await settings.getByRole('tab', { name: 'Nonoka 知识库' }).click();
+  await pickFolder(settings).waitFor();
+  await settings.screenshot({ path: join(evidence, 'nonoka-missing.png') });
+  await page.setViewportSize({ width: 320, height: 844 });
+  assert.ok(await settings.locator('.modal-body').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await settings.screenshot({ path: join(evidence, 'nonoka-missing-320.png') });
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await pickFolder(settings).click();
+  await pickFolder(settings).waitFor({ state: 'hidden' });
   await click('关闭弹窗');
+  await home.getByText('D:\\Library\\knowledge', { exact: true }).waitFor();
+  await page.evaluate(() => { window.scenario.manualLibrary = false; });
+  await click('刷新本地知识库');
+  await home.locator('.library-name code').filter({ hasText: 'AppData' }).waitFor();
+  assert.equal(await pickFolder(home).count(), 0);
+  checks.push('首页及本机配置仅在未识别知识库时显示选择文件夹，取消、错误重试、手选与刷新回显正确');
   await click('提取知识库');
   await page.getByRole('dialog', { name: '提取知识库' }).getByRole('button', { name: '取消' }).click();
   await click('替换知识库');
@@ -509,6 +558,7 @@ try {
   assert.deepEqual(await page.evaluate(() => window.sessionCalls), [['shell.RestoreReviewSession', serverAddress]]);
   checks.push('默认本地首页，云端路由和搜索受限，提取、替换与合并另存均无需团队服务，冲突须明确选择');
   await page.setViewportSize({ width: 1200, height: 900 });
+  const queriesBeforeModelTest = await page.evaluate(() => window.modelQueries.length);
   await click('本机配置');
   const local = page.getByRole('dialog', { name: '本机配置' });
   await checkFixedServer();
@@ -562,7 +612,7 @@ try {
   await click('展开模型列表');
   await local.getByRole('option', { name: '默认模型' }).click();
   assert.equal(await model.inputValue(), '');
-  assert.equal(await page.evaluate(() => window.modelQueries.length), 1);
+  assert.equal(await page.evaluate(() => window.modelQueries.length), queriesBeforeModelTest + 1);
   await page.evaluate(() => { window.scenario.holdModels = 'agy'; });
   if (customPicker) {
     await provider.click();
@@ -676,9 +726,8 @@ try {
   await local.getByRole('button', { name: '提取知识库' }).waitFor();
   assert.doesNotMatch(await local.innerText(), /glossary|team-default|personal|槽位|纳管|AppData/);
   await local.screenshot({ path: join(evidence, 'nonoka-tools.png') });
-  await local.getByText('存放位置').click();
-  assert.match(await local.innerText(), /AppData/);
-  await local.getByText('存放位置').click();
+  assert.equal(await pickFolder(local).count(), 0);
+  assert.doesNotMatch(await local.innerText(), /存放位置|更换文件夹|恢复默认/);
   const extract = page.getByRole('dialog', { name: '提取知识库' });
   const origin = extract.getByLabel('从哪里提取');
   const localOnly = extract.getByLabel('包含仅自己可见的内容');

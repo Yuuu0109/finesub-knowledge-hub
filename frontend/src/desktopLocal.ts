@@ -26,7 +26,6 @@ export type LocalConfigView = {
 };
 
 export type LocalConfigInput = {
-  nonokaDir: string;
   provider: LLMProviderId;
   model: string;
   baseUrl: string;
@@ -149,8 +148,8 @@ export function getNonokaStatus(): Promise<NonokaStatusView> {
   return call<NonokaStatusView>("shell.NonokaStatus");
 }
 
-export function pickNonokaDir(): Promise<LocalConfigView> {
-  return call<LocalConfigView>("shell.PickNonokaDir");
+export function pickNonokaDir(): Promise<NonokaStatusView | null> {
+  return call<NonokaStatusView | null>("shell.PickNonokaDir");
 }
 
 export type NonokaSourceOrigin = "current" | "file" | "folder";
