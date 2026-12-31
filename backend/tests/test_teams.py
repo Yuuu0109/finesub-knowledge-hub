@@ -2,7 +2,7 @@
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
 
-from app.db import DEFAULT_TEAM_ID, Session, Team, TeamAdmin, User, init_db
+from app.db import DEFAULT_TEAM_ID, Release, Session, Team, TeamAdmin, User, init_db
 from app.main import app
 from app.security import can_manage_team, hash_password
 from app.services import admins
@@ -28,6 +28,38 @@ def enter_team(slug, passphrase, admin_user=None, admin_password=PASSWORD):
         assert login.status_code == 200, login.text
         c.headers['X-CSRF-Token'] = login.json()['csrf']
     return c
+
+
+def test_profile_change_respects_the_published_bundle_in_both_settings_routes():
+    user_id = promote_super_admin()
+    root = client()
+    original, newer = 'finesub-0.9.0', 'finesub-0.10.0'
+    team_id = root.post('/api/teams', json={
+        'slug': 'team-b', 'name': 'B 组', 'profile': original, 'passphrase': TEAM_B_PASS}).json()['id']
+    admin = enter_team('team-b', TEAM_B_PASS, 'admin')
+    with Session.begin() as db:
+        release = Release(team_id=team_id, name='初版', author_id=user_id, status='ready', profile=original,
+                          nonoka_bundle=b'bundle', report={'nonoka_ready': True})
+        db.add(release)
+        db.flush()
+        db.get(Team, team_id).latest_release = release.id
+
+    change = {'name': '未保存', 'profile': newer}
+    assert admin.put('/api/settings', json=change).status_code == 409
+    assert root.patch(f'/api/teams/{team_id}', json={**change, 'active': False}).status_code == 409
+    current = admin.get('/api/settings').json()
+    assert (current['name'], current['profile'], current['latest_release']) == ('B 组', original, release.id)
+    assert root.put('/api/settings', json=change).is_success  # The default team has no published bundle.
+    assert admin.put('/api/settings', json={'name': '新名称', 'profile': original}).is_success
+
+    with Session.begin() as db:
+        db.get(Team, team_id).profile = newer  # Previously accepted incompatible setting.
+        db.get(Release, release.id).nonoka_bundle = None
+    assert root.patch(f'/api/teams/{team_id}', json={'name': 'B 组', 'profile': original}).is_success
+    assert admin.put('/api/settings', json=change).status_code == 409  # A declared bundle is missing.
+    with Session.begin() as db:
+        db.get(Release, release.id).report = {}  # Older Markdown-only releases have no native history.
+    assert admin.put('/api/settings', json=change).is_success
 
 
 def test_single_team_default_and_super_admin_creates_isolated_team():
