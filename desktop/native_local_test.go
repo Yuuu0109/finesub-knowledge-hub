@@ -103,39 +103,41 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			tt := ui.NewTester(a.view, size[0], size[1])
 			localClick(t, tt, "本机配置")
 			tab, ok := tt.Find("本机模型")
-			if !ok || !tt.HasText("检测连接") || tt.HasText("导入旧版草稿") || tt.HasText("检查更新") {
+			if !ok || !tt.HasText("检测连接") || tt.HasText("导入旧版草稿") || tt.HasText("检查更新") || tt.HasText("字体许可") {
 				t.Fatal("expected only model actions on open", tt.Texts())
 			}
 			localClick(t, tt, "输入模型名称")
 			tt.Key(ui.Cmd, ui.KeyA)
 			tt.Type("unsaved-model")
-			license, ok := tt.Find("字体许可")
-			save, hasSave := tt.Find("保存配置")
-			if !ok || !hasSave || license.X < tab.X-12 || license.X+license.W > tab.X+tab.W ||
-				license.Y+license.H < save.Y || license.Y+license.H > float32(size[1]-24) {
-				t.Fatalf("expected font license at bottom left: %+v, tab %+v, save %+v", license, tab, save)
-			}
-			check := func(name, action string) {
+			check := func(name string, controls ...string) {
 				t.Helper()
 				if pos, found := tt.Find("本机模型"); !found || pos != tab {
 					t.Errorf("tabs moved on %s: %+v => %+v", name, tab, pos)
 				}
-				if pos, found := tt.Find("字体许可"); !found || pos != license {
-					t.Errorf("font license moved on %s: %+v => %+v", name, license, pos)
-				}
-				if r, found := tt.Find(action); !found || r.Y <= tab.Y || r.Y+r.H > float32(size[1]-24) {
-					t.Fatalf("missing or clipped %s: %+v", action, r)
+				var boxes []ui.Rect
+				for _, label := range controls {
+					r, found := tt.Find(label)
+					if !found || r.W <= 0 || r.H <= 0 || r.X < 0 || r.X+r.W > float32(size[0]) ||
+						r.Y < tab.Y+tab.H || r.Y+r.H > float32(size[1]-24) {
+						t.Fatalf("missing or clipped %s: %+v", label, r)
+					}
+					for i, prev := range boxes {
+						if r.X < prev.X+prev.W && prev.X < r.X+r.W && r.Y < prev.Y+prev.H && prev.Y < r.Y+r.H {
+							t.Fatalf("%s overlaps %s on %s: %+v, %+v", label, controls[i], name, r, prev)
+						}
+					}
+					boxes = append(boxes, r)
 				}
 				saveNativeImage(t, tt, fmt.Sprintf("config-%s-%d", name, size[0]))
 			}
 			check("model", "保存配置")
 			localClick(t, tt, "草稿迁移")
 			check("drafts", "导入旧版草稿")
-			if tt.HasText("检测连接") || tt.HasText("检查更新") || a.dialog.yes != nil {
+			if tt.HasText("检测连接") || tt.HasText("检查更新") || tt.HasText("字体许可") || a.dialog.yes != nil {
 				t.Fatal("switching to drafts should only offer import")
 			}
-			localClick(t, tt, "软件更新")
-			check("updates", "检查更新")
+			localClick(t, tt, "关于本项目")
+			check("about", "当前版本  "+version, "检查更新", "字体许可")
 			if tt.HasText("导入旧版草稿") || tt.HasText("保存配置") || a.updates != (nativeUpdates{}) {
 				t.Fatal("switching tabs should not check for updates")
 			}
@@ -145,13 +147,10 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			}
 			a.updates.message = strings.Repeat("无法连接更新服务器，请检查网络。\n", 40)
 			tt.Frame()
-			check("error", "检查更新")
+			check("error", "检查更新", "字体许可")
 			a.updates.info = &UpdateInfo{Version: "1.0", Notes: strings.Repeat("一条更新记录\n", 80)}
 			tt.Frame()
-			check("release", "下载并安装")
-			if !tt.HasText("重新检查") {
-				t.Fatal("a cached update must still allow a fresh check")
-			}
+			check("release", "下载并安装", "重新检查", "字体许可")
 			localClick(t, tt, "字体许可")
 			r, ok := tt.Find("字体许可正文")
 			if !ok || r.H <= 0 || r.Y < 0 || r.Y+r.H > float32(size[1]) || !tt.HasText("SIL OPEN FONT LICENSE") {
@@ -161,14 +160,14 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 10000)
 			saveNativeImage(t, tt, fmt.Sprintf("config-license-end-%d", size[0]))
 			tt.Key(0, ui.KeyEscape)
-			if a.local.panel != localConfigPanel || tt.HasText("字体许可正文") || !tt.HasText("下载并安装") {
-				t.Fatal("Escape should close only the license and return to software updates")
+			if a.local.panel != localConfigPanel || tt.HasText("字体许可正文") || !tt.HasText("下载并安装") || !tt.HasText("字体许可") {
+				t.Fatal("Escape should close only the license and return to About")
 			}
 			localClick(t, tt, "本机模型")
 			if a.local.config.input.Model != "unsaved-model" || !tt.HasText("保存配置") {
 				t.Fatal("changing pages lost the model draft")
 			}
-			localClick(t, tt, "软件更新")
+			localClick(t, tt, "关于本项目")
 			tt.Key(0, ui.KeyEscape)
 			localClick(t, tt, "本机配置")
 			if !tt.HasText("保存配置") || a.local.config.input.Model == "unsaved-model" || a.updates.info == nil {
@@ -194,7 +193,10 @@ func TestNativeLocalConfigWithoutModel(t *testing.T) {
 	if !tt.HasText("当前账号在本团队的审核草稿") {
 		t.Fatal("missing administrator import scope")
 	}
-	localClick(t, tt, "软件更新")
+	localClick(t, tt, "关于本项目")
+	if !tt.HasText("检查更新") || !tt.HasText("字体许可") {
+		t.Fatal("model load failure blocked About actions")
+	}
 	a.updates.info = &UpdateInfo{Version: "1.0", Prepared: true}
 	tt.Frame()
 	if !tt.HasText("立即重启") {

@@ -382,8 +382,8 @@ func TestNativeShellAndTeamRelease(t *testing.T) {
 		t.Fatal(err, tt.Texts())
 	}
 	saveNativeImage(t, tt, "config")
-	localClick(t, tt, "软件更新")
-	if !tt.HasText("检查更新") || tt.HasText("保存配置") {
+	localClick(t, tt, "关于本项目")
+	if !tt.HasText("检查更新") || !tt.HasText("字体许可") || tt.HasText("保存配置") {
 		t.Fatal(tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)

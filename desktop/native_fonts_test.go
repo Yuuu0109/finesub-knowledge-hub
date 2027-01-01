@@ -49,6 +49,10 @@ func TestNativeFontLicense(t *testing.T) {
 	a.local.panel = localConfigPanel
 	a.local.config.set(LocalLLMConfigView{Provider: "codex", Model: "draft"})
 	tt := ui.NewTester(a.view, 900, 640)
+	if tt.HasText("字体许可") {
+		t.Fatal("the model form should not contain the license button")
+	}
+	localClick(t, tt, "关于本项目")
 	if tt.HasText("SIL OPEN FONT LICENSE") {
 		t.Fatal("license should be hidden until requested")
 	}
@@ -66,7 +70,11 @@ func TestNativeFontLicense(t *testing.T) {
 	// Both dialogs label their close button "关闭". Target the inner one.
 	tt.ClickAt(dialog.X+dialog.W-34, dialog.Y+32)
 	if tt.HasText("SIL OPEN FONT LICENSE") || a.local.panel != localConfigPanel ||
-		!tt.HasText("保存配置") || a.local.config.input.Model != "draft" {
-		t.Fatal("closing the license should return to the unchanged model form", dialog, a.local.panel)
+		!tt.HasText("检查更新") || !tt.HasText("字体许可") {
+		t.Fatal("closing the license should return to About", dialog, a.local.panel)
+	}
+	localClick(t, tt, "本机模型")
+	if !tt.HasText("保存配置") || a.local.config.input.Model != "draft" {
+		t.Fatal("viewing the license lost the model draft")
 	}
 }

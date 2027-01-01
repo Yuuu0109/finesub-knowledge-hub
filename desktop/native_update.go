@@ -133,9 +133,9 @@ func (a *nativeApp) routeForRestart() resumeRoute {
 	return r
 }
 
-// Settings and the title-bar notification share the same update state.
-// Checking from settings must not open another dialog.
-func (a *nativeApp) viewConfigUpdate(c *ui.Context) {
+// About shares update state with the title-bar notification and shows
+// check results inline.
+func (a *nativeApp) viewAbout(c *ui.Context) {
 	ui.Column(c).FillWidth().Grow(1).Center().Gap(12).Children(func() {
 		if logoErr == nil {
 			ui.Image(c, logo).Size(64, 64).Shrink(0)
@@ -154,6 +154,7 @@ func (a *nativeApp) viewConfigUpdate(c *ui.Context) {
 			})
 		}
 	})
+	localPanelBar(c, func() { fontLicenseButton(c, a.busy != "") })
 }
 
 func (a *nativeApp) viewUpdate(c *ui.Context) {

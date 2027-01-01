@@ -108,9 +108,9 @@ func (a *nativeApp) localConfigPages(c *ui.Context) {
 	const (
 		models = iota
 		drafts
-		updates
+		about
 	)
-	names := [...]string{models: "本机模型", drafts: "草稿迁移", updates: "软件更新"}
+	names := [...]string{models: "本机模型", drafts: "草稿迁移", about: "关于本项目"}
 	_, h := c.Size()
 	pages := ui.Column(c).FillWidth().Height(min(h-140, 510)).Gap(14)
 	tab := &a.local.configTab
@@ -138,16 +138,15 @@ func (a *nativeApp) localConfigPages(c *ui.Context) {
 				a.viewLocalModelForm(c)
 			case drafts:
 				a.viewDraftMigration(c)
-			case updates:
-				a.viewConfigUpdate(c)
+			case about:
+				a.viewAbout(c)
 			}
 		})
+		if *tab != models || !a.local.config.loaded {
+			return
+		}
 		localPanelBar(c, func() {
 			busy := a.busy != ""
-			fontLicenseButton(c, busy)
-			if *tab != models || !a.local.config.loaded {
-				return
-			}
 			ui.Spacer(c)
 			if secondaryButton(c, "检测连接").Disabled(busy).Clicked() {
 				a.runLocalConfig(false)
