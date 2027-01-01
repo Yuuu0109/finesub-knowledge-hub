@@ -66,55 +66,41 @@ func editorSections(text string) []editorSection {
 	return sections
 }
 
-const editorInset = 8 // one side of MyGo's 1 DIP split line
-
 func (a *nativeApp) viewEditor(c *ui.Context) {
 	e := &a.editor
-	if e.width == 0 {
-		e.width = 276
-	}
-	// Limit the visible split without overwriting a wider saved preference.
-	workspace := contentWidth(c)
-	maxPane := max(float32(232), min(float32(460), workspace*0.38, workspace-412-editorInset-1))
-	width := max(232, min(e.width, maxPane))
-	split := ui.Split(c, &width, func() {
+	if librarySplit(c, &e.width, 232, "词条面板", "正文面板", func() {
 		a.editorEntries(c)
 	}, func() {
-		pane := panel(c).Grow(1).AlignSelf(ui.Stretch).Margin(0, 0, 0, editorInset).Label("正文面板")
-		pane.Clip().Children(func() {
-			if reason := e.library.ReadOnlyReason; reason != "" {
-				ui.Text(c, reason).Padding(8, 12).FillWidth().Background(warningSoft).TextColor(c.Theme().Warning).MaxLines(2).Tooltip(reason)
-			}
-			if e.message != "" {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(10).Gap(8).Children(func() {
-					ui.Text(c, e.message).TextColor(c.Theme().Danger).Grow(1).Shrink(1).MaxLines(3).Tooltip(e.message)
-					if action(c, "重试") {
-						a.enterEditor()
-					}
-				})
-			}
-			if e.document != nil {
-				a.editorBody(c)
-				return
-			}
-			ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-				switch {
-				case a.busy != "":
-					muted(c, "正在读取知识库…")
-				case e.library.LibraryKey != "":
-					muted(c, "当前知识库暂无词条")
-				case len(e.slots) == 0:
-					if action(c, "打开我的知识库") {
-						a.goTo("local")
-					}
-				default:
-					muted(c, "请选择要编辑的知识库")
+		if reason := e.library.ReadOnlyReason; reason != "" {
+			ui.Text(c, reason).Padding(8, 12).FillWidth().Background(warningSoft).TextColor(c.Theme().Warning).MaxLines(2).Tooltip(reason)
+		}
+		if e.message != "" {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(10).Gap(8).Children(func() {
+				ui.Text(c, e.message).TextColor(c.Theme().Danger).Grow(1).Shrink(1).MaxLines(3).Tooltip(e.message)
+				if action(c, "重试") {
+					a.enterEditor()
 				}
 			})
+		}
+		if e.document != nil {
+			a.editorBody(c)
+			return
+		}
+		ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
+			switch {
+			case a.busy != "":
+				muted(c, "正在读取知识库…")
+			case e.library.LibraryKey != "":
+				muted(c, "当前知识库暂无词条")
+			case len(e.slots) == 0:
+				if action(c, "打开我的知识库") {
+					a.goTo("local")
+				}
+			default:
+				muted(c, "请选择要编辑的知识库")
+			}
 		})
-	}).Grow(1).FillWidth()
-	if split.Changed() {
-		e.width = max(232, min(width, maxPane))
+	}) {
 		e.widthAt = c.Now().Add(250 * time.Millisecond)
 	}
 	if !e.widthAt.IsZero() {
@@ -152,88 +138,56 @@ func (a *nativeApp) editorPicker(c *ui.Context) {
 		Disabled(a.busy != "" || len(e.slots) == 0)
 }
 
-func editorTabs(c *ui.Context, selected *int, label string, names ...string) bool {
-	t := c.Theme()
-	parts := ui.SegmentedBase(c, selected, len(names))
-	parts.Track.Label(label).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(2).Children(func() {
-		for i, name := range names {
-			item := parts.Segment(i).Height(32).Padding(0, 7).Radius(6).Label(name)
-			if i == *selected {
-				item.Background(accentSoft).TextColor(t.Accent)
-			} else if item.Hovered() {
-				item.Background(t.SurfaceHover)
-			}
-			item.Children(func() {
-				text := ui.Text(c, name).FontSize(13).SingleLine()
-				if i == *selected {
-					text.FontWeight(600)
-				}
-			})
-		}
-	})
-	return parts.Track.Changed()
-}
-
 func (a *nativeApp) editorEntries(c *ui.Context) {
 	e := &a.editor
 	t := c.Theme()
-	pane := panel(c).Grow(1).AlignSelf(ui.Stretch).Margin(0, editorInset, 0, 0).Label("词条面板")
-	pane.Padding(13, 10, 6, 10).Clip().Gap(10).Children(func() {
-		search := ui.SearchField(c, &e.query).FillWidth().Height(36).Tooltip("搜索名称或简介 (Ctrl+K)").Label("搜索词条")
-		if c.Shortcut(ui.Cmd, ui.KeyK) {
-			search.Focus().SetTextSelection(0, len([]rune(e.query)))
-		}
-		changed := editorTabs(c, &e.category, "分类筛选", "全部", "主播", "通用", "翻译风格")
-		if search.Changed() || changed {
-			e.filterEditorEntries()
-			e.list.ScrollTo(0, ui.Start)
-		}
-		ui.Box(c).Height(1).FillWidth().Background(rule)
-		row := func(i int) LocalEntry { return e.library.Entries[e.visible[i]] }
-		e.list.Key = func(i int) any { return row(i).ID }
-		e.list.Label = func(i int) string { return row(i).Name }
-		selection := e.selected
-		e.list.Selected = &selection
-		// List uses Accent as the selected row's fill. Keep the draft dot
-		// visible on that row as well as on unselected rows.
-		listTheme := *t
-		listTheme.Accent, listTheme.AccentText = accentSoft, t.Accent
-		c.SetTheme(&listTheme)
-		items := ui.List(c, &e.list, len(e.visible), func(i int) {
-			entry := row(i)
-			ui.Row(c).FillWidth().Gap(6).Padding(10).AlignItems(ui.Center).Children(func() {
-				tip := entry.Name
-				if entry.Intro != "" {
-					tip += "\n" + entry.Intro
-				}
-				entryListName(c, entry.Name, i == selection).Grow(1).Tooltip(tip)
-				dirty := e.pending[entry.ID]
-				if e.document != nil && e.document.entry.ID == entry.ID {
-					dirty = e.document.dirty()
-				}
-				if dirty {
-					ui.Box(c).Size(6, 6).Shrink(0).Radius(3).Background(t.Accent).Label("有草稿").Tooltip("有草稿")
-				}
-			})
-		}).FillWidth().Grow(1).Label("知识条目").Disabled(a.busy != "")
-		c.SetTheme(t)
-		if len(e.visible) == 0 && e.library.LibraryKey != "" {
-			items.Children(func() { muted(c, "没有匹配的词条") })
-		}
-		if items.Changed() && selection >= 0 && selection < len(e.visible) && e.selected != selection {
-			a.loadEditorEntry(row(selection).ID, false)
-		}
-		ui.Box(c).Height(1).FillWidth().Background(rule)
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 4).Children(func() {
-			muted(c, fmt.Sprintf("共 %d 条", len(e.visible)))
-			ui.Spacer(c)
-			refresh := flatButton(c, "刷新词条列表").Tooltip("刷新词条列表").Size(30, 30).Center().Disabled(a.busy != "")
-			refresh.Children(func() { symbol(c, "rotate-cw", 16) })
-			if refresh.Clicked() {
-				a.enterEditor()
+	searched, _ := librarySearch(c, &e.query, "搜索名称或简介")
+	changed := libraryTabs(c, &e.category, "分类筛选", "全部", "主播", "通用", "翻译风格")
+	if searched || changed {
+		e.filterEditorEntries()
+		e.list.ScrollTo(0, ui.Start)
+	}
+	ui.Box(c).Height(1).FillWidth().Background(rule)
+	row := func(i int) LocalEntry { return e.library.Entries[e.visible[i]] }
+	e.list.Key = func(i int) any { return row(i).ID }
+	e.list.Label = func(i int) string { return row(i).Name }
+	selection := e.selected
+	e.list.Selected = &selection
+	// List uses Accent as the selected row's fill. Keep the draft dot
+	// visible on that row as well as on unselected rows.
+	listTheme := *t
+	listTheme.Accent, listTheme.AccentText = accentSoft, t.Accent
+	c.SetTheme(&listTheme)
+	items := ui.List(c, &e.list, len(e.visible), func(i int) {
+		entry := row(i)
+		libraryItem(c, entry.Name, entry.Intro, i == selection, func() {
+			dirty := e.pending[entry.ID]
+			if e.document != nil && e.document.entry.ID == entry.ID {
+				dirty = e.document.dirty()
+			}
+			if dirty {
+				ui.Box(c).Size(6, 6).Shrink(0).Radius(3).Background(t.Accent).Label("有草稿").Tooltip("有草稿")
 			}
 		})
-	})
+	}).FillWidth().Grow(1).Label("知识条目").Disabled(a.busy != "")
+	c.SetTheme(t)
+	if len(e.visible) == 0 && e.library.LibraryKey != "" {
+		items.Children(func() { muted(c, "没有匹配的词条") })
+	}
+	if items.Changed() && selection >= 0 && selection < len(e.visible) && e.selected != selection {
+		a.loadEditorEntry(row(selection).ID, false)
+	}
+	clear, refresh := libraryListFooter(c, len(e.visible), a.busy != "", e.category != 0 || e.query != "")
+	if clear {
+		e.query, e.category = "", 0
+		e.filterEditorEntries()
+		if e.selected >= 0 {
+			e.list.ScrollIntoView(e.selected)
+		}
+	}
+	if refresh {
+		a.enterEditor()
+	}
 }
 
 func (d *editorDocument) saveStatus(readOnly bool) string {
@@ -256,8 +210,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 	d := e.document
 	readOnly := e.library.ReadOnlyReason != ""
 	t := c.Theme()
-	ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Padding(11, 14).Gap(10).Children(func() {
-		entryTitle(c, d.entry.Name).SingleLine().Label("词条标题 " + d.entry.Name)
+	libraryHeader(c, d.entry.Name, func() {
 		status := ui.Text(c, d.saveStatus(readOnly)).Role(ui.RoleStatus).SingleLine().Shrink(0).FontSize(12).TextColor(t.TextMuted)
 		if d.dirty() {
 			status.TextColor(t.Warning)
@@ -284,10 +237,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 			}
 		})
 	}
-	ui.Box(c).Height(1).FillWidth().Background(rule)
-	ui.Row(c).FillWidth().Shrink(0).Padding(6, 10).Gap(6).AlignItems(ui.Center).Background(surfaceSoft).Children(func() {
-		editorTabs(c, &d.tab, "正文视图", "编辑", "预览", "对比")
-		ui.Spacer(c)
+	libraryToolbar(c, &d.tab, []string{"编辑", "预览", "对比"}, func() {
 		menuButton(c, "章节", func(m *ui.Menu) {
 			sections := editorSections(d.content)
 			if len(sections) == 0 {
@@ -313,7 +263,6 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 			}
 		}).Height(32).Padding(0, 9).Label("更多操作")
 	})
-	ui.Box(c).Height(1).FillWidth().Background(rule)
 	switch d.tab {
 	case 0:
 		d.body.ReadOnly = readOnly || a.busy != ""
@@ -361,8 +310,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 		}
 	}
 	a.tickEditor(c)
-	ui.Box(c).Height(1).FillWidth().Background(rule)
-	ui.Text(c, fmt.Sprintf("%d 字", d.count)).Height(46).FillWidth().TextAlign(ui.End).TextColor(t.TextMuted).FontSize(12).Padding(14)
+	libraryFooter(c, label(d.entry.Category), d.count)
 	if c.Shortcut(ui.Cmd, ui.KeyS) && !d.help && !d.conflict {
 		a.saveEditor(false)
 	}

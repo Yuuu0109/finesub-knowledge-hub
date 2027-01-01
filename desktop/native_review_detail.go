@@ -103,7 +103,7 @@ func (a *nativeApp) loadReviewDetail(revision, compare string) {
 		if d.Entry.ID == "" || d.Entry.EntryID != id || revision != "" && d.Entry.ID != revision {
 			return fmt.Errorf("读取的版本与选择不符")
 		}
-		d.preview = editorPreview(d.Entry.Content)
+		d.preparePreview()
 		return nil
 	}, func() {
 		if r.anchor == "" {

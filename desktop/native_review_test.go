@@ -80,12 +80,14 @@ func TestNativeEntryTypography(t *testing.T) {
 	local := reviewVisible(t, tt, line)
 	saveNativeImage(t, tt, "type-preview")
 
-	item := reviewEntry{ID: "R", EntryID: "one", Title: "示例", Content: content}
+	item := reviewEntry{ID: "R", EntryID: "one", Title: "示例", Content: content, Category: "common", Number: 1, Status: "pending"}
 	a.route = "entries"
 	r := &a.review
-	r.split, r.selected, r.filters.Page = 276, item.EntryID, 1
-	r.list = reviewList{Items: []reviewEntry{item, {ID: "R2", EntryID: "two", Title: "另一条"}}, Total: 2}
-	r.detail = &reviewDetail{Entry: item, preview: editorPreview(content)}
+	r.selected, r.filters.Page = item.EntryID, 1
+	r.list = reviewList{Items: []reviewEntry{item, {ID: "R2", EntryID: "two", Title: "另一条", Summary: "日文 Test"}}, Total: 2}
+	r.detail = &reviewDetail{Entry: item}
+	r.detail.preparePreview()
+	tt.Move(0, 0)
 	tt.Frame()
 	saveNativeImage(t, tt, "type-team")
 	body := a.editor.document.body
@@ -119,7 +121,9 @@ func TestNativeReviewLayout(t *testing.T) {
 			r.split = 250
 			r.filters = reviewFilters{Page: 1, Search: "术语"}
 			r.list = reviewList{Items: []reviewEntry{item}, Total: 100}
-			r.detail = &reviewDetail{Entry: item, preview: item.Content}
+			r.selected = item.EntryID
+			r.detail = &reviewDetail{Entry: item}
+			r.detail.preparePreview()
 			tt := ui.NewTester(a.view, w, h)
 			reviewFrame(t, tt, fmt.Sprintf("entries-%d", w))
 			left, right := reviewVisible(t, tt, "全部状态"), reviewVisible(t, tt, "全部记录")

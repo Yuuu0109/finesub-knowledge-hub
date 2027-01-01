@@ -260,12 +260,31 @@ func (a *nativeApp) topBar(c *ui.Context) {
 	a.searchFocused = false
 	_, inset := shellSize(c)
 	compact := contentWidth(c) < 850
-	ui.Row(c).FillWidth().Height(61).Shrink(0).Padding(0, inset).AlignItems(ui.Center).Background(paper).Gap(12).Children(func() {
-		ui.Text(c, routeTitles[a.route]).FontWeight(500).SingleLine().Shrink(0)
+	list := a.route == "entries" || a.route == "mine"
+	gap := float32(12)
+	if compact && list {
+		gap = 6
+	}
+	ui.Row(c).FillWidth().Height(61).Shrink(0).Padding(0, inset).AlignItems(ui.Center).Background(paper).Gap(gap).Children(func() {
+		title := routeTitles[a.route]
+		if list {
+			title = routeTitles["entries"]
+		}
+		ui.Text(c, title).FontWeight(500).SingleLine().Shrink(0)
 		if a.route == "local/edit" {
 			a.editorPicker(c)
+		} else if list {
+			a.reviewLibraryTabs(c)
 		}
 		ui.Spacer(c)
+		if list {
+			if action(c, "提交改动") {
+				a.goTo("contribute")
+			}
+			if action(c, "改动审核") {
+				a.goTo("quick")
+			}
+		}
 		if a.user == nil {
 			buttonIcon(c, secondaryButton(c, ""), "users", "登录").OnClick(a.openLogin)
 			return
@@ -274,7 +293,7 @@ func (a *nativeApp) topBar(c *ui.Context) {
 			if !a.admin() && yes(a.team, "can_manage") && action(c, "管理员登录") {
 				a.openLogin()
 			}
-			if a.route != "entries" && a.route != "mine" && a.route != "local/edit" {
+			if !list && a.route != "local/edit" {
 				size := float32(300)
 				if compact {
 					size = 224
