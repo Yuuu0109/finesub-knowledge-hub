@@ -265,7 +265,7 @@ func (a *nativeApp) accountButton(c *ui.Context) {
 
 func (a *nativeApp) userMenu(c *ui.Context, open *bool) {
 	item := func(key, icon, title string, run func()) ui.Element {
-		b := a.sidebarItem(c, key, icon, title).FillWidth().Height(40).Padding(0, 10)
+		b := a.sidebarItem(c, key, icon, title).FillWidth().Height(40).Padding(0, 10).FontSize(13)
 		if b.Hovered() {
 			b.Background(c.Theme().SurfaceHover)
 		}
