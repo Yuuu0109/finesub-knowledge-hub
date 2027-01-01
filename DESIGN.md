@@ -37,7 +37,7 @@
 - **界面字体** 使用系统已安装的字体。中文依次优先 Noto Sans SC、思源黑体、苹方、微软雅黑。界面与标题的西文优先使用 Calibri，缺失时回退到 Segoe UI。
 - **词条排版** 「团队知识库」和「编辑知识库」的正文、原文、预览和审核内容共用编辑器的等宽字体，字号 14px，行高 1.9。版本差异使用同一字体，字号 12px，行高 1.75。词条列表仅加粗选中项，词条标题使用 16px 半粗体。
 - **界面数字** 计数、日期、版本号、进度和数字输入框沿用 `--font-sans`。全局启用 `font-variant-numeric: tabular-nums`，让各位数字等宽，数值变化时保持对齐。
-- **等宽字体** 词条正文、版本差异、文件路径和代码的西文优先使用无连字的 JetBrains Mono NL，缺失时依次回退到 JetBrains Mono、Consolas 和 Cascadia Mono。中文仍优先使用 Noto Sans SC。
+- **等宽字体** 桌面端仅内置 [JetBrains Mono NL 2.304](https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304) 的 Regular（400）和 SemiBold（600）两款无连字 TTF，用于词条正文、版本差异、文件路径和代码。不写入系统字体目录。若注册失败，按系统已安装的 JetBrains Mono NL、JetBrains Mono、Consolas、Cascadia Mono 依次回退。中文仍优先使用系统的 Noto Sans SC。[字体许可](desktop/third_party/jetbrains-mono/OFL.txt) 可在「本机配置 → 字体许可」离线查看。
 
 | 层级 | 字号 | 字重 | 行高 |
 | --- | --- | --- | --- |

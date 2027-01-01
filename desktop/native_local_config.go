@@ -141,6 +141,7 @@ func (a *nativeApp) viewLocalModelForm(c *ui.Context) {
 		})
 	}
 	localPanelBar(c, func() {
+		fontLicenseButton(c)
 		ui.Spacer(c)
 		if secondaryButton(c, "检测连接").Disabled(busy).Clicked() {
 			a.runLocalConfig(false)

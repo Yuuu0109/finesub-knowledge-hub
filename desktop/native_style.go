@@ -6,7 +6,8 @@ import (
 )
 
 // Keep the desktop palette and typography in sync with DESIGN.md. MyGo
-// resolves each family locally and falls back per glyph for mixed scripts.
+// uses the bundled JetBrains Mono NL for monospace text and resolves the
+// other families on the system, falling back per glyph for mixed scripts.
 const (
 	uiFont      = "Calibri, Segoe UI, Noto Sans SC, Source Han Sans SC, PingFang SC, Microsoft YaHei UI, Microsoft YaHei, Hiragino Sans GB, sans-serif"
 	displayFont = uiFont
