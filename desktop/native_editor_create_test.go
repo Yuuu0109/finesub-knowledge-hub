@@ -20,7 +20,7 @@ func TestNativeEditorCreateDialog(t *testing.T) {
 			click := func(name string) { t.Helper(); clickReviewTest(t, tt, name) }
 			picker := reviewVisible(t, tt, "切换编辑的知识库")
 			add := reviewVisible(t, tt, "新建词条")
-			if picker.X+picker.W > add.X || add.X+add.W > reviewVisible(t, tt, "管理员登录").X {
+			if picker.X+picker.W > add.X || add.X+add.W > reviewVisible(t, tt, "查看通知").X {
 				t.Fatalf("toolbar overlap: %+v %+v", picker, add)
 			}
 			doc := e.document

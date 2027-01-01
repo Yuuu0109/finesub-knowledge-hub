@@ -139,7 +139,6 @@ func (a *nativeApp) viewIngestRunner(c *ui.Context) {
 		} else {
 			ui.Spacer(c)
 		}
-		secondaryButton(c, "模型设置").Disabled(state.Running).OnClick(a.openLocalConfig)
 		if here && state.Running {
 			secondaryButton(c, "停止汇总").Disabled(m.stopping).OnClick(func() {
 				m.runner = a.svc.StopMergeRunner(a.api.server, state.SessionID, str(a.team, "id"), str(a.user, "id"))

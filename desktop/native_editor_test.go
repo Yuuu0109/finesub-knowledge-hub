@@ -98,8 +98,8 @@ func TestNativeEditorResponsiveLayout(t *testing.T) {
 			if left.W > workspace*0.38 || doc.X-left.X-left.W < 15 || doc.W < 412 || bounds("词条正文").H < 300 || e.width != 460 {
 				t.Fatalf("left %+v, document %+v, saved width %g", left, doc, e.width)
 			}
-			if picker := bounds("切换编辑的知识库"); picker.W < 190 || picker.X+picker.W > bounds("管理员登录").X {
-				t.Fatalf("long library label crowds account controls: %+v", picker)
+			if picker := bounds("切换编辑的知识库"); picker.W < 190 || picker.X+picker.W > bounds("查看通知").X {
+				t.Fatalf("long library label crowds notifications: %+v", picker)
 			}
 			inRow(left, "全部", "主播", "通用", "翻译风格")
 			inRow(bounds("知识条目"), "有草稿")

@@ -71,7 +71,7 @@ func TestNativeLibraryWorkspace(t *testing.T) {
 				}
 			}
 			x := left.X
-			for _, label := range []string{"全部词条", "我的审核", "主播档案", "提交改动", "改动审核", "管理员登录", "查看通知"} {
+			for _, label := range []string{"全部词条", "我的审核", "主播档案", "提交改动", "改动审核", "查看通知"} {
 				box := bounds(label)
 				if box.X < x || box.X+box.W > right.X+right.W+1 || box.Y < 42 || box.Y+box.H > 104 {
 					t.Fatalf("团队顶栏操作重叠或越界 %s %+v", label, box)
