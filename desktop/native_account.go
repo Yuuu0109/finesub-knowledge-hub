@@ -11,7 +11,6 @@ import (
 // Credentials, invite codes and unsaved forms never enter the persistent state.
 type accountState struct {
 	ready, initialized, connecting, checking bool
-	notices                                  []object
 	generation                               uint64
 	connectionError                          string
 	loginOpen                                bool
@@ -58,19 +57,9 @@ func (a *nativeApp) closeLogin() {
 	a.account.login = loginFields{}
 }
 
-func (a *nativeApp) unreadCount() int {
-	count := 0
-	for _, n := range a.account.notices {
-		if !yes(n, "read") {
-			count++
-		}
-	}
-	return count
-}
-
 type accountResponse struct {
 	identity, settings object
-	people, notices    []object
+	people             []object
 	warning            error
 }
 
@@ -110,9 +99,6 @@ func (r *accountResponse) fetchTeam(api teamAPI) {
 	if err := api.call("GET", "/users", nil, &r.people); err != nil {
 		r.warning = errors.Join(r.warning, err)
 	}
-	if err := api.call("GET", "/notices", nil, &r.notices); err != nil {
-		r.warning = errors.Join(r.warning, err)
-	}
 }
 
 func (a *nativeApp) changedIdentity(id object) bool {
@@ -150,7 +136,6 @@ func (a *nativeApp) applyIdentity(r accountResponse) {
 	if r.settings != nil {
 		a.settings = r.settings
 		a.people = r.people
-		a.account.notices = r.notices
 	} else if changed && a.team != nil {
 		a.settings = object{"team_id": str(a.team, "id"), "name": str(a.team, "name"), "profile": str(a.team, "profile")}
 	}
@@ -370,7 +355,6 @@ func (a *nativeApp) accountAction(path string, body object) {
 }
 
 func (a *nativeApp) revalidateAccount() { a.checkAccount(false) }
-func (a *nativeApp) pollNotices()       { a.checkAccount(true) }
 
 func (a *nativeApp) checkAccount(poll bool) {
 	s := &a.account
@@ -423,26 +407,7 @@ func (a *nativeApp) enterAccount() {
 		if a.admin() {
 			a.loadAccountTab("knowledge", 1)
 		}
-	case "notices":
-		a.refreshNotices(false)
 	}
-}
-
-func (a *nativeApp) refreshNotices(mark bool) {
-	if a.team == nil {
-		return
-	}
-	a.invalidateAccountReads()
-	var notices []object
-	api := a.api
-	a.run("正在更新通知", func() error {
-		if mark {
-			if err := api.call("POST", "/notices/read", object{}, nil); err != nil {
-				return err
-			}
-		}
-		return api.call("GET", "/notices", nil, &notices)
-	}, func() { a.account.notices = notices })
 }
 
 func accountDate(o object) string {

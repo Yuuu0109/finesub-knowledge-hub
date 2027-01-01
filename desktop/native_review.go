@@ -409,16 +409,13 @@ func (a *nativeApp) saveReviewWidth() {
 }
 
 func (a *nativeApp) reviewLibraryTabs(c *ui.Context) {
-	mine := a.review.filters.Mine
-	ui.Row(c).AlignItems(ui.Center).Gap(2).Children(func() {
-		if sectionTab(c, "全部词条", !mine) {
-			a.goTo("entries")
-		}
-		if sectionTab(c, "我的审核", mine) {
-			a.goTo("mine")
-		}
-		if sectionTab(c, "主播档案", false) {
-			a.goTo("streamer")
+	tab := 0
+	if a.review.filters.Mine {
+		tab = 1
+	}
+	ui.Column(c).FillWidth().Height(36).Shrink(0).Justify(ui.Center).Children(func() {
+		if libraryTabs(c, &tab, "团队视图", "全部词条", "我的审核", "主播档案") {
+			a.goTo([]string{"entries", "mine", "streamer"}[tab])
 		}
 	})
 }
@@ -438,6 +435,7 @@ func (a *nativeApp) reviewListView(c *ui.Context) {
 func (a *nativeApp) teamEntries(c *ui.Context) {
 	r := &a.review
 	f := &r.filters
+	a.reviewLibraryTabs(c)
 	changed, submitted := librarySearch(c, &f.Search, "搜索名称、别名或正文")
 	if changed {
 		r.cancelRead()
@@ -508,6 +506,14 @@ func (a *nativeApp) teamEntries(c *ui.Context) {
 			}
 		})
 	}
+	ui.Row(c).FillWidth().Shrink(0).Gap(6).Children(func() {
+		if secondaryButton(c, "提交改动").Grow(1).Clicked() {
+			a.goTo("contribute")
+		}
+		if secondaryButton(c, "改动审核").Grow(1).Clicked() {
+			a.goTo("quick")
+		}
+	})
 	filtered := f.Search != "" || f.Status != "" || f.Category != "" || f.Reviewed != "" || f.Batch != "" || f.Group != ""
 	clear, refresh := libraryListFooter(c, r.list.Total, a.busy != "", filtered)
 	if clear {

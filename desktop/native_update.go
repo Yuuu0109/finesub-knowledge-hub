@@ -31,7 +31,7 @@ func (a *nativeApp) restoreRoute() {
 	if r.Route == "" {
 		return
 	}
-	if time.Since(r.Saved) > 24*time.Hour || routeTitles[r.Route] == "" {
+	if time.Since(r.Saved) > 24*time.Hour || !knownRoutes[r.Route] {
 		return
 	}
 	a.resume = r

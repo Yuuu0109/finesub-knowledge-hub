@@ -98,8 +98,9 @@ func TestNativeEditorResponsiveLayout(t *testing.T) {
 			if left.W > workspace*0.38 || doc.X-left.X-left.W < 15 || doc.W < 412 || bounds("词条正文").H < 300 || e.width != 460 {
 				t.Fatalf("left %+v, document %+v, saved width %g", left, doc, e.width)
 			}
-			if picker := bounds("切换编辑的知识库"); picker.W < 190 || picker.X+picker.W > bounds("查看通知").X {
-				t.Fatalf("long library label crowds notifications: %+v", picker)
+			inRow(left, "切换编辑的知识库", "新建词条")
+			if picker := bounds("切换编辑的知识库"); picker.W < 120 || picker.Y+picker.H > bounds("搜索词条").Y {
+				t.Fatalf("长库名挤占列表操作区 %+v", picker)
 			}
 			inRow(left, "全部", "主播", "通用", "翻译风格")
 			inRow(bounds("知识条目"), "有草稿")
@@ -165,7 +166,7 @@ func TestNativeEditorMinimumWindowAndComposition(t *testing.T) {
 	tt := editorTester(a, 900)
 	for _, scale := range []float32{1, 1.25, 1.5} {
 		tt.SetScale(scale)
-		for _, name := range []string{"切换编辑的知识库", "翻译风格", "词条正文", "查找", "更多操作", "保存", "查看通知"} {
+		for _, name := range []string{"切换编辑的知识库", "新建词条", "翻译风格", "词条正文", "查找", "更多操作", "保存"} {
 			rect, ok := tt.Find(name)
 			if !ok || rect.X < 0 || rect.Y < 0 || rect.W <= 0 || rect.H <= 0 || rect.X+rect.W > 900 || rect.Y+rect.H > 640 {
 				t.Fatalf("%s outside %g scale at %+v", name, scale, rect)

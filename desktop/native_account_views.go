@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -75,10 +74,6 @@ func (a *nativeApp) viewAccount(c *ui.Context) {
 		case "teams":
 			if a.user != nil {
 				a.teamsView(c)
-			}
-		case "notices":
-			if a.team != nil {
-				a.noticesView(c)
 			}
 		case "settings":
 			if a.admin() && a.team != nil {
@@ -344,39 +339,5 @@ func (a *nativeApp) teamsView(c *ui.Context) {
 				a.accountAction("/auth/join", object{"code": strings.TrimSpace(s.invite)})
 			}
 		})
-	})
-}
-
-func (a *nativeApp) noticesView(c *ui.Context) {
-	bar(c, func() {
-		heading(c, fmt.Sprintf("%d 条未读", a.unreadCount()))
-		ui.Spacer(c)
-		if action(c, "刷新") {
-			a.refreshNotices(false)
-		}
-		if action(c, "全部标为已读") {
-			a.refreshNotices(true)
-		}
-	})
-	accountTable(c, func() {
-		if len(a.account.notices) == 0 {
-			accountLine(c, func() { muted(c, "暂时没有通知。") })
-		}
-		for _, n := range a.account.notices {
-			accountLine(c.Key(str(n, "id")), func() {
-				ui.Column(c).Grow(1).Gap(6).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						if !yes(n, "read") {
-							ui.Text(c, "未读").FontSize(13).TextColor(c.Theme().Accent).FontWeight(600)
-						}
-						muted(c, accountDate(n))
-					})
-					paragraph(c, str(n, "text"))
-				})
-				if id := str(n, "entry_id"); id != "" && accountRowAction(c, "查看词条") {
-					a.goTo("review", id)
-				}
-			})
-		}
 	})
 }

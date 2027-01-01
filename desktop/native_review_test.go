@@ -384,15 +384,11 @@ func TestNativeReviewMemberKeysAndUndo(t *testing.T) {
 	if button.Y-body.Y-body.H > 48 || button.Y < body.Y+body.H || tt.HasText("第 0 版") || tt.HasText("· v0") {
 		t.Fatalf("快审操作区或版本显示异常 %+v %+v %q", body, button, tt.Texts())
 	}
-	tt.Key(ui.Cmd, ui.KeyK)
-	tt.Key(0, ui.Key1)
-	if voted != nil || !tt.Focused("搜索知识库") {
-		t.Fatal("全局搜索输入触发了快捷审核")
-	}
 	clickReviewTest(t, tt, "刷新")
+	tt.Key(ui.Cmd, ui.KeyK)
 	tt.Key(0, ui.KeyS)
 	if !tt.HasText("乙") {
-		t.Fatal(tt.Texts())
+		t.Fatal("快审页的 Ctrl+K 不应抢占跳过快捷键", tt.Texts())
 	}
 	clickReviewTest(t, tt, "有疑问？选填原因或建议")
 	clickReviewTest(t, tt, "原因或修改建议")

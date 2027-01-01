@@ -352,17 +352,17 @@ func TestNativeShellLayout(t *testing.T) {
 			a.team["can_manage"] = false
 			tt.Frame()
 			checkClosed()
-			search, shortcut := bounds("搜索知识库"), bounds("Ctrl K")
-			if bell := bounds("查看通知"); search.X+search.W > bell.X || bell.Y < 42 || bell.Y+bell.H > 104 {
-				t.Fatal("搜索框与通知应并排显示在顶栏", search, bell)
+			for _, label := range []string{"搜索知识库", "Ctrl K", "查看通知"} {
+				if _, ok := tt.Find(label); ok {
+					t.Fatalf("已移除的全局操作仍可见 %s", label)
+				}
 			}
-			if shortcut.X < search.X || shortcut.X+shortcut.W > search.X+search.W || shortcut.Y < search.Y || shortcut.Y+shortcut.H > search.Y+search.H {
-				t.Fatal("快捷键提示应在搜索框内", search, shortcut)
+			if top := bounds("知识库配置").Y; top < 42 || top > 72 {
+				t.Fatal("主页应紧接窗口标题栏", top)
 			}
 			tt.Key(ui.Cmd, ui.KeyK)
-			tt.Type("校对")
-			if !a.searchFocused || a.search != "校对" {
-				t.Fatal("Ctrl K 未聚焦知识库搜索框")
+			if a.route != "local" || tt.Focused("搜索知识库") {
+				t.Fatal("主页不应再响应全局搜索快捷键")
 			}
 			openMenu("", "退出账号")
 			if err := tt.Click("账号设置"); err != nil || a.route != "account" {

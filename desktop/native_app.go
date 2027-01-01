@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -19,20 +17,19 @@ type nativeApp struct {
 	teams, people        []object
 	csrf                 string
 
-	route, param, query, search string
-	searchFocused               bool
-	busy, message               string
-	messageUntil                time.Time
-	problem                     bool
-	dialog                      confirmation
-	updates                     nativeUpdates
-	resume                      resumeRoute
-	local                       localState
-	editor                      editorState
-	review                      reviewState
-	ingest                      ingestState
-	account                     accountState
-	releases                    releaseState
+	route, param, query string
+	busy, message       string
+	messageUntil        time.Time
+	problem             bool
+	dialog              confirmation
+	updates             nativeUpdates
+	resume              resumeRoute
+	local               localState
+	editor              editorState
+	review              reviewState
+	ingest              ingestState
+	account             accountState
+	releases            releaseState
 }
 
 type confirmation struct {
@@ -71,9 +68,9 @@ func (a *nativeApp) start() {
 	a.checkUpdate(true)
 	go func() {
 		work := time.NewTicker(2 * time.Second)
-		notices := time.NewTicker(30 * time.Second)
+		account := time.NewTicker(30 * time.Second)
 		defer work.Stop()
-		defer notices.Stop()
+		defer account.Stop()
 		for {
 			select {
 			case <-stop:
@@ -92,10 +89,10 @@ func (a *nativeApp) start() {
 						a.refreshReleases()
 					}
 				})
-			case <-notices.C:
+			case <-account.C:
 				a.update(func() {
 					if a.user != nil && a.busy == "" && !a.account.loginOpen {
-						a.pollNotices()
+						a.checkAccount(true)
 					}
 				})
 			}
@@ -112,7 +109,6 @@ func (a *nativeApp) resetCloud() {
 	a.api.ctx, a.cancel = context.WithCancel(context.Background())
 	a.user, a.team, a.settings, a.people, a.teams = nil, nil, nil, nil, nil
 	a.setCSRF("")
-	a.search = ""
 	a.leaveIngest()
 	a.review = reviewState{}
 	a.releases = releaseState{}
@@ -219,11 +215,11 @@ func (a *nativeApp) canLeave() bool {
 	return true
 }
 
-var routeTitles = map[string]string{
-	"local": "我的知识库", "local/edit": "编辑知识库", "config": localConfigPanel,
-	"account": "账号设置", "teams": "我的团队", "notices": "通知", "settings": "管理设置",
-	"entries": "团队知识库", "mine": "我的记录", "streamer": "主播档案", "quick": "改动审核", "review": "词条详情",
-	"contribute": "整理与合并", "merge": "整理与合并", "imports": "整理与合并", "releases": "共享与同步",
+var knownRoutes = map[string]bool{
+	"local": true, "local/edit": true, "config": true,
+	"account": true, "teams": true, "settings": true,
+	"entries": true, "mine": true, "streamer": true, "quick": true, "review": true,
+	"contribute": true, "merge": true, "imports": true, "releases": true,
 }
 
 func (a *nativeApp) canOpen(route string) bool {
@@ -235,7 +231,7 @@ func (a *nativeApp) canOpen(route string) bool {
 	case "settings", "merge", "imports":
 		return a.team != nil && a.admin()
 	default:
-		return routeTitles[route] != "" && a.user != nil && a.team != nil
+		return knownRoutes[route] && a.user != nil && a.team != nil
 	}
 }
 func (a *nativeApp) goTo(route string, args ...string) {
@@ -287,7 +283,4 @@ func (a *nativeApp) goTo(route string, args ...string) {
 	default:
 		a.enterAccount()
 	}
-}
-func (a *nativeApp) searchTeam() {
-	a.goTo("entries", "", "q="+url.QueryEscape(strings.TrimSpace(a.search)))
 }

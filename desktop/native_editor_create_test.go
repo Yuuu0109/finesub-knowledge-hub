@@ -20,8 +20,10 @@ func TestNativeEditorCreateDialog(t *testing.T) {
 			click := func(name string) { t.Helper(); clickReviewTest(t, tt, name) }
 			picker := reviewVisible(t, tt, "切换编辑的知识库")
 			add := reviewVisible(t, tt, "新建词条")
-			if picker.X+picker.W > add.X || add.X+add.W > reviewVisible(t, tt, "查看通知").X {
-				t.Fatalf("toolbar overlap: %+v %+v", picker, add)
+			list := reviewVisible(t, tt, "词条面板")
+			search := reviewVisible(t, tt, "搜索词条")
+			if picker.X < list.X || picker.X+picker.W > add.X || add.X+add.W > list.X+list.W || add.Y+add.H > search.Y {
+				t.Fatalf("切库与新建词条应并排显示在搜索框上方 %+v %+v", picker, add)
 			}
 			doc := e.document
 			doc.body.Buffer.Set("# 示例\n修改中的草稿")

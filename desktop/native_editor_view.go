@@ -137,7 +137,7 @@ func (a *nativeApp) editorPicker(c *ui.Context) {
 			}
 		}
 	}).Label("切换编辑的知识库").Tooltip(name + "（仅切换编辑对象）").
-		MinWidth(176).MaxWidth(min(320, contentWidth(c)*0.34)).Height(36).
+		Grow(1).MinWidth(0).Height(36).
 		Disabled(a.busy != "" || len(e.slots) == 0)
 	secondaryButton(c, "新建词条").Height(36).Shrink(0).
 		Disabled(a.busy != "" || e.library.LibraryKey == "" || e.library.ReadOnlyReason != "").
@@ -147,6 +147,7 @@ func (a *nativeApp) editorPicker(c *ui.Context) {
 func (a *nativeApp) editorEntries(c *ui.Context) {
 	e := &a.editor
 	t := c.Theme()
+	ui.Row(c).FillWidth().Shrink(0).Gap(6).Children(func() { a.editorPicker(c) })
 	searched, _ := librarySearch(c, &e.query, "搜索名称或简介")
 	changed := libraryTabs(c, &e.category, "分类筛选", "全部", "主播", "通用", "翻译风格")
 	if searched || changed {

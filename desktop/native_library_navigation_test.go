@@ -18,7 +18,6 @@ func TestNativeLibraryWorkspace(t *testing.T) {
 			a := editorAppFixture(t, body)
 			a.user = object{"role": "member", "name": "测试成员"}
 			a.team = object{"name": "校对组", "can_manage": true}
-			a.account.notices = make([]object, 120)
 			tt := ui.NewTester(a.view, w, 640)
 			tt.SetLocale("zh-Hans")
 			clickReviewTest(t, tt, "预览")
@@ -26,6 +25,9 @@ func TestNativeLibraryWorkspace(t *testing.T) {
 			count := fmt.Sprintf("%d 字", a.editor.document.count)
 			bounds := func(label string) ui.Rect { return reviewVisible(t, tt, label) }
 			left, right := bounds("词条面板"), bounds("正文面板")
+			if left.Y < 42 || left.Y > 66 || left.Y != right.Y {
+				t.Fatal("双栏上方不应保留全局操作栏", left, right)
+			}
 			local := map[string]ui.Rect{}
 			for _, label := range []string{"搜索词条", "全部", "刷新词条列表", "正文视图", body, count} {
 				local[label] = bounds(label)
@@ -70,14 +72,20 @@ func TestNativeLibraryWorkspace(t *testing.T) {
 					t.Errorf("%s 本地 %+v，团队 %+v", label, want, got)
 				}
 			}
-			x := left.X
-			for _, label := range []string{"全部词条", "我的审核", "主播档案", "提交改动", "改动审核", "查看通知"} {
-				box := bounds(label)
-				if box.X < x || box.X+box.W > right.X+right.W+1 || box.Y < 42 || box.Y+box.H > 104 {
-					t.Fatalf("团队顶栏操作重叠或越界 %s %+v", label, box)
+			checkRow := func(top, bottom float32, labels ...string) {
+				t.Helper()
+				x := left.X
+				for _, label := range labels {
+					box := bounds(label)
+					if box.X < x || box.X+box.W > left.X+left.W || box.Y < top || box.Y+box.H > bottom {
+						t.Fatalf("团队列表操作重叠或越界 %s %+v", label, box)
+					}
+					x = box.X + box.W
 				}
-				x = box.X + box.W
 			}
+			checkRow(left.Y, bounds("搜索词条").Y, "全部词条", "我的审核", "主播档案")
+			entry := bounds("示例")
+			checkRow(entry.Y+entry.H, bounds("刷新词条列表").Y, "提交改动", "改动审核")
 			bounds("查看主播档案")
 			r.split = 480
 			tt.Frame()

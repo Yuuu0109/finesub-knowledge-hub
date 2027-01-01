@@ -249,7 +249,7 @@ func (a *nativeApp) reviewDeckView(c *ui.Context) {
 				a.goTo("releases")
 			}
 		}
-		if !disabled && !typing && !a.searchFocused && a.dialog.yes == nil {
+		if !disabled && !typing && a.dialog.yes == nil {
 			switch {
 			case c.Shortcut(0, ui.Key1):
 				a.answerReview("ok")

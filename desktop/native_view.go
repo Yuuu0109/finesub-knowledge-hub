@@ -2,7 +2,6 @@ package main
 
 import (
 	"embed"
-	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -300,71 +299,6 @@ func (a *nativeApp) userMenu(c *ui.Context, open *bool) {
 	}
 }
 
-func (a *nativeApp) topBar(c *ui.Context) {
-	a.searchFocused = false
-	_, inset := shellSize(c)
-	compact := contentWidth(c) < 850
-	list := a.route == "entries" || a.route == "mine"
-	gap := float32(12)
-	if compact && list {
-		gap = 6
-	}
-	ui.Row(c).FillWidth().Height(61).Shrink(0).Padding(0, inset).AlignItems(ui.Center).Background(paper).Gap(gap).Children(func() {
-		title := routeTitles[a.route]
-		if list {
-			title = routeTitles["entries"]
-		}
-		ui.Text(c, title).FontWeight(500).SingleLine().Shrink(0)
-		if a.route == "local/edit" {
-			a.editorPicker(c)
-		} else if list {
-			a.reviewLibraryTabs(c)
-		}
-		ui.Spacer(c)
-		if list {
-			if action(c, "提交改动") {
-				a.goTo("contribute")
-			}
-			if action(c, "改动审核") {
-				a.goTo("quick")
-			}
-		}
-		if a.user != nil && a.team != nil {
-			if !list && a.route != "local/edit" {
-				size := float32(300)
-				if compact {
-					size = 224
-				}
-				a.teamSearchField(c, size)
-			}
-			flatButton(c, "查看通知").Tooltip("查看通知").Height(34).Padding(0, 6).Gap(4).Children(func() {
-				symbol(c, "bell", 18)
-				if unread := a.unreadCount(); unread > 0 {
-					ui.Text(c, fmt.Sprint(unread)).TextColor(c.Theme().Accent).FontWeight(600)
-				}
-			}).OnClick(func() { a.goTo("notices") })
-		}
-	})
-	ui.Box(c).Height(1).Shrink(0).FillWidth().Background(rule)
-}
-
-func (a *nativeApp) teamSearchField(c *ui.Context, width float32) {
-	ui.Box(c).Width(width).Height(38).MinWidth(176).Shrink(1).Children(func() {
-		input := textField(c, &a.search).Label("搜索知识库").Placeholder("搜索知识库").Fill().Padding(0, 54, 0, 36)
-		ui.Box(c).Absolute().Left(12).Top(0).Bottom(0).Center().TextColor(c.Theme().TextMuted).PassThrough().Children(func() {
-			symbol(c, "search", 16)
-		})
-		ui.Text(c, "Ctrl K").Absolute().Right(12).Top(8).Height(22).Padding(2, 5).Radius(4).Border(1, rule).FontSize(12).TextColor(c.Theme().TextMuted).PassThrough()
-		if c.Shortcut(ui.Cmd, ui.KeyK) {
-			input.Focus()
-		}
-		a.searchFocused = input.Focused()
-		if input.Submitted() {
-			a.searchTeam()
-		}
-	})
-}
-
 func (a *nativeApp) view(c *ui.Context) {
 	c.SetTheme(warmTheme)
 	_, inset := shellSize(c)
@@ -372,7 +306,6 @@ func (a *nativeApp) view(c *ui.Context) {
 		a.sidebar(c)
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
 			a.titleBar(c)
-			a.topBar(c)
 			ui.Column(c.Key(a.route + "/" + a.param)).FillWidth().Grow(1).Gap(12).Padding(inset).Children(func() {
 				switch a.route {
 				case "local", "config":

@@ -105,16 +105,15 @@ func TestNativeAccountLegacyServerAndLossOfMembership(t *testing.T) {
 	a.account.ready = true
 	a.user = object{"id": "reader", "role": "admin"}
 	a.team = object{"id": "A"}
-	a.account.notices = []object{{"id": "old"}}
+	a.people = []object{{"id": "old"}}
 	a.account.code = "old"
-	a.search = "旧检索"
 	a.setCSRF("old")
 	a.fail(&teamError{code: 403, detail: "团队权限已变更"})
-	if a.admin() || a.team != nil || a.user == nil || a.csrf != "current" || a.account.code != "" || a.search != "" || a.unreadCount() != 0 || checks.Load() != 1 {
+	if a.admin() || a.team != nil || a.user == nil || a.csrf != "current" || a.account.code != "" || len(a.people) != 0 || checks.Load() != 1 {
 		t.Fatal("成员资格变更未清理旧团队信息，或误清理个人账号")
 	}
 	denied.Store(true)
-	a.pollNotices()
+	a.checkAccount(true)
 	if a.user != nil || a.csrf != "" || a.route != "local" {
 		t.Fatal("会话失效后仍保留登录状态")
 	}
@@ -123,7 +122,7 @@ func TestNativeAccountLegacyServerAndLossOfMembership(t *testing.T) {
 func TestNativeAccountLoginSwitchAndRestore(t *testing.T) {
 	var current atomic.Int32
 	var calls atomic.Int32
-	var read atomic.Bool
+	var checks atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
@@ -157,6 +156,7 @@ func TestNativeAccountLoginSwitchAndRestore(t *testing.T) {
 				current.Store(1)
 				team = "B"
 			case "/api/auth/me":
+				checks.Add(1)
 				if _, err := r.Cookie(accessCookie); err != nil {
 					t.Error("未恢复个人账号")
 				}
@@ -169,11 +169,6 @@ func TestNativeAccountLoginSwitchAndRestore(t *testing.T) {
 			result = object{"team_id": team, "name": team, "profile": "finesub-0.10.0"}
 		case "/api/users":
 			result = []object{{"id": "1", "name": "成员" + team}}
-		case "/api/notices/read":
-			read.Store(true)
-			result = object{"ok": true}
-		case "/api/notices":
-			result = []object{{"id": "N", "text": "通知" + team, "read": read.Load()}}
 		case "/api/entries":
 			result = object{"total": 0, "items": []object{}}
 		case "/api/auth/leave":
@@ -196,23 +191,24 @@ func TestNativeAccountLoginSwitchAndRestore(t *testing.T) {
 	a.openLogin()
 	a.account.login.username, a.account.login.password = "reader", "example-pass"
 	a.submitLogin()
-	if str(a.team, "id") != "A" || a.unreadCount() != 1 || a.account.loginOpen || a.account.login != (loginFields{}) || a.route != "local" {
-		t.Fatalf("登录或通知恢复失败 %s", a.message)
+	if str(a.team, "id") != "A" || a.account.loginOpen || a.account.login != (loginFields{}) || a.route != "local" {
+		t.Fatalf("登录失败 %s", a.message)
+	}
+	if a.canOpen("notices") {
+		t.Fatal("登录后仍能进入已移除的通知页")
 	}
 	a.goTo("teams")
-	a.search = "旧搜索"
 	ctx := a.api.ctx
 	tt := ui.NewTester(a.viewAccount, 640, 530)
 	if err := tt.Click("切换"); err != nil {
 		t.Fatal(err)
 	}
-	if str(a.team, "id") != "B" || a.search != "" || ctx.Err() == nil || a.csrf != "csrf-B" || len(a.people) != 1 || str(a.people[0], "name") != "成员B" || str(a.account.notices[0], "text") != "通知B" {
+	if str(a.team, "id") != "B" || ctx.Err() == nil || a.csrf != "csrf-B" || len(a.people) != 1 || str(a.people[0], "name") != "成员B" {
 		t.Fatal("切换后仍包含旧团队数据")
 	}
-	a.goTo("notices")
-	tt.Frame()
-	if err := tt.Click("全部标为已读"); err != nil || a.unreadCount() != 0 {
-		t.Fatalf("通知已读 %v", err)
+	a.checkAccount(true)
+	if checks.Load() != 1 || a.account.checking || str(a.team, "id") != "B" {
+		t.Fatal("定期账号检查没有保留当前团队")
 	}
 	if runtime.GOOS == "windows" {
 		client, err := newReviewClient()
@@ -232,7 +228,7 @@ func TestNativeAccountLoginSwitchAndRestore(t *testing.T) {
 	}
 	a.route = "local"
 	a.signOut()
-	if a.user != nil || a.team != nil || a.csrf != "" || a.account.notices != nil {
+	if a.user != nil || a.team != nil || a.csrf != "" || len(a.people) != 0 {
 		t.Fatal("退出没有清除当前身份")
 	}
 }

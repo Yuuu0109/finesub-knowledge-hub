@@ -80,9 +80,6 @@ func TestNativeAccountLayout(t *testing.T) {
 			click("我的团队")
 			capture("my-teams", "切换", "加入团队")
 			const date = "2026-12-31T12:00:00Z"
-			a.route = "notices"
-			s.notices = []object{{"id": "n", "text": long, "entry_id": "entry", "created_at": date}, {"id": "n2", "text": "团队知识库已更新", "created_at": date, "read": true}}
-			capture("notices", "查看词条", "全部标为已读")
 			a.user = object{"id": "admin", "username": "admin", "name": "管理员", "role": "admin", "is_super_admin": true}
 			a.settings = object{"profiles": object{"finesub-0.10.0": object{"name": "FineSub 0.10.0"}, "finesub-0.9.0": object{"name": "FineSub 0.9.0"}}}
 			a.route = "settings"
