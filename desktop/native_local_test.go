@@ -136,8 +136,16 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			if tt.HasText("检测连接") || tt.HasText("检查更新") || tt.HasText("字体许可") || a.dialog.yes != nil {
 				t.Fatal("switching to drafts should only offer import")
 			}
-			localClick(t, tt, "关于本项目")
-			check("about", "当前版本  "+version, "检查更新", "字体许可")
+			localClick(t, tt, "关于")
+			const homepage = "https://github.com/Yuuu0109/finesub-knowledge-hub"
+			check("about", "当前版本  "+version, homepage, "检查更新", "字体许可")
+			if len(tt.OpenedURLs()) != 0 {
+				t.Fatal("opening About should not launch a browser")
+			}
+			localClick(t, tt, homepage)
+			if got := tt.OpenedURLs(); len(got) != 1 || got[0] != homepage {
+				t.Fatalf("expected one visit to the GitHub project, got %v", got)
+			}
 			if tt.HasText("导入旧版草稿") || tt.HasText("保存配置") || a.updates != (nativeUpdates{}) {
 				t.Fatal("switching tabs should not check for updates")
 			}
@@ -147,10 +155,10 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			}
 			a.updates.message = strings.Repeat("无法连接更新服务器，请检查网络。\n", 40)
 			tt.Frame()
-			check("error", "检查更新", "字体许可")
+			check("error", homepage, "检查更新", "字体许可")
 			a.updates.info = &UpdateInfo{Version: "1.0", Notes: strings.Repeat("一条更新记录\n", 80)}
 			tt.Frame()
-			check("release", "下载并安装", "重新检查", "字体许可")
+			check("release", homepage, "下载并安装", "重新检查", "字体许可")
 			localClick(t, tt, "字体许可")
 			r, ok := tt.Find("字体许可正文")
 			if !ok || r.H <= 0 || r.Y < 0 || r.Y+r.H > float32(size[1]) || !tt.HasText("SIL OPEN FONT LICENSE") {
@@ -167,7 +175,7 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			if a.local.config.input.Model != "unsaved-model" || !tt.HasText("保存配置") {
 				t.Fatal("changing pages lost the model draft")
 			}
-			localClick(t, tt, "关于本项目")
+			localClick(t, tt, "关于")
 			tt.Key(0, ui.KeyEscape)
 			localClick(t, tt, "本机配置")
 			if !tt.HasText("保存配置") || a.local.config.input.Model == "unsaved-model" || a.updates.info == nil {
@@ -193,7 +201,7 @@ func TestNativeLocalConfigWithoutModel(t *testing.T) {
 	if !tt.HasText("当前账号在本团队的审核草稿") {
 		t.Fatal("missing administrator import scope")
 	}
-	localClick(t, tt, "关于本项目")
+	localClick(t, tt, "关于")
 	if !tt.HasText("检查更新") || !tt.HasText("字体许可") {
 		t.Fatal("model load failure blocked About actions")
 	}

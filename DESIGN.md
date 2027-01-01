@@ -37,7 +37,7 @@
 - **界面字体** 使用系统已安装的字体。中文依次优先 Noto Sans SC、思源黑体、苹方、微软雅黑。界面与标题的西文优先使用 Calibri，缺失时回退到 Segoe UI。
 - **词条排版** 「团队知识库」和「编辑知识库」的正文、原文、预览和审核内容共用编辑器的等宽字体，字号 14px，行高 1.9。版本差异使用同一字体，字号 12px，行高 1.75。词条列表仅加粗选中项，词条标题使用 16px 半粗体。
 - **界面数字** 计数、日期、版本号、进度和数字输入框沿用 `--font-sans`。全局启用 `font-variant-numeric: tabular-nums`，让各位数字等宽，数值变化时保持对齐。
-- **等宽字体** 桌面端仅内置 [JetBrains Mono NL 2.304](https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304) 的 Regular（400）和 SemiBold（600）两款无连字 TTF，用于词条正文、版本差异、文件路径和代码。不写入系统字体目录。若注册失败，按系统已安装的 JetBrains Mono NL、JetBrains Mono、Consolas、Cascadia Mono 依次回退。中文仍优先使用系统的 Noto Sans SC。[字体许可](desktop/third_party/jetbrains-mono/OFL.txt) 可在「本机配置 → 关于本项目 → 字体许可」离线查看。
+- **等宽字体** 桌面端仅内置 [JetBrains Mono NL 2.304](https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304) 的 Regular（400）和 SemiBold（600）两款无连字 TTF，用于词条正文、版本差异、文件路径和代码。不写入系统字体目录。若注册失败，按系统已安装的 JetBrains Mono NL、JetBrains Mono、Consolas、Cascadia Mono 依次回退。中文仍优先使用系统的 Noto Sans SC。[字体许可](desktop/third_party/jetbrains-mono/OFL.txt) 可在「本机配置 → 关于 → 字体许可」离线查看。
 
 | 层级 | 字号 | 字重 | 行高 |
 | --- | --- | --- | --- |
@@ -63,7 +63,7 @@
 - **文件选择器** 带文件名的字段使用 `.file-picker`，拖放区的文件和目录入口使用紧凑按钮。两者共用覆盖整个点击区的原生文件输入，保留键盘焦点与无障碍属性。
 - **状态呈现**：统一使用 `.badge`（6px 实心小方块 + 中文状态文本），不依赖纯颜色传达状态；所有交互控件必须覆盖 `hover`、`focus-visible`（`2px solid var(--brand-600)`）、`disabled`、`loading`、`empty` 与 `error` 态。
 - **桌面窗口** 最小窗口 `900×640`，标准工作区 `1280×860`。在两种尺寸下核对标题、主要操作和弹窗。标题栏保留「本机配置」与系统窗口按钮，仅在发现新版、更新中或等待重启时显示更新入口。桌面端固定使用内置团队服务器，界面不展示地址或切换入口。
-- **本机配置** 弹窗顶部固定「本机模型」「草稿迁移」「关于本项目」三个页签。默认打开模型页，切换时保留表单输入。「关于本项目」显示当前版本和更新操作。点击该页左下角的「字体许可」打开独立弹窗，关闭后回到关于页。
+- **本机配置** 弹窗顶部固定「本机模型」「草稿迁移」「关于」三个页签。默认打开模型页，切换时保留表单输入。「关于」显示当前版本、GitHub 项目主页链接和更新操作。点击该页左下角的「字体许可」打开独立弹窗，关闭后回到关于页。
 
 ## 5. 图标、动效与禁止事项
 
