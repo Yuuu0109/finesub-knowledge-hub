@@ -81,6 +81,7 @@ func (a *nativeApp) openLocalConfig() {
 }
 
 func (a *nativeApp) loadLocalConfig() {
+	a.local.configTab = 0
 	a.local.config = localModelForm{}
 	var view LocalConfigView
 	svc := a.svc
@@ -96,34 +97,93 @@ func (a *nativeApp) loadLocalConfig() {
 func (a *nativeApp) viewLocalConfig(c *ui.Context) {
 	page(c, func() {
 		ui.Column(c).MaxWidth(720).FillWidth().AlignSelf(ui.Center).Children(func() {
-			card(c, func() { a.viewLocalModelForm(c) })
+			card(c, func() { a.localConfigPages(c) })
 		})
+	})
+}
+
+// Keep the selected page with the dialog even while a busy operation
+// removes its close button and MyGo rebuilds the controls.
+func (a *nativeApp) localConfigPages(c *ui.Context) {
+	const (
+		models = iota
+		drafts
+		updates
+		license
+	)
+	names := [...]string{models: "本机模型", drafts: "草稿迁移", updates: "软件更新", license: "字体许可"}
+	_, h := c.Size()
+	pages := ui.Column(c).FillWidth().Height(min(h-140, 510)).Gap(14)
+	tab := &a.local.configTab
+	pages.Children(func() {
+		parts := ui.SegmentedBase(c, tab, len(names))
+		parts.Track.Label("配置分类").FillWidth().Padding(3).Gap(3).Radius(9).Background(sidebarColor).Children(func() {
+			for i, name := range names {
+				item := parts.Segment(i).Label(name).Grow(1).Height(32).Radius(7).Disabled(a.busy != "")
+				if *tab == i {
+					item.Background(paper).TextColor(c.Theme().Accent)
+				} else if item.Hovered() {
+					item.Background(surfaceSoft)
+				}
+				item.Children(func() {
+					text := ui.Text(c, name).SingleLine()
+					if *tab == i {
+						text.FontWeight(600)
+					}
+				})
+			}
+		})
+		ui.Column(c.Key(*tab)).FillWidth().Grow(1).MinHeight(0).Gap(12).Children(func() {
+			switch *tab {
+			case models:
+				a.viewLocalModelForm(c)
+			case drafts:
+				a.viewDraftMigration(c)
+			case updates:
+				a.viewConfigUpdate(c)
+			case license:
+				viewFontLicense(c)
+			}
+		})
+	})
+}
+
+func (a *nativeApp) viewDraftMigration(c *ui.Context) {
+	scope := a.draftScope()
+	ui.Column(c).Grow(1).FillWidth().Center().Gap(12).Children(func() {
+		ui.Box(c).Size(56, 56).Center().Radius(14).Background(accentSoft).TextColor(c.Theme().Accent).Children(func() {
+			symbol(c, "copy", 26)
+		})
+		heading(c, "从旧版 FineSub 恢复草稿")
+		muted(c, "FineSub-drafts.json · 最大 32 MB")
+		if standardControl(primaryButton(c, "导入旧版草稿")).Margin(6, 0).Disabled(a.busy != "").Clicked() {
+			a.pickDraftArchive()
+		}
+		if scope.team != "" && scope.user != "" {
+			muted(c, "可导入本机记录和当前账号在本团队的审核草稿。")
+		} else {
+			muted(c, "当前仅导入本机记录。导入审核草稿需登录对应团队的管理员账号。")
+		}
+		muted(c, "遇到冲突时保留现稿，原文件不变。")
 	})
 }
 
 func (a *nativeApp) viewLocalModelForm(c *ui.Context) {
 	f := &a.local.config
 	busy := a.busy != ""
-	localPanelBar(c, func() {
-		heading(c, "本机模型")
-		ui.Spacer(c)
-		if secondaryButton(c, "导入旧版草稿").Disabled(busy).Clicked() {
-			a.pickDraftArchive()
-		}
-		if secondaryButton(c, "检查更新").Disabled(busy).Clicked() {
-			a.checkUpdate(false)
-		}
-	})
 	if !f.loaded {
 		if !busy && action(c, "重新读取配置") {
 			a.loadLocalConfig()
 		}
 		return
 	}
-	localPanelBody(c).Label("本机模型设置").Children(func() {
-		a.localModelFields(c)
-	})
-	if f.result.Detail != "" || f.notice != "" {
+	feedback := f.result.Detail != "" || f.notice != ""
+	body := localPanelBody(c).Grow(1).Label("本机模型设置")
+	if feedback {
+		body.Gap(5)
+	}
+	body.Children(func() { a.localModelFields(c) })
+	if feedback {
 		localPanelBody(c.Key("feedback")).MaxHeight(78).Shrink(0).Gap(4).Children(func() {
 			if f.result.Detail != "" {
 				color := c.Theme().Danger
@@ -141,7 +201,6 @@ func (a *nativeApp) viewLocalModelForm(c *ui.Context) {
 		})
 	}
 	localPanelBar(c, func() {
-		fontLicenseButton(c)
 		ui.Spacer(c)
 		if secondaryButton(c, "检测连接").Disabled(busy).Clicked() {
 			a.runLocalConfig(false)

@@ -95,6 +95,109 @@ func TestNativeLocalConfigSecrets(t *testing.T) {
 	}
 }
 
+func TestNativeLocalConfigPages(t *testing.T) {
+	for _, size := range [][2]int{{900, 640}, {1280, 860}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			a := localUIFixture(t)
+			a.local.loaded = true
+			tt := ui.NewTester(a.view, size[0], size[1])
+			localClick(t, tt, "本机配置")
+			tab, ok := tt.Find("本机模型")
+			if !ok || !tt.HasText("检测连接") || tt.HasText("导入旧版草稿") || tt.HasText("检查更新") {
+				t.Fatal("expected only model actions on open", tt.Texts())
+			}
+			localClick(t, tt, "输入模型名称")
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Type("unsaved-model")
+			check := func(name, action string) {
+				t.Helper()
+				if pos, found := tt.Find("本机模型"); !found || pos != tab {
+					t.Errorf("tabs moved on %s: %+v => %+v", name, tab, pos)
+				}
+				if r, found := tt.Find(action); !found || r.Y <= tab.Y || r.Y+r.H > float32(size[1]-24) {
+					t.Fatalf("missing or clipped %s: %+v", action, r)
+				}
+				saveNativeImage(t, tt, fmt.Sprintf("config-%s-%d", name, size[0]))
+			}
+			check("model", "保存配置")
+			localClick(t, tt, "草稿迁移")
+			check("drafts", "导入旧版草稿")
+			if tt.HasText("检测连接") || tt.HasText("检查更新") || a.dialog.yes != nil {
+				t.Fatal("switching to drafts should only offer import")
+			}
+			localClick(t, tt, "软件更新")
+			check("updates", "检查更新")
+			if tt.HasText("导入旧版草稿") || tt.HasText("保存配置") || a.updates != (nativeUpdates{}) {
+				t.Fatal("switching tabs should not check for updates")
+			}
+			localClick(t, tt, "检查更新")
+			if a.updates.open || !tt.HasText(errUpdatesDisabled.Error()) {
+				t.Fatal("development build should display the update result in place", tt.Texts())
+			}
+			a.updates.message = strings.Repeat("无法连接更新服务器，请检查网络。\n", 40)
+			tt.Frame()
+			check("error", "检查更新")
+			a.updates.info = &UpdateInfo{Version: "1.0", Notes: strings.Repeat("一条更新记录\n", 80)}
+			tt.Frame()
+			check("release", "下载并安装")
+			if !tt.HasText("重新检查") {
+				t.Fatal("a cached update must still allow a fresh check")
+			}
+			localClick(t, tt, "字体许可")
+			check("license", "JetBrains Mono NL")
+			r, ok := tt.Find("字体许可正文")
+			if !ok {
+				t.Fatal("missing license scroll area")
+			}
+			tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 10000)
+			check("license-end", "JetBrains Mono NL")
+			localClick(t, tt, "本机模型")
+			if a.local.config.input.Model != "unsaved-model" || !tt.HasText("保存配置") {
+				t.Fatal("changing pages lost the model draft")
+			}
+			localClick(t, tt, "软件更新")
+			tt.Key(0, ui.KeyEscape)
+			localClick(t, tt, "本机配置")
+			if !tt.HasText("保存配置") || a.local.config.input.Model == "unsaved-model" || a.updates.info == nil {
+				t.Fatal("reopening should reset the form, preserve updates and start with model settings")
+			}
+		})
+	}
+}
+
+func TestNativeLocalConfigWithoutModel(t *testing.T) {
+	a := localUIFixture(t)
+	a.local.panel = localConfigPanel
+	tt := ui.NewTester(a.view, 900, 640)
+	if !tt.HasText("重新读取配置") {
+		t.Fatal("failed model load should allow a retry")
+	}
+	localClick(t, tt, "草稿迁移")
+	if !tt.HasText("当前仅导入本机记录") {
+		t.Fatal("missing offline import scope")
+	}
+	a.user, a.team = object{"id": "admin", "role": "admin"}, object{"id": "team"}
+	tt.Frame()
+	if !tt.HasText("当前账号在本团队的审核草稿") {
+		t.Fatal("missing administrator import scope")
+	}
+	localClick(t, tt, "软件更新")
+	a.updates.info = &UpdateInfo{Version: "1.0", Prepared: true}
+	tt.Frame()
+	if !tt.HasText("立即重启") {
+		t.Fatal("model load failure blocked updates")
+	}
+	a.busy = "处理中"
+	tt.Frame()
+	_ = tt.Click("本机模型")
+	tt.Key(0, ui.KeyEscape)
+	a.busy = ""
+	tt.Frame()
+	if a.local.panel != localConfigPanel || !tt.HasText("立即重启") {
+		t.Fatal("busy settings should not switch or close", a.local.panel, tt.Texts())
+	}
+}
+
 func TestNativeLocalCopySelection(t *testing.T) {
 	var f localStorageForm
 	f.set(NonokaStorageView{Slots: []NonokaStorageItem{

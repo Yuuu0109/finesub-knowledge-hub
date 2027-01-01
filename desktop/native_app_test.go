@@ -378,10 +378,14 @@ func TestNativeShellAndTeamRelease(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	saveNativeImage(t, tt, "home")
-	if err := tt.Click("本机配置"); err != nil || !tt.HasText("检查更新") {
+	if err := tt.Click("本机配置"); err != nil || !tt.HasText("模型提供方") || tt.HasText("检查更新") {
 		t.Fatal(err, tt.Texts())
 	}
 	saveNativeImage(t, tt, "config")
+	localClick(t, tt, "软件更新")
+	if !tt.HasText("检查更新") || tt.HasText("保存配置") {
+		t.Fatal(tt.Texts())
+	}
 	tt.Key(0, ui.KeyEscape)
 	if a.local.panel != "" {
 		t.Fatal(a.local.panel)

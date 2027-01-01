@@ -56,9 +56,11 @@ func TestNativeFontLicense(t *testing.T) {
 	}) {
 		t.Fatal("missing embedded copyright or license")
 	}
-	tt.Key(0, ui.KeyEscape)
-	if tt.HasText("JetBrains Mono NL 字体许可") || a.local.panel != localConfigPanel ||
-		!tt.HasText("保存配置") || a.local.config.input.Model != "draft" {
-		t.Fatal("closing the license should return to the unchanged settings")
+	if tt.HasText("保存配置") || tt.HasText("检查更新") {
+		t.Fatal("the license should have its own page")
+	}
+	localClick(t, tt, "本机模型")
+	if tt.HasText("SIL OPEN FONT LICENSE") || !tt.HasText("保存配置") || a.local.config.input.Model != "draft" {
+		t.Fatal("switching back should restore the unchanged model form")
 	}
 }

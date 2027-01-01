@@ -56,9 +56,6 @@ func (a *nativeApp) resumePage() {
 }
 func (a *nativeApp) checkUpdate(startup bool) {
 	u := &a.updates
-	if !startup {
-		u.open = true
-	}
 	if u.checking || u.installing || u.info != nil && u.info.Prepared {
 		return
 	}
@@ -135,6 +132,30 @@ func (a *nativeApp) routeForRestart() resumeRoute {
 	}
 	return r
 }
+
+// Settings and the title-bar notification share the same update state.
+// Checking from settings must not open another dialog.
+func (a *nativeApp) viewConfigUpdate(c *ui.Context) {
+	ui.Column(c).FillWidth().Grow(1).Center().Gap(12).Children(func() {
+		if logoErr == nil {
+			ui.Image(c, logo).Size(64, 64).Shrink(0)
+		}
+		heading(c, appName)
+		muted(c, "当前版本  "+version)
+		a.updateStatus(c)
+		u := &a.updates
+		if !u.checking && !u.installing {
+			ui.Row(c).Shrink(0).Gap(8).Children(func() {
+				// A startup result can be cached. Keep a manual refresh available.
+				if u.info != nil && !u.info.Prepared && action(c, "重新检查") {
+					a.checkUpdate(false)
+				}
+				a.updateAction(c, "检查更新")
+			})
+		}
+	})
+}
+
 func (a *nativeApp) viewUpdate(c *ui.Context) {
 	u := &a.updates
 	if !u.open {
@@ -146,24 +167,7 @@ func (a *nativeApp) viewUpdate(c *ui.Context) {
 	}
 	nativeDialog(c, "桌面更新", 500, close, func() {
 		muted(c, "当前版本  "+version)
-		switch {
-		case u.checking:
-			paragraph(c, "正在检查更新…")
-		case u.installing:
-			text := fmt.Sprintf("已下载 %.1f MB", float64(u.progress.Downloaded)/(1<<20))
-			if u.progress.Total > 0 {
-				text += fmt.Sprintf(" / %.1f MB", float64(u.progress.Total)/(1<<20))
-			}
-			paragraph(c, text)
-		case u.info != nil && u.info.Prepared:
-			paragraph(c, "已安装 "+u.info.Version+"，重启生效。关闭此窗口不会撤销安装。")
-		case u.info != nil:
-			heading(c, "新版本  "+u.info.Version)
-			ui.Scroll(c).MaxHeight(260).Shrink(1).Children(func() { paragraph(c, u.info.Notes) })
-			muted(c, "下载完成后将校验签名并替换当前程序。")
-		default:
-			paragraph(c, u.message)
-		}
+		a.updateStatus(c)
 		if u.installing {
 			return
 		}
@@ -172,21 +176,53 @@ func (a *nativeApp) viewUpdate(c *ui.Context) {
 			if action(c, "关闭") {
 				u.open = false
 			}
-			switch {
-			case u.checking:
-			case u.info == nil:
-				if primary(c, "重新检查") {
-					a.checkUpdate(false)
-				}
-			case u.info.Prepared:
-				if primary(c, "立即重启") {
-					a.restartUpdated()
-				}
-			default:
-				if primary(c, "下载并安装") {
-					a.installUpdate()
-				}
-			}
+			a.updateAction(c, "重新检查")
 		})
 	})
+}
+
+func (a *nativeApp) updateStatus(c *ui.Context) {
+	u := &a.updates
+	switch {
+	case u.checking:
+		ui.Text(c, "正在检查更新…")
+	case u.installing:
+		text := fmt.Sprintf("已下载 %.1f MB", float64(u.progress.Downloaded)/(1<<20))
+		if u.progress.Total > 0 {
+			text += fmt.Sprintf(" / %.1f MB", float64(u.progress.Total)/(1<<20))
+		}
+		ui.Text(c, text)
+	case u.info != nil && u.info.Prepared:
+		ui.Text(c, "已安装 "+u.info.Version+"，重启生效。关闭此窗口不会撤销安装。")
+	case u.info != nil:
+		heading(c, "新版本  "+u.info.Version)
+		if u.info.Notes != "" {
+			localPanelBody(c).FillWidth().MaxHeight(260).Children(func() { paragraph(c, u.info.Notes) })
+		}
+		muted(c, "下载完成后将校验签名并替换当前程序。")
+	case u.message != "":
+		ui.Scroll(c).MaxHeight(160).Shrink(1).Children(func() {
+			ui.Text(c, u.message).Selectable()
+		})
+	}
+}
+
+func (a *nativeApp) updateAction(c *ui.Context, checkLabel string) {
+	u := &a.updates
+	switch {
+	case u.checking || u.installing:
+		return
+	case u.info == nil:
+		if primary(c, checkLabel) {
+			a.checkUpdate(false)
+		}
+	case u.info.Prepared:
+		if primary(c, "立即重启") {
+			a.restartUpdated()
+		}
+	default:
+		if primary(c, "下载并安装") {
+			a.installUpdate()
+		}
+	}
 }

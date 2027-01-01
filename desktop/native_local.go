@@ -8,16 +8,17 @@ import (
 )
 
 type localState struct {
-	status   NonokaStatusView
-	loaded   bool
-	notice   string
-	archived bool
-	panel    string
-	config   localModelForm
-	storage  localStorageForm
-	extract  localExtractForm
-	merge    localMergeForm
-	archive  localArchiveForm
+	status    NonokaStatusView
+	loaded    bool
+	notice    string
+	archived  bool
+	panel     string
+	configTab int
+	config    localModelForm
+	storage   localStorageForm
+	extract   localExtractForm
+	merge     localMergeForm
+	archive   localArchiveForm
 }
 
 const (
@@ -253,6 +254,7 @@ func (a *nativeApp) closeLocalOverlay() {
 	l.extract = localExtractForm{}
 	l.archive = localArchiveForm{}
 	l.storage = localStorageForm{}
+	l.configTab = 0
 	l.config = localModelForm{}
 }
 
@@ -285,7 +287,7 @@ func (a *nativeApp) viewLocalOverlay(c *ui.Context) {
 			case localArchivePanel:
 				a.viewLocalArchives(c)
 			case localConfigPanel:
-				a.viewLocalModelForm(c)
+				a.localConfigPages(c)
 			}
 		})
 	})

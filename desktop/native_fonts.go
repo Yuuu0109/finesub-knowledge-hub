@@ -27,17 +27,13 @@ func init() {
 	}
 }
 
-func fontLicenseButton(c *ui.Context) {
-	button := flatButton(c, "字体许可").Height(32).Padding(0, 8).Children(func() {
-		muted(c, "字体许可")
+func viewFontLicense(c *ui.Context) {
+	localPanelBar(c, func() {
+		heading(c, "JetBrains Mono NL")
+		ui.Spacer(c)
+		muted(c, "Regular · SemiBold")
 	})
-	open := ui.Local(button, "license", func() bool { return false })
-	if button.Clicked() {
-		*open = true
-	}
-	if *open {
-		nativeDialog(c, "JetBrains Mono NL 字体许可", 620, func() { *open = false }, func() {
-			localPanelBody(c).MaxHeight(420).Children(func() { paragraph(c, monoLicense) })
-		})
-	}
+	localPanelBody(c).Grow(1).Label("字体许可正文").Children(func() {
+		paragraph(c, monoLicense)
+	})
 }
