@@ -12,7 +12,7 @@ import StructuredPushSummary from "../components/StructuredPushSummary.vue";
 import { nextParams, queueParams, readDraft, writeDraft, removeDraft } from "../workflow";
 
 const props = defineProps<{ entryId: string; queueQuery?: string }>();
-const { user, go, toast, refresh } = useApp();
+const { user, team, go, toast, refresh } = useApp();
 
 const detail = ref<Detail | null>(null),
   loading = ref(true),
@@ -46,9 +46,14 @@ const currentNotes = computed(
 const latestDecision = computed(() =>
   detail.value?.decisions.find((d) => d.revision_id === detail.value?.entry.id),
 );
-const editDraftKey = computed(() =>
-  scopedDraftKey(`finesub-edit:${user.value?.id}:${props.entryId}`),
-);
+// This view is keyed by session and entry. Pending writes belong to that
+// original session even if the parent is switching teams when we unmount.
+const draftSuffix = `${user.value?.id}:${props.entryId}`;
+const legacyDraftKey = scopedDraftKey(`finesub-edit:${draftSuffix}`);
+const editDraftKey = team.value
+  ? scopedDraftKey(`finesub-edit:${team.value.id}:${draftSuffix}`)
+  : legacyDraftKey;
+type EditDraft = { content: string; baseRevision: string; source: string; deleteEntry: boolean };
 const editStale = computed(() => editBaseRevision.value !== detail.value?.entry.id);
 const editDirty = computed(
   () =>
@@ -89,11 +94,7 @@ function flushDrafts() {
   pendingDrafts.clear();
   for (const [key, value] of queued) if (!writeNow(key, value)) draftWarning.value = true;
 }
-function persist(key: string, value: unknown, immediate = false) {
-  if (immediate) {
-    if (!writeNow(key, value)) draftWarning.value = true;
-    return;
-  }
+function persist(key: string, value: unknown) {
   pendingDrafts.set(key, value);
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(flushDrafts, 400);
@@ -117,7 +118,7 @@ function discardEdit() {
   editSource.value = detail.value.entry.source;
   editBaseRevision.value = detail.value.entry.id;
   deleteEntry.value = detail.value.entry.operation === "delete";
-  dropDraft(editDraftKey.value);
+  dropDraft(editDraftKey);
   setTimeout(() => (restoring = false), 0);
 }
 
@@ -144,16 +145,19 @@ async function load(version = "") {
     editBaseRevision.value = d.entry.id;
     editSource.value = d.entry.source;
     deleteEntry.value = d.entry.operation === "delete";
-    const saved =
-      d.entry.id === d.entry.current_revision
-        ? readDraft<{ content: string; baseRevision: string; source: string; deleteEntry: boolean }>(editDraftKey.value)
-        : null;
+    // A remembered member may have been an administrator. Only restore
+    // their draft once they can edit this globally unique entry again.
+    const canRestore = admin.value && d.entry.id === d.entry.current_revision;
+    const current = canRestore ? readDraft<EditDraft>(editDraftKey) : null;
+    const saved = current ?? (canRestore && editDraftKey !== legacyDraftKey
+      ? readDraft<EditDraft>(legacyDraftKey) : null);
     if (saved && typeof saved.content === "string" && typeof saved.source === "string") {
       editContent.value = saved.content;
       editBaseRevision.value = saved.baseRevision || d.entry.id;
       editSource.value = saved.source;
       deleteEntry.value = !!saved.deleteEntry;
-      persist(editDraftKey.value, saved, true);
+      if (!writeNow(editDraftKey, saved)) draftWarning.value = true;
+      else if (!current) removeDraft(legacyDraftKey);
     }
     decisionReason.value = "";
     commentBody.value = "";
@@ -167,7 +171,7 @@ async function load(version = "") {
 
 watch([editContent, editSource, deleteEntry, editBaseRevision], () => {
   if (!restoring && detail.value && isCurrent.value) {
-    persist(editDraftKey.value, {
+    persist(editDraftKey, {
       content: editContent.value,
       baseRevision: editBaseRevision.value,
       source: editSource.value,
@@ -213,7 +217,7 @@ function saveRevision() {
       source: editSource.value,
       operation: deleteEntry.value ? "delete" : "upsert",
     });
-    dropDraft(editDraftKey.value);
+    dropDraft(editDraftKey);
     tab.value = "diff";
     await load();
     toast("新版本已保存");
@@ -273,7 +277,7 @@ function beforeUpdate(event: Event) {
     return;
   }
   if (!detail.value || !editDirty.value) return;
-  const editOk = writeNow(editDraftKey.value, {
+  const editOk = writeNow(editDraftKey, {
     content: editContent.value,
     source: editSource.value,
     baseRevision: editBaseRevision.value,
@@ -376,7 +380,7 @@ onUnmounted(() => {
           </span>
         </div>
 
-        <div v-if="editDirty && tab !== 'edit'" class="draft-banner">
+        <div v-if="admin && editDirty && tab !== 'edit'" class="draft-banner">
           <span>修改未保存</span>
           <button class="text-button" @click="tab = 'edit'">继续编辑</button>
         </div>

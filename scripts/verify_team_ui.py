@@ -28,7 +28,7 @@ import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST = ROOT / 'frontend' / 'dist'
+DIST = ROOT / (os.getenv('FRONTEND_DIST') or 'frontend/dist')
 PROFILE = 'finesub-0.10.0'
 GATE = secrets.token_urlsafe(20)
 ADMIN = secrets.token_urlsafe(20)
@@ -107,8 +107,10 @@ def button(page, label):
 def sign_in(page, origin):
     page.goto(origin, wait_until='domcontentloaded')
     button(page.locator('.desktop-connected .topbar'), '登录').click()
-    page.locator('#access-passphrase').fill(GATE)
-    button(page.locator('.account-login'), '登录').click()
+    login = page.get_by_role('dialog', name='登录', exact=True)
+    button(login, '团队口令').click()
+    login.get_by_label('访问口令', exact=True).fill(GATE)
+    button(login, '登录').click()
     expect(page.locator('.desktop-bar .server-status')).to_be_visible()
     navigate(page, '团队知识库')
     expect(page.get_by_role('heading', name='知识条目')).to_be_visible()
@@ -532,7 +534,7 @@ def main():
     parser.add_argument('--screenshots', action='store_true')
     args = parser.parse_args()
     if not (DIST / 'index.html').is_file():
-        parser.error('Build frontend/dist first')
+        parser.error(f'Build {DIST} first')
     captures = None
     if args.screenshots:
         output = ROOT / 'test-results'

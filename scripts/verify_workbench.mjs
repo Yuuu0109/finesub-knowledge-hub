@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { checkCompactActions, checkNumericFont } from './ui_assertions.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const root = resolve(import.meta.dirname, '..'), dist = join(root, 'frontend/dist');
+const root = resolve(import.meta.dirname, '..'), dist = resolve(root, process.env.FRONTEND_DIST || 'frontend/dist');
 await mkdir(join(root, 'test-results'), { recursive: true });
 const evidence = await mkdtemp(join(root, 'test-results', 'workbench-'));
 const server = createServer();
@@ -85,6 +85,7 @@ try {
   page.on('response', r => { if (r.url().includes('/api/')) responses.push([r.status(), r.url()]); });
   await page.goto(base);
   await button('登录').click();
+  await button('团队口令').click();
   await page.getByLabel('访问口令', { exact: true }).waitFor();
   await capture('login-desktop.png');
   await page.getByLabel('访问口令', { exact: true }).fill(passphrase);
@@ -140,9 +141,25 @@ try {
   await button('编辑').click();
   assert.match(await page.getByLabel('Markdown 正文').inputValue(), /草稿来源补充/);
   assert.equal(await button('通过').isDisabled(), true);
+  // Recreate the previous desktop version's draft for this same account.
+  const entryId = firstUrl.match(/review\/([^?]+)/)[1];
+  const before = await (await context.request.get(base + '/api/auth/me')).json();
+  const suffix = `:${before.user.id}:${entryId}`;
+  const keys = await page.evaluate(({ team, suffix }) => {
+    const scoped = Object.keys(localStorage).find(key => key.endsWith(`:finesub-edit:${team}${suffix}`));
+    if (!scoped) throw new Error('未找到团队草稿');
+    const legacy = scoped.replace(`:finesub-edit:${team}${suffix}`, `:finesub-edit${suffix}`);
+    localStorage.setItem(legacy, localStorage.getItem(scoped));
+    localStorage.removeItem(scoped);
+    return { scoped, legacy };
+  }, { team: before.team.id, suffix });
+  await reloadAsAdmin();
+  await button('编辑').click();
+  assert.match(await page.getByLabel('Markdown 正文').inputValue(), /草稿来源补充/);
+  assert.ok(await page.evaluate(({ scoped, legacy }) => !!localStorage.getItem(scoped) && !localStorage.getItem(legacy), keys));
+  checks.push('旧版草稿恢复并迁移至对应团队、账号和词条');
   // Simulate another administrator revising while this editor holds an older draft.
   const me = await (await context.request.get(base + '/api/auth/me')).json();
-  const entryId = firstUrl.match(/review\/([^?]+)/)[1];
   const detail = await (await context.request.get(base + '/api/entries/' + entryId)).json();
   const concurrent = await context.request.post(base + '/api/entries/' + entryId + '/revisions', { headers: { 'X-CSRF-Token': me.csrf }, data: { base_revision: detail.entry.id, content: document(firstTitle.trim()) + '\n- 并行修订。\n', source: '并行管理员' } });
   assert.equal(concurrent.status(), 200);

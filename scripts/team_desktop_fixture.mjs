@@ -32,6 +32,8 @@ function upload(contents) {
 async function checkDesktop({origin, gate, doc}) {
   await waitFor(() => $(".desktop-connected .topbar"), "home");
   click("登录");
+  const login = await waitFor(() => $('.account-login [aria-label="登录方式"]'), "login methods");
+  click("团队口令", login);
   const access = await waitFor(() => $("#access-passphrase"), "access");
   if (!$(".desktop-connected") || localStorage.getItem("finesub-review.server") ||
       $(".desktop-bar .server-switch, .entry-server") || document.body.innerHTML.includes(new URL(origin).host))

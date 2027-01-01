@@ -17,9 +17,23 @@ export type TeamInfo = {
   latest_release?: string | null;
   active?: boolean;
   access_configured?: boolean;
+  can_manage?: boolean;
   admin_ids?: string[];
   current?: boolean;
 };
+export type Identity = {
+  user: User;
+  csrf: string;
+  account?: boolean;
+  team?: TeamInfo | null;
+  teams?: TeamInfo[];
+};
+export type AccountInput = { username: string; password: string; name: string };
+type Credentials = Pick<AccountInput, "username" | "password">;
+export type LoginInput =
+  | { mode: "account" | "admin"; credentials: Credentials }
+  | { mode: "register"; credentials: AccountInput & { invite?: string } }
+  | { mode: "legacy"; passphrase: string; team: string; admin?: Credentials };
 export type MergeSession = {
   id: string;
   team_id: string;
@@ -193,6 +207,11 @@ export type Notice = {
   created_at: string;
 };
 export let csrf = "";
+let sessionRequests = new AbortController();
+export function cancelSessionRequests() {
+  sessionRequests.abort(new DOMException("", "AbortError"));
+  sessionRequests = new AbortController();
+}
 export const setCsrf = (token: string) => {
   csrf = token;
 };
@@ -206,12 +225,12 @@ export async function apiResponse(
   if (options.body && !(options.body instanceof FormData))
     headers["Content-Type"] = "application/json";
   if (csrf) headers["X-CSRF-Token"] = csrf;
-  const result = await request(path, {
-    ...options,
-    headers,
-  });
+  const session = sessionRequests.signal;
+  const signal = AbortSignal.any([session, options.signal ?? AbortSignal.timeout(120_000)]);
+  const result = await request(path, { ...options, headers, signal }).finally(() => session.throwIfAborted());
   if (!result.ok) {
     const body = await result.json().catch(() => ({}));
+    session.throwIfAborted();
     const detail =
       typeof body.detail === "string"
         ? body.detail
@@ -220,14 +239,12 @@ export async function apiResponse(
               .map((x: any) => `${x.loc?.slice(1).join(".")}: ${x.msg}`)
               .join("；")
           : "请求失败，请稍后重试";
-    if (
-      (result.status === 401 &&
-        !["/auth/login", "/auth/enter"].includes(path)) ||
-      (result.status === 403 &&
-        typeof detail === "string" &&
-        detail.startsWith("会话校验失败"))
-    )
-      window.dispatchEvent(new Event("session-expired"));
+    if (!["/auth/login", "/auth/enter", "/auth/register", "/auth/sign-in"].includes(path)) {
+      if (result.status === 401 || (result.status === 403 && detail.startsWith("会话校验失败")))
+        window.dispatchEvent(new Event("session-expired"));
+      else if (result.status === 403 || result.status === 409)
+        window.dispatchEvent(new Event("session-check"));
+    }
     const error = new Error(redactDefaultServer(detail)) as Error & { status?: number };
     error.status = result.status;
     throw error;
@@ -235,7 +252,10 @@ export async function apiResponse(
   return result;
 }
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
-  return (await apiResponse(path, options)).json();
+  // MyGo can complete a request after an abort, including while decoding its body.
+  const session = sessionRequests.signal;
+  const response = await apiResponse(path, options);
+  return response.json().finally(() => session.throwIfAborted());
 }
 export const post = <T = any>(path: string, data: unknown = {}) =>
   api<T>(path, { method: "POST", body: JSON.stringify(data) });
