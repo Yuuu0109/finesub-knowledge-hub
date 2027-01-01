@@ -295,34 +295,51 @@ func TestNativeShellLayout(t *testing.T) {
 				}
 				return r
 			}
-			for _, text := range []string{"本机配置", "管理员登录", "查看通知", "合并知识库", "更多知识库操作", "切换到 " + copyName} {
+			for _, text := range []string{"合并知识库", "更多知识库操作", "切换到 " + copyName} {
 				bounds(text)
 			}
-			checkSidebar := func(admin bool) {
+			checkSidebar := func(management, exit string) {
 				t.Helper()
 				last := bounds("共享与同步")
 				team := bounds("切换团队")
 				account := bounds("账号设置")
-				if last.Y+last.H > team.Y || team.X != last.X || team.W != last.W || team.Y+team.H > account.Y {
-					t.Fatal("侧栏导航、团队和账号应依次排列", last, team, account)
+				rows := []string{"切换团队"}
+				if management != "" {
+					rows = append(rows, management)
 				}
-				exit := "退出账号"
-				if admin {
-					exit = "退出管理员登录"
-					settings := bounds("管理设置")
-					if settings.X != team.X || settings.W != team.W || settings.Y < team.Y+team.H || settings.Y+settings.H > account.Y {
-						t.Fatal("管理设置应在团队与账号之间", team, settings, account)
+				for _, label := range []string{"管理员登录", "管理设置"} {
+					if _, found := tt.Find(label); found != (label == management) {
+						t.Fatalf("管理入口与权限不符，应显示 %q，实际 %q 可见 %v", management, label, found)
 					}
-				} else if _, ok := tt.Find("管理设置"); ok {
-					t.Fatal("未确认管理权限时不应出现管理设置")
+				}
+				for _, label := range append(rows, "本机配置") {
+					row := bounds(label)
+					if row.X != last.X || row.W != last.W || row.Y < last.Y+last.H || row.Y+row.H > account.Y {
+						t.Fatalf("%s 未与左下角导航对齐或发生重叠：%+v %+v %+v", label, last, row, account)
+					}
+					last = row
 				}
 				out := bounds(exit)
 				if account.X != team.X || account.Y < float32(h)-80 || account.X+account.W > out.X || out.X+out.W > team.X+team.W+1 || out.Y < account.Y || out.Y+out.H > account.Y+account.H {
 					t.Fatal("账号和退出按钮应并排显示在左下角", account, out)
 				}
 			}
-			checkSidebar(false)
+			checkSidebar("管理员登录", "退出账号")
+			localClick(t, tt, "管理员登录")
+			if !a.account.loginOpen || !tt.HasText("管理员账号") || tt.HasText("注册账号") || a.route != "local" {
+				t.Fatal("应在原页面确认管理员身份", tt.Texts())
+			}
+			tt.Key(0, ui.KeyEscape)
+			if a.account.loginOpen || a.admin() || a.route != "local" {
+				t.Fatal("取消管理员登录不应改变权限或页面")
+			}
+			a.team["can_manage"] = false
+			tt.Frame()
+			checkSidebar("", "退出账号")
 			search, shortcut := bounds("搜索知识库"), bounds("Ctrl K")
+			if bell := bounds("查看通知"); search.X+search.W > bell.X || bell.Y < 42 || bell.Y+bell.H > 104 {
+				t.Fatal("搜索框与通知应并排显示在顶栏", search, bell)
+			}
 			if shortcut.X < search.X || shortcut.X+shortcut.W > search.X+search.W || shortcut.Y < search.Y || shortcut.Y+shortcut.H > search.Y+search.H {
 				t.Fatal("快捷键提示应在搜索框内", search, shortcut)
 			}
@@ -334,9 +351,10 @@ func TestNativeShellLayout(t *testing.T) {
 			if err := tt.Click("账号设置"); err != nil || a.route != "account" {
 				t.Fatalf("personal settings %s %v", a.route, err)
 			}
+			a.team["can_manage"] = true
 			a.user["role"] = "admin"
 			tt.Frame()
-			checkSidebar(true)
+			checkSidebar("管理设置", "退出管理员登录")
 			if err := tt.Click("管理设置"); err != nil || a.route != "settings" || a.account.tab != "knowledge" {
 				t.Fatalf("管理设置 %s %v", a.route, err)
 			}
@@ -352,13 +370,31 @@ func TestNativeSidebarWithoutTeam(t *testing.T) {
 	a.local.loaded = true
 	a.account.ready, a.account.initialized = true, true
 	tt := ui.NewTester(a.view, 900, 640)
-	for _, label := range []string{"加入团队", "管理设置", "账号设置", "退出账号"} {
+	for _, label := range []string{"加入团队", "管理员登录", "管理设置", "账号设置", "退出账号", "查看通知"} {
 		if _, ok := tt.Find(label); ok {
 			t.Fatalf("未登录时出现了 %s", label)
 		}
 	}
+	nav := reviewVisible(t, tt, "编辑知识库")
+	config := reviewVisible(t, tt, "本机配置")
+	login := reviewVisible(t, tt, "登录")
+	if config.X != nav.X || config.W != nav.W || login.X != nav.X || login.W != nav.W ||
+		nav.Y+nav.H > config.Y || config.Y+config.H > login.Y || login.Y < 640-80 {
+		t.Fatal("本机配置与登录应依次排列在侧栏左下角", nav, config, login)
+	}
+	localClick(t, tt, "登录")
+	if !a.account.loginOpen || !tt.HasText("账号登录") || !tt.HasText("注册账号") || a.route != "local" {
+		t.Fatal("登录应在当前页面打开账号弹窗", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	if a.account.loginOpen || a.user != nil || a.route != "local" {
+		t.Fatal("关闭登录弹窗后应保持未登录状态")
+	}
 	a.user = object{"role": "member", "username": "reader"}
 	tt.Frame()
+	if _, ok := tt.Find("登录"); ok {
+		t.Fatal("登录后应以账号入口替换登录按钮")
+	}
 	if _, ok := tt.Find("管理设置"); ok || !tt.HasText("个人账号") || !tt.HasText("reader") {
 		t.Fatal("未加入团队时应显示个人账号", tt.Texts())
 	}

@@ -83,20 +83,38 @@ func (a *nativeApp) checkUpdate(startup bool) {
 		})
 	}()
 }
-func (a *nativeApp) updateLabel() string {
+
+func (a *nativeApp) sidebarUpdate(c *ui.Context) {
 	u := &a.updates
-	if u.installing {
-		return "正在安装"
-	}
-	if u.info != nil && u.info.Prepared {
-		return "重启生效"
-	}
-	return "发现新版本"
-}
-func (a *nativeApp) installUpdate() {
-	u := &a.updates
-	if u.info == nil || u.checking || u.installing || !a.canLeave() {
+	if u.info == nil {
 		return
+	}
+	icon, label, hint := "download", "发现新版本", "下载并安装 "+u.info.Version
+	switch {
+	case u.installing:
+		label, hint = "正在安装", "正在安装 "+u.info.Version
+	case u.info.Prepared:
+		icon, label, hint = "rotate-cw", "重启生效", "重启以应用 "+u.info.Version
+	}
+	primaryButton(c, "").Label(label).Tooltip(hint).Size(34, 34).Radius(17).Padding(0).Center().Shrink(0).
+		Disabled(a.busy != "" || u.checking || u.installing).
+		Children(func() { symbol(c, icon, 18) }).
+		OnClick(func() {
+			if u.info != nil && u.info.Prepared {
+				a.restartUpdated()
+			} else {
+				a.installUpdate(true)
+			}
+		})
+}
+
+func (a *nativeApp) installUpdate(showDialog bool) {
+	u := &a.updates
+	if u.info == nil || u.info.Prepared || u.checking || u.installing || !a.canLeave() {
+		return
+	}
+	if showDialog {
+		u.open = true
 	}
 	version := u.info.Version
 	u.installing = true
@@ -133,7 +151,7 @@ func (a *nativeApp) routeForRestart() resumeRoute {
 	return r
 }
 
-// About shares update state with the title-bar notification and shows
+// About shares update state with the sidebar notification and shows
 // check results inline.
 func (a *nativeApp) viewAbout(c *ui.Context) {
 	const projectURL = "https://github.com/Yuuu0109/finesub-knowledge-hub"
@@ -190,6 +208,7 @@ func (a *nativeApp) updateStatus(c *ui.Context) {
 	case u.checking:
 		ui.Text(c, "正在检查更新…")
 	case u.installing:
+		ui.Text(c, "正在下载并安装 "+u.info.Version)
 		text := fmt.Sprintf("已下载 %.1f MB", float64(u.progress.Downloaded)/(1<<20))
 		if u.progress.Total > 0 {
 			text += fmt.Sprintf(" / %.1f MB", float64(u.progress.Total)/(1<<20))
@@ -225,7 +244,7 @@ func (a *nativeApp) updateAction(c *ui.Context, checkLabel string) {
 		}
 	default:
 		if primary(c, "下载并安装") {
-			a.installUpdate()
+			a.installUpdate(false)
 		}
 	}
 }

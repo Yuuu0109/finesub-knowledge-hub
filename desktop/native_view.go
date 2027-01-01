@@ -100,16 +100,6 @@ func (a *nativeApp) titleBar(c *ui.Context) {
 				ui.Text(c, "已连接").FontSize(12).TextColor(c.Theme().Success).Tooltip(str(a.team, "name"))
 			}
 		})
-		if a.updates.info != nil || a.updates.installing {
-			if action(c, a.updateLabel()) {
-				a.updates.open = true
-			}
-		}
-		flatButton(c, "本机配置").Height(32).Padding(0, 12).Disabled(a.busy != "").Children(func() {
-			symbol(c, "sliders-horizontal", 16)
-			ui.Text(c, "本机配置").FontSize(13)
-		}).OnClick(a.openLocalConfig)
-		ui.Box(c).Width(1).Height(16).Background(c.Theme().Border).Margin(0, 6)
 		maxed := a.win != nil && a.win.IsMaximized()
 		controls := []struct{ title, icon string }{{"最小化", "minus"}, {"最大化", "square"}, {"关闭窗口", "x"}}
 		if maxed {
@@ -153,12 +143,16 @@ func activeSection(route string) string {
 	return route
 }
 func (a *nativeApp) nav(c *ui.Context, route, icon, title string) {
-	b := flatButton(c.Key(route), title).Justify(ui.Start).FillWidth().Height(44).Shrink(0).Padding(0, 14).Gap(10).FontWeight(500)
-	switchTeam := route == "teams" && a.team != nil
+	a.sidebarItem(c, route, icon, title).FillWidth().OnClick(func() { a.goTo(route) })
+}
+
+func (a *nativeApp) sidebarItem(c *ui.Context, key, icon, title string) ui.Element {
+	selected := activeSection(a.route) == key
+	switchTeam := key == "teams" && a.team != nil
+	b := flatButton(c.Key(key), title).Justify(ui.Start).Height(44).Shrink(0).Padding(0, 14).Gap(10).FontWeight(500)
 	if switchTeam {
 		b.Label("切换团队").Tooltip("切换团队 · " + title)
 	}
-	selected := activeSection(a.route) == route
 	if selected {
 		b.Background(paper).Border(1, rule).TextColor(c.Theme().Accent).FontWeight(600)
 	} else if b.Hovered() {
@@ -173,7 +167,8 @@ func (a *nativeApp) nav(c *ui.Context, route, icon, title string) {
 		if switchTeam {
 			ui.Box(c).Size(16, 16).Center().Shrink(0).Children(func() { symbol(c, "arrow-right-left", 16) })
 		}
-	}).OnClick(func() { a.goTo(route) })
+	})
+	return b
 }
 
 func (a *nativeApp) sidebar(c *ui.Context) {
@@ -203,21 +198,37 @@ func (a *nativeApp) sidebar(c *ui.Context) {
 				a.nav(c, "releases", "download", "共享与同步")
 			}
 		})
+		a.sidebarFooter(c)
+	})
+}
+
+func (a *nativeApp) sidebarFooter(c *ui.Context) {
+	ui.Column(c).FillWidth().Shrink(0).Gap(4).Padding(10, 0, 12, 0).Children(func() {
 		if a.user != nil {
-			ui.Column(c).FillWidth().Shrink(0).Gap(5).Padding(16, 0).Children(func() {
-				name := str(a.team, "name")
-				if name == "" {
-					name = "加入团队"
-				}
-				a.nav(c, "teams", "users", name)
-				if a.team != nil && a.admin() {
-					a.nav(c, "settings", "sliders-horizontal", "管理设置")
-				}
-			})
-			ui.Row(c).FillWidth().Height(78).Shrink(0).AlignItems(ui.Center).Gap(4).BorderWidth(1, 0, 0, 0).BorderColor(rule).Children(func() {
-				a.accountButton(c)
-			})
+			name := str(a.team, "name")
+			if name == "" {
+				name = "加入团队"
+			}
+			a.nav(c, "teams", "users", name)
+			if a.team != nil && a.admin() {
+				a.nav(c, "settings", "shield-check", "管理设置")
+			} else if yes(a.team, "can_manage") {
+				a.sidebarItem(c, "admin-login", "shield-check", "管理员登录").
+					FillWidth().OnClick(a.openLogin)
+			}
 		}
+		ui.Row(c.Key("local-settings")).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
+			a.sidebarItem(c, "config", "sliders-horizontal", localConfigPanel).
+				Grow(1).MinWidth(0).Disabled(a.busy != "").OnClick(a.openLocalConfig)
+			a.sidebarUpdate(c)
+		})
+		if a.user == nil {
+			a.sidebarItem(c, "login", "users", "登录").FillWidth().OnClick(a.openLogin)
+			return
+		}
+		ui.Row(c.Key("profile")).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
+			a.accountButton(c)
+		})
 	})
 }
 
@@ -285,14 +296,7 @@ func (a *nativeApp) topBar(c *ui.Context) {
 				a.goTo("quick")
 			}
 		}
-		if a.user == nil {
-			buttonIcon(c, secondaryButton(c, ""), "users", "登录").OnClick(a.openLogin)
-			return
-		}
-		if a.team != nil {
-			if !a.admin() && yes(a.team, "can_manage") && action(c, "管理员登录") {
-				a.openLogin()
-			}
+		if a.user != nil && a.team != nil {
 			if !list && a.route != "local/edit" {
 				size := float32(300)
 				if compact {
@@ -371,6 +375,10 @@ func (a *nativeApp) view(c *ui.Context) {
 				}
 			})
 		})
+	}
+	// The update dialog already blocks input and shows download progress.
+	if a.updates.open && a.updates.installing {
+		return
 	}
 	if a.busy != "" || a.message != "" && time.Now().Before(a.messageUntil) {
 		ui.Overlay(c, func() {
