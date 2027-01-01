@@ -58,7 +58,7 @@ func (a *nativeApp) loadPushEntries() {
 func (a *nativeApp) viewPushPicker(c *ui.Context) {
 	s := &a.ingest.submission
 	bar(c, func() {
-		ui.TextInput(c, &s.filter).Grow(1).Label("搜索可分享词条").Placeholder("搜索词条或分类")
+		textField(c, &s.filter).Grow(1).Label("搜索可分享词条").Placeholder("搜索词条或分类")
 		muted(c, fmt.Sprintf("已选 %d / %d", len(s.picked), len(s.list.Entries)))
 		if action(c, "清空选择") {
 			clear(s.picked)
@@ -157,9 +157,9 @@ func (a *nativeApp) viewReceipts(c *ui.Context) {
 		card(c, func() {
 			message := s.bound[str(row, "id")]
 			bar(c, func() {
-				ingestPath(c, str(row, "path")).Bold()
+				ingestPath(c, str(row, "path")).FontWeight(600)
 				if receiptBindable(row) && message == "" {
-					ui.Button(c, "绑定到本机").OnClick(func() { a.bindReceipt(row) })
+					secondaryButton(c, "绑定到本机").OnClick(func() { a.bindReceipt(row) })
 				}
 			})
 			status := label(str(row, "status"))
@@ -232,7 +232,7 @@ func (a *nativeApp) viewContributionPreview(c *ui.Context) {
 	bar(c, func() {
 		heading(c, "核对差异")
 		ui.Spacer(c)
-		ui.Button(c, "调整提交").OnClick(func() {
+		secondaryButton(c, "调整提交").OnClick(func() {
 			s.preview = nil
 			s.frozen = uploadForm{}
 			s.seed = false
@@ -271,10 +271,10 @@ func (a *nativeApp) viewContributionPreview(c *ui.Context) {
 					for _, row := range diffs {
 						muted(c, str(row, "section"))
 						if old := str(row, "before"); old != "" {
-							ui.Text(c, "− "+old).TextColor(ui.RGB(177, 65, 50)).Selectable()
+							ui.Text(c, "− "+old).TextColor(c.Theme().Danger).Selectable()
 						}
 						if updated := str(row, "after"); updated != "" {
-							ui.Text(c, "+ "+updated).TextColor(ui.RGB(23, 112, 76)).Selectable()
+							ui.Text(c, "+ "+updated).TextColor(c.Theme().Success).Selectable()
 						}
 					}
 				})
@@ -287,7 +287,7 @@ func (a *nativeApp) viewContributionPreview(c *ui.Context) {
 		}
 		ui.Checkbox(c, &s.seed, "我确认历史正式包已经团队审核，接入后免于逐条重审").Disabled(strings.TrimSpace(s.source) == "" || s.uncertain)
 		if s.seed {
-			ui.TextInput(c, &s.checksum).Placeholder("历史发布记录中独立保存的 SHA-256")
+			textField(c, &s.checksum).Placeholder("历史发布记录中独立保存的 SHA-256")
 		}
 	}
 	if s.uncertain {
@@ -310,7 +310,7 @@ func (a *nativeApp) viewContributionPreview(c *ui.Context) {
 				title = "重试原投稿"
 			}
 			disabled := len(s.chosen) == 0 || s.uncertain && s.mode != "local" || s.seed && (len(s.chosen) != len(items) || len(strings.TrimSpace(s.checksum)) != 64)
-			ui.PrimaryButton(c, fmt.Sprintf("%s · %d", title, len(s.chosen))).Disabled(disabled).OnClick(a.submitContribution)
+			primaryButton(c, fmt.Sprintf("%s · %d", title, len(s.chosen))).Disabled(disabled).OnClick(a.submitContribution)
 		})
 	}
 }

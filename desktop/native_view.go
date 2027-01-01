@@ -31,32 +31,16 @@ func symbol(c *ui.Context, name string, size float32) {
 	ui.Icon(c, symbols[name]).FontSize(size)
 }
 
-var (
-	paper        = ui.Hex("#fffefa")
-	sidebarColor = ui.Hex("#f0ece5")
-	rule         = ui.Hex("#e7e1d8")
-	warmTheme    = func() *ui.Theme {
-		t := ui.LightTheme()
-		t.Background, t.Surface, t.SurfaceHover, t.SurfacePressed = ui.Hex("#f6f4f0"), paper, ui.Hex("#eee9e1"), ui.Hex("#e7e1d8")
-		t.Border, t.Text, t.TextMuted = ui.Hex("#d5cabc"), ui.Hex("#2c2824"), ui.Hex("#756a60")
-		t.Accent, t.AccentHover, t.AccentPressed = ui.Hex("#a4551b"), ui.Hex("#884318"), ui.Hex("#743715")
-		t.Selection, t.Focus = ui.RGBA(207, 120, 45, 0.23), ui.RGBA(164, 85, 27, 0.65)
-		t.Danger, t.Warning, t.Success = ui.Hex("#a8271c"), ui.Hex("#8a5a1a"), ui.Hex("#3f6b4f")
-		t.Radius = 8
-		return t
-	}()
-)
-
-func heading(c *ui.Context, s string)      { ui.Text(c, s).FontSize(16).FontWeight(600) }
+func heading(c *ui.Context, s string)      { ui.Text(c, s).Font(displayFont).FontSize(16).FontWeight(600) }
 func muted(c *ui.Context, s string)        { ui.Text(c, s).FontSize(13).TextColor(c.Theme().TextMuted) }
 func paragraph(c *ui.Context, s string)    { ui.Text(c, s).Selectable().FillWidth() }
-func action(c *ui.Context, s string) bool  { return ui.Button(c, s).MinHeight(34).Clicked() }
-func primary(c *ui.Context, s string) bool { return ui.PrimaryButton(c, s).MinHeight(34).Clicked() }
+func action(c *ui.Context, s string) bool  { return secondaryButton(c, s).Clicked() }
+func primary(c *ui.Context, s string) bool { return primaryButton(c, s).Clicked() }
 func bar(c *ui.Context, children func()) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(children)
 }
 func card(c *ui.Context, children func()) {
-	ui.Column(c).FillWidth().Padding(16).Gap(10).Radius(10).Background(paper).Border(1, rule).Children(children)
+	panel(c).FillWidth().Padding(16).Gap(10).Children(children)
 }
 func page(c *ui.Context, children func()) {
 	ui.Scroll(c).FillWidth().Grow(1).Gap(14).Padding(1, 8, 10, 0).Children(children)
@@ -70,8 +54,10 @@ func shellSize(c *ui.Context) (sidebar, inset float32) {
 		return 184, 16
 	case w < 1160:
 		return 196, 20
-	default:
+	case w <= 1250:
 		return 208, 24
+	default:
+		return 224, 24
 	}
 }
 
@@ -82,7 +68,7 @@ func contentWidth(c *ui.Context) float32 {
 }
 
 func sectionTab(c *ui.Context, title string, selected bool) bool {
-	b := flatButton(c, title).Height(34).Padding(0, 12)
+	b := compactControl(flatButton(c, title))
 	if selected {
 		b.Background(paper).Border(1, rule).TextColor(c.Theme().Accent)
 	}
@@ -96,9 +82,11 @@ func sectionTab(c *ui.Context, title string, selected bool) bool {
 }
 
 func flatButton(c *ui.Context, title string) ui.Element {
-	b := ui.ButtonBase(c).Label(title).AlignItems(ui.Center).Radius(7).Gap(9)
-	if b.Hovered() {
-		b.Background(ui.Hex("#e7e1d8"))
+	b := ui.ButtonBase(c).Label(title).AlignItems(ui.Center).Radius(c.Theme().Radius).Gap(9).TextColor(inkSecondary)
+	if b.Pressed() {
+		b.Background(c.Theme().SurfacePressed)
+	} else if b.Hovered() {
+		b.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Text)
 	}
 	return b
 }
@@ -106,10 +94,10 @@ func (a *nativeApp) titleBar(c *ui.Context) {
 	_, inset := shellSize(c)
 	ui.Row(c).Height(42).Shrink(0).FillWidth().AlignItems(ui.Center).Background(sidebarColor).Children(func() {
 		ui.Row(c).Grow(1).MinWidth(0).Height(42).Padding(0, inset).AlignItems(ui.Center).Gap(8).DragWindow().Children(func() {
+			ui.Spacer(c)
 			if a.team != nil {
-				name := str(a.team, "name")
 				ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(c.Theme().Success)
-				ui.Text(c, "已连接  ·  "+name).FontSize(13).TextColor(c.Theme().TextMuted).SingleLine().Shrink(1).Tooltip(name)
+				ui.Text(c, "已连接").FontSize(12).TextColor(c.Theme().Success).Tooltip(str(a.team, "name"))
 			}
 		})
 		if a.updates.info != nil || a.updates.installing {
@@ -165,60 +153,75 @@ func activeSection(route string) string {
 	return route
 }
 func (a *nativeApp) nav(c *ui.Context, route, icon, title string) {
-	b := flatButton(c.Key(route), title).Justify(ui.Start).FillWidth().Height(44).Padding(0, 14).Gap(11)
-	if route == "teams" {
-		b.Tooltip(title)
+	b := flatButton(c.Key(route), title).Justify(ui.Start).FillWidth().Height(44).Shrink(0).Padding(0, 14).Gap(10).FontWeight(500)
+	switchTeam := route == "teams" && a.team != nil
+	if switchTeam {
+		b.Label("切换团队").Tooltip("切换团队 · " + title)
 	}
 	selected := activeSection(a.route) == route
 	if selected {
-		b.Background(paper).Border(1, rule).TextColor(c.Theme().Accent)
+		b.Background(paper).Border(1, rule).TextColor(c.Theme().Accent).FontWeight(600)
+	} else if b.Hovered() {
+		b.Background(paper.Alpha(0.53)).TextColor(c.Theme().Text)
 	}
 	b.Children(func() {
-		ui.Box(c).Size(19, 20).Center().Shrink(0).Children(func() { symbol(c, icon, 19) })
-		t := ui.Text(c, title).SingleLine().Shrink(1)
+		ui.Box(c).Size(20, 20).Center().Shrink(0).Children(func() { symbol(c, icon, 20) })
+		t := ui.Text(c, title).SingleLine().Grow(1).MinWidth(0)
 		if selected {
-			t.FontWeight(600)
+			t.TextColor(c.Theme().AccentPressed)
+		}
+		if switchTeam {
+			ui.Box(c).Size(16, 16).Center().Shrink(0).Children(func() { symbol(c, "arrow-right-left", 16) })
 		}
 	}).OnClick(func() { a.goTo(route) })
 }
 
 func (a *nativeApp) sidebar(c *ui.Context) {
 	width, _ := shellSize(c)
-	ui.Column(c).Width(width).Shrink(0).FillHeight().Padding(0, 12, 14, 12).Background(sidebarColor).Children(func() {
+	inset := float32(12)
+	if width == 224 {
+		inset = 14
+	}
+	ui.Column(c).Width(width).Shrink(0).FillHeight().Padding(0, inset).Background(sidebarColor).BorderWidth(0, 1, 0, 0).BorderColor(rule).Children(func() {
 		ui.Column(c).Height(104).Shrink(0).Justify(ui.Center).DragWindow().Children(func() {
 			flatButton(c, "FineSub Knowledge Hub").Justify(ui.Start).Padding(0, 7).FillWidth().Height(64).Children(func() {
 				if logoErr == nil {
-					ui.Image(c, logo).Size(44, 44).Shrink(0)
+					ui.Image(c, logo).Size(46, 46).Shrink(0)
 				}
 				ui.Column(c).Gap(2).Children(func() {
-					ui.Text(c, "FineSub").Bold().FontSize(18)
+					ui.Text(c, "FineSub").Font(displayFont).FontWeight(600).FontSize(20).TextColor(c.Theme().Text)
 					ui.Text(c, "Knowledge Hub").SingleLine().FontSize(12).TextColor(c.Theme().TextMuted)
 				})
 			}).OnClick(func() { a.goTo("local") })
 		})
-		ui.Scroll(c).FillWidth().Grow(1).Gap(4).Children(func() {
+		ui.Scroll(c).FillWidth().Grow(1).Gap(5).Children(func() {
 			a.nav(c, "local", "monitor", "我的知识库")
 			a.nav(c, "local/edit", "pencil", "编辑知识库")
 			if a.team != nil {
-				ui.Box(c).Height(1).FillWidth().Margin(8, 0).Background(c.Theme().Border)
 				a.nav(c, "entries", "book-open", "团队知识库")
 				a.nav(c, "contribute", "merge", "整理与合并")
 				a.nav(c, "releases", "download", "共享与同步")
 			}
 		})
 		if a.user != nil {
-			ui.Box(c).Height(1).FillWidth().Margin(8, 0).Background(c.Theme().Border)
-			name := str(a.team, "name")
-			if name == "" {
-				name = "加入团队"
-			}
-			a.nav(c, "teams", "arrow-right-left", name)
+			ui.Column(c).FillWidth().Shrink(0).Gap(5).Padding(16, 0).Children(func() {
+				name := str(a.team, "name")
+				if name == "" {
+					name = "加入团队"
+				}
+				a.nav(c, "teams", "users", name)
+				if a.team != nil && a.admin() {
+					a.nav(c, "settings", "sliders-horizontal", "管理设置")
+				}
+			})
+			ui.Row(c).FillWidth().Height(78).Shrink(0).AlignItems(ui.Center).Gap(4).BorderWidth(1, 0, 0, 0).BorderColor(rule).Children(func() {
+				a.accountButton(c)
+			})
 		}
-		ui.Text(c, "v"+version).FontSize(12).TextColor(c.Theme().TextMuted).Padding(8, 14)
 	})
 }
 
-func (a *nativeApp) accountButton(c *ui.Context, compact bool) {
+func (a *nativeApp) accountButton(c *ui.Context) {
 	name := strings.TrimSpace(str(a.user, "name"))
 	if name == "" {
 		name = str(a.user, "username")
@@ -231,20 +234,18 @@ func (a *nativeApp) accountButton(c *ui.Context, compact bool) {
 	if a.team != nil {
 		role = accountRole(a.user)
 	}
-	width := float32(150)
-	if compact {
-		width = 125
-	}
-	b := flatButton(c, "账号设置").Tooltip("账号设置 · "+name).MaxWidth(width).Height(46).Gap(8).Padding(0, 6)
+	b := flatButton(c, "账号设置").Tooltip("账号设置 · "+name).Grow(1).MinWidth(0).Height(54).Gap(10).Padding(0, 4)
 	if a.route == "account" {
-		b.Background(c.Theme().SurfaceHover)
+		b.Background(paper).Border(1, rule)
+	} else if b.Hovered() {
+		b.Background(paper.Alpha(0.53))
 	}
 	b.Children(func() {
-		ui.Box(c).Size(32, 32).Shrink(0).Radius(16).Center().Background(ui.Hex("#f8e8d8")).Children(func() {
-			ui.Text(c, strings.ToUpper(string(initial))).FontSize(15).Bold().TextColor(c.Theme().Accent)
+		ui.Box(c).Size(34, 34).Shrink(0).Radius(17).Center().Background(avatarColor).Children(func() {
+			ui.Text(c, strings.ToUpper(string(initial))).FontSize(14).FontWeight(600).TextColor(c.Theme().AccentHover)
 		})
-		ui.Column(c).Gap(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, name).FontWeight(600).SingleLine()
+		ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+			ui.Text(c, name).FontSize(13).FontWeight(600).TextColor(c.Theme().Text).SingleLine()
 			ui.Text(c, role).FontSize(12).TextColor(c.Theme().TextMuted).SingleLine()
 		})
 	}).OnClick(func() { a.goTo("account") })
@@ -252,24 +253,21 @@ func (a *nativeApp) accountButton(c *ui.Context, compact bool) {
 	if a.admin() {
 		title = "退出管理员登录"
 	}
-	flatButton(c, title).Tooltip(title).Size(32, 34).Center().Children(func() { symbol(c, "log-out", 17) }).OnClick(a.signOut)
+	flatButton(c, title).Tooltip(title).Size(34, 34).Shrink(0).Center().TextColor(c.Theme().TextMuted).Children(func() { symbol(c, "log-out", 17) }).OnClick(a.signOut)
 }
 
 func (a *nativeApp) topBar(c *ui.Context) {
 	a.searchFocused = false
 	_, inset := shellSize(c)
 	compact := contentWidth(c) < 850
-	ui.Row(c).FillWidth().Height(61).Shrink(0).Padding(0, inset).AlignItems(ui.Center).Background(paper).Gap(8).Children(func() {
-		ui.Text(c, routeTitles[a.route]).FontSize(16).FontWeight(600).SingleLine().Shrink(0)
+	ui.Row(c).FillWidth().Height(61).Shrink(0).Padding(0, inset).AlignItems(ui.Center).Background(paper).Gap(12).Children(func() {
+		ui.Text(c, routeTitles[a.route]).FontWeight(500).SingleLine().Shrink(0)
 		if a.route == "local/edit" {
 			a.editorPicker(c)
 		}
 		ui.Spacer(c)
 		if a.user == nil {
-			ui.Button(c, "").Label("登录").Height(34).Gap(7).Children(func() {
-				symbol(c, "users", 16)
-				ui.Text(c, "登录")
-			}).OnClick(a.openLogin)
+			buttonIcon(c, secondaryButton(c, ""), "users", "登录").OnClick(a.openLogin)
 			return
 		}
 		if a.team != nil {
@@ -277,47 +275,44 @@ func (a *nativeApp) topBar(c *ui.Context) {
 				a.openLogin()
 			}
 			if a.route != "entries" && a.route != "mine" && a.route != "local/edit" {
-				size := float32(210)
+				size := float32(300)
 				if compact {
-					size = 158
+					size = 224
 				}
-				input := ui.TextInput(c, &a.search).Placeholder("搜索知识库    Ctrl K").Label("搜索知识库").Width(size).MinWidth(112).Shrink(1)
-				if c.Shortcut(ui.Cmd, ui.KeyK) {
-					input.Focus()
-				}
-				a.searchFocused = input.Focused()
-				if input.Submitted() {
-					a.searchTeam()
-				}
-			}
-			if a.admin() {
-				settings := flatButton(c, "管理设置").Tooltip("管理设置").Height(34).Padding(0, 8).Gap(6)
-				if a.route == "settings" {
-					settings.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Accent)
-				}
-				settings.Children(func() {
-					symbol(c, "shield-check", 18)
-					if !compact {
-						ui.Text(c, "管理设置").FontSize(13)
-					}
-				}).OnClick(func() { a.goTo("settings") })
+				a.teamSearchField(c, size)
 			}
 			flatButton(c, "查看通知").Tooltip("查看通知").Height(34).Padding(0, 6).Gap(4).Children(func() {
 				symbol(c, "bell", 18)
 				if unread := a.unreadCount(); unread > 0 {
-					ui.Text(c, fmt.Sprint(unread)).TextColor(c.Theme().Accent).Bold()
+					ui.Text(c, fmt.Sprint(unread)).TextColor(c.Theme().Accent).FontWeight(600)
 				}
 			}).OnClick(func() { a.goTo("notices") })
-			ui.Box(c).Width(1).Height(22).Background(rule)
 		}
-		a.accountButton(c, compact)
 	})
 	ui.Box(c).Height(1).Shrink(0).FillWidth().Background(rule)
 }
+
+func (a *nativeApp) teamSearchField(c *ui.Context, width float32) {
+	ui.Box(c).Width(width).Height(38).MinWidth(176).Shrink(1).Children(func() {
+		input := textField(c, &a.search).Label("搜索知识库").Placeholder("搜索知识库").Fill().Padding(0, 54, 0, 36)
+		ui.Box(c).Absolute().Left(12).Top(0).Bottom(0).Center().TextColor(c.Theme().TextMuted).PassThrough().Children(func() {
+			symbol(c, "search", 16)
+		})
+		ui.Text(c, "Ctrl K").Absolute().Right(12).Top(8).Height(22).Padding(2, 5).Radius(4).Border(1, rule).FontSize(12).TextColor(c.Theme().TextMuted).PassThrough()
+		if c.Shortcut(ui.Cmd, ui.KeyK) {
+			input.Focus()
+		}
+		a.searchFocused = input.Focused()
+		if input.Submitted() {
+			a.searchTeam()
+		}
+	})
+}
+
 func (a *nativeApp) view(c *ui.Context) {
 	c.SetTheme(warmTheme)
 	_, inset := shellSize(c)
-	ui.Row(c).Fill().Background(warmTheme.Background).Children(func() {
+	ui.Row(c).Fill().Background(warmTheme.Background).FontFeatures("tnum").Children(func() {
 		a.sidebar(c)
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
 			a.titleBar(c)
@@ -348,10 +343,10 @@ func (a *nativeApp) view(c *ui.Context) {
 			ui.Scroll(c).MaxHeight(300).Shrink(1).Children(func() { paragraph(c, ask.body) })
 			bar(c, func() {
 				ui.Spacer(c)
-				if ui.Button(c, "取消").AutoFocus().Clicked() {
+				if standardControl(secondaryButton(c, "取消")).AutoFocus().Clicked() {
 					a.dialog = confirmation{}
 				}
-				if primary(c, "确认") {
+				if standardControl(primaryButton(c, "确认")).Clicked() {
 					a.dialog = confirmation{}
 					ask.yes()
 				}
@@ -384,14 +379,14 @@ func (a *nativeApp) view(c *ui.Context) {
 func nativeDialog(c *ui.Context, title string, width float32, close func(), content func()) {
 	w, h := c.Size()
 	ui.Overlay(c, func() {
-		backdrop := ui.Box(c.Key("dialog:" + title)).Absolute().Left(0).Top(0).Bottom(0).Right(0).Modal().Center().Background(ui.RGBA(44, 40, 36, 0.32))
+		backdrop := ui.Box(c.Key("dialog:" + title)).Absolute().Left(0).Top(0).Bottom(0).Right(0).Modal().Center().Background(c.Theme().Text.Alpha(0.32))
 		if close != nil && backdrop.OverlayShortcut(0, ui.KeyEscape) {
 			close()
 			return
 		}
 		backdrop.Children(func() {
-			ui.Column(c).Role(ui.RoleDialog).Label(title).Padding(22).Gap(16).Width(min(w-48, width)).MaxHeight(h - 48).Background(paper).Radius(16).Children(func() {
-				ui.Text(c, title).FontSize(16).FontWeight(600).SingleLine().Margin(0, 36, 0, 0)
+			ui.Column(c).Role(ui.RoleDialog).Label(title).Padding(22).Gap(16).Width(min(w-48, width)).MaxHeight(h - 48).Background(paper).Radius(18).Children(func() {
+				ui.Text(c, title).Font(displayFont).FontSize(16).FontWeight(600).SingleLine().Margin(0, 36, 0, 0)
 				if close != nil {
 					flatButton(c, "关闭").Tooltip("关闭").Absolute().Top(14).Right(16).Size(36, 36).Center().Children(func() {
 						symbol(c, "x", 18)

@@ -18,8 +18,8 @@ func (a *nativeApp) viewMerge(c *ui.Context) {
 		if ingestCompact(c) {
 			ingestPicker(c, "汇总任务", m.sessions, m.session, a.openMergeSession)
 		}
-		ui.TextInput(c, &m.name).Grow(1).MinWidth(0).Label("任务名称").Placeholder("任务名称")
-		ui.PrimaryButton(c, "新建").Disabled(strings.TrimSpace(m.name) == "").OnClick(func() {
+		textField(c, &m.name).Grow(1).MinWidth(0).Label("任务名称").Placeholder("任务名称")
+		primaryButton(c, "新建").Disabled(strings.TrimSpace(m.name) == "").OnClick(func() {
 			var result object
 			a.post("/merge-sessions", object{"name": strings.TrimSpace(m.name)}, &result, func() {
 				m.name = ""
@@ -73,7 +73,7 @@ func (a *nativeApp) viewMergeSource(c *ui.Context) {
 	running := m.runner.Running && m.runner.SessionID == str(m.session, "id")
 	locked := str(m.session, "status") == "committed"
 	bar(c, func() {
-		ui.Text(c, name).Grow(1).MinWidth(0).SingleLine().Tooltip(name).Bold()
+		ui.Text(c, name).Grow(1).MinWidth(0).SingleLine().Tooltip(name).FontWeight(600)
 		if locked {
 			return
 		}
@@ -88,7 +88,7 @@ func (a *nativeApp) viewMergeSource(c *ui.Context) {
 			})
 		}
 		if len(labels) > 0 {
-			ui.Button(c, "重新整理").Disabled(running).OnClick(func() { a.reindexMerge(false) })
+			secondaryButton(c, "重新整理").Disabled(running).OnClick(func() { a.reindexMerge(false) })
 		}
 	})
 	if len(labels) > 0 {
@@ -101,17 +101,17 @@ func (a *nativeApp) viewMergeSource(c *ui.Context) {
 	if m.file.Name != "" {
 		bar(c, func() {
 			ingestPath(c, m.file.Name)
-			ui.Button(c, "移除").OnClick(m.clearSource)
+			secondaryButton(c, "移除").OnClick(m.clearSource)
 		})
 		bar(c, func() {
-			ui.TextInput(c, &m.label).Grow(1).Placeholder("来源名称").Label("来源名称")
+			textField(c, &m.label).Grow(1).Placeholder("来源名称").Label("来源名称")
 			ingestSelect(c, "资料来源", &m.trust, []string{"member_library", "team_package", "untrusted_external"}, []string{"个人知识库", "团队知识库", "外部资料"})
 		})
 		bar(c, func() {
-			ui.TextInput(c, &m.contributor).Grow(1).Placeholder("提供者（选填）").Label("提供者")
+			textField(c, &m.contributor).Grow(1).Placeholder("提供者（选填）").Label("提供者")
 			ingestCategory(c, &m.category, false)
 		})
-		ui.PrimaryButton(c, "上传到团队").Disabled(running || strings.TrimSpace(m.label) == "").OnClick(func() { a.reindexMerge(true) })
+		primaryButton(c, "上传到团队").Disabled(running || strings.TrimSpace(m.label) == "").OnClick(func() { a.reindexMerge(true) })
 	}
 }
 
@@ -133,20 +133,20 @@ func (a *nativeApp) viewIngestRunner(c *ui.Context) {
 		return
 	}
 	bar(c, func() {
-		ui.Text(c, fmt.Sprintf("本机模型汇总 · 待处理 %d 项", pending)).Bold()
+		ui.Text(c, fmt.Sprintf("本机模型汇总 · 待处理 %d 项", pending)).FontWeight(600)
 		if m.model != "" {
 			ui.Text(c, m.model).Grow(1).MinWidth(0).SingleLine().Tooltip(m.model).FontSize(13).TextColor(c.Theme().TextMuted)
 		} else {
 			ui.Spacer(c)
 		}
-		ui.Button(c, "模型设置").Disabled(state.Running).OnClick(a.openLocalConfig)
+		secondaryButton(c, "模型设置").Disabled(state.Running).OnClick(a.openLocalConfig)
 		if here && state.Running {
-			ui.Button(c, "停止汇总").Disabled(m.stopping).OnClick(func() {
+			secondaryButton(c, "停止汇总").Disabled(m.stopping).OnClick(func() {
 				m.runner = a.svc.StopMergeRunner(a.api.server, state.SessionID, str(a.team, "id"), str(a.user, "id"))
 				m.stopping = true
 			})
 		} else {
-			ui.Button(c, "开始本机汇总").Disabled(pending == 0 || state.Running).OnClick(a.startIngestRunner)
+			secondaryButton(c, "开始本机汇总").Disabled(pending == 0 || state.Running).OnClick(a.startIngestRunner)
 		}
 	})
 	if here {
@@ -188,9 +188,9 @@ func (a *nativeApp) viewMergeControls(c *ui.Context, filtered []object) {
 		if !locked && len(ready) > 0 {
 			done := func() { m.units = nil; a.openMergeSession(str(m.session, "id")) }
 			ui.Spacer(c)
-			ui.Button(c, fmt.Sprintf("提交审核（%d）", len(ready))).OnClick(func() { a.ingestCommit(path, "unit_ids", ready, false, done) })
+			secondaryButton(c, fmt.Sprintf("提交审核（%d）", len(ready))).OnClick(func() { a.ingestCommit(path, "unit_ids", ready, false, done) })
 			if len(direct) > 0 {
-				ui.PrimaryButton(c, fmt.Sprintf("直接入库（%d）", len(direct))).OnClick(func() { a.ingestCommit(path, "unit_ids", direct, true, done) })
+				primaryButton(c, fmt.Sprintf("直接入库（%d）", len(direct))).OnClick(func() { a.ingestCommit(path, "unit_ids", direct, true, done) })
 			}
 		}
 	})
@@ -208,7 +208,7 @@ func (a *nativeApp) viewMergeResult(c *ui.Context, unit object) {
 				ingestCardTitle(c, str(unit, "target_path"), label(str(unit, "bucket"))+" · "+mergeStageLabel(unit))
 			})
 			if !locked && str(unit, "status") != "committed" {
-				ui.Button(c, "查看 / 编辑").OnClick(func() {
+				secondaryButton(c, "查看 / 编辑").OnClick(func() {
 					m.editing = unit
 					m.titles = nil
 					m.draft = str(unit, "final_content")
@@ -217,7 +217,7 @@ func (a *nativeApp) viewMergeResult(c *ui.Context, unit object) {
 					}
 				})
 				if sources := mergeSplitSources(unit); len(sources) > 0 {
-					ui.Button(c, "按来源拆分").OnClick(func() {
+					secondaryButton(c, "按来源拆分").OnClick(func() {
 						m.editing = unit
 						m.titles = map[string]string{}
 						for _, src := range sources {
@@ -226,7 +226,7 @@ func (a *nativeApp) viewMergeResult(c *ui.Context, unit object) {
 					})
 				}
 				if str(unit, "status") != "skipped" {
-					ui.Button(c, "跳过").OnClick(func() { a.resolveMergeUnit(unit, "skip") })
+					secondaryButton(c, "跳过").OnClick(func() { a.resolveMergeUnit(unit, "skip") })
 				}
 			}
 		})
@@ -259,7 +259,7 @@ func mergeConflictOptions(unit object) []object {
 
 func mergeConflicts(c *ui.Context, unit object) {
 	for _, conflict := range mergeConflictOptions(unit) {
-		ui.Text(c, str(conflict, "section")+" · "+str(conflict, "key")).Bold()
+		ui.Text(c, str(conflict, "section")+" · "+str(conflict, "key")).FontWeight(600)
 		ingestMessages(c, conflict)
 		for _, option := range rows(conflict, "options") {
 			paragraph(c, str(option, "body"))
@@ -276,7 +276,7 @@ func (a *nativeApp) viewMergeUnit(c *ui.Context) {
 	m := &a.ingest.merge
 	ingestPanel(c, func() {
 		path := str(m.editing, "target_path")
-		ui.Text(c, path).MaxLines(2).Tooltip(path).Bold()
+		ui.Text(c, path).MaxLines(2).Tooltip(path).FontWeight(600)
 		actionName, button := "edit", "保存并确认"
 		disabled := false
 		if m.titles != nil {
@@ -287,7 +287,7 @@ func (a *nativeApp) viewMergeUnit(c *ui.Context) {
 					id := str(source, "source_id")
 					title := m.titles[id]
 					muted(c, str(source, "code")+" · "+str(source, "label"))
-					if ui.TextInput(c.Key(id), &title).Label(str(source, "label")).Changed() {
+					if textField(c.Key(id), &title).Label(str(source, "label")).Changed() {
 						m.titles[id] = title
 					}
 				}
@@ -306,8 +306,8 @@ func (a *nativeApp) viewMergeUnit(c *ui.Context) {
 		}
 		bar(c, func() {
 			ui.Spacer(c)
-			ui.Button(c, "取消").OnClick(func() { m.editing = nil; m.titles = nil; m.draft = "" })
-			ui.PrimaryButton(c, button).Disabled(disabled).OnClick(func() { a.resolveMergeUnit(m.editing, actionName) })
+			secondaryButton(c, "取消").OnClick(func() { m.editing = nil; m.titles = nil; m.draft = "" })
+			primaryButton(c, button).Disabled(disabled).OnClick(func() { a.resolveMergeUnit(m.editing, actionName) })
 		})
 	})
 }

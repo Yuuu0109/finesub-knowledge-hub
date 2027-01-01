@@ -107,10 +107,10 @@ func (a *nativeApp) viewLocalModelForm(c *ui.Context) {
 	localPanelBar(c, func() {
 		heading(c, "本机模型")
 		ui.Spacer(c)
-		if ui.Button(c, "导入旧版草稿").Disabled(busy).Clicked() {
+		if secondaryButton(c, "导入旧版草稿").Disabled(busy).Clicked() {
 			a.pickDraftArchive()
 		}
-		if ui.Button(c, "检查更新").Disabled(busy).Clicked() {
+		if secondaryButton(c, "检查更新").Disabled(busy).Clicked() {
 			a.checkUpdate(false)
 		}
 	})
@@ -142,10 +142,10 @@ func (a *nativeApp) viewLocalModelForm(c *ui.Context) {
 	}
 	localPanelBar(c, func() {
 		ui.Spacer(c)
-		if ui.Button(c, "检测连接").Disabled(busy).Clicked() {
+		if secondaryButton(c, "检测连接").Disabled(busy).Clicked() {
 			a.runLocalConfig(false)
 		}
-		if ui.PrimaryButton(c, "保存配置").Disabled(busy).Clicked() {
+		if primaryButton(c, "保存配置").Disabled(busy).Clicked() {
 			a.runLocalConfig(true)
 		}
 	})
@@ -161,7 +161,7 @@ func (a *nativeApp) localModelFields(c *ui.Context) {
 	}
 	provider := localProviderLabels[idx]
 	ui.Field(c, "模型提供方", func() {
-		if ui.Select(c, &provider, localProviderLabels).Disabled(busy).Changed() {
+		if selectField(c, &provider, localProviderLabels).Disabled(busy).Changed() {
 			f.changeProvider(localProviderIDs[slices.Index(localProviderLabels, provider)])
 		}
 	})
@@ -169,7 +169,7 @@ func (a *nativeApp) localModelFields(c *ui.Context) {
 	cli := in.Provider == "codex" || in.Provider == "agy"
 	if !cli {
 		ui.Field(c, "接口地址", func() {
-			if ui.TextInput(c.Key("address:"+in.Provider), &in.BaseURL).Label("模型接口地址").Placeholder(apiBaseURL(in.Provider, "")).Disabled(busy).Changed() &&
+			if textField(c.Key("address:"+in.Provider), &in.BaseURL).Label("模型接口地址").Placeholder(apiBaseURL(in.Provider, "")).Disabled(busy).Changed() &&
 				localEndpoint(in.Provider, before.BaseURL) != localEndpoint(in.Provider, in.BaseURL) {
 				f.resetEndpoint()
 			}
@@ -179,7 +179,7 @@ func (a *nativeApp) localModelFields(c *ui.Context) {
 			hint = "已保存（" + f.saved.APIKeyMask + "），留空不变"
 		}
 		ui.Field(c, "API Key", func() {
-			ui.TextInput(c.Key(f.keyGeneration), &in.APIKey).Password().Placeholder(hint).Disabled(busy || in.ClearAPIKey)
+			textField(c.Key(f.keyGeneration), &in.APIKey).Password().Placeholder(hint).Disabled(busy || in.ClearAPIKey)
 		})
 		if f.hasSavedKey() && ui.Checkbox(c, &in.ClearAPIKey, "清除已保存的 API Key").Disabled(busy).Changed() {
 			in.APIKey = ""
@@ -188,11 +188,11 @@ func (a *nativeApp) localModelFields(c *ui.Context) {
 	}
 	if cli {
 		ui.Field(c, "CLI 路径", func() {
-			ui.TextInput(c.Key("cli:"+in.Provider), &in.CLIPath).Placeholder("留空自动查找").Disabled(busy)
+			textField(c.Key("cli:"+in.Provider), &in.CLIPath).Placeholder("留空自动查找").Disabled(busy)
 		})
 		if in.Provider == "codex" {
 			ui.Field(c, "CODEX_HOME", func() {
-				ui.TextInput(c, &in.CodexHome).Placeholder("留空使用默认登录目录").Disabled(busy)
+				textField(c, &in.CodexHome).Placeholder("留空使用默认登录目录").Disabled(busy)
 			})
 		}
 	}
@@ -205,7 +205,7 @@ func (a *nativeApp) localModelFields(c *ui.Context) {
 		if len(f.models) > 0 {
 			muted(c, fmt.Sprintf("%d 个模型", len(f.models)))
 		}
-		if ui.Button(c, "刷新模型列表").Disabled(busy || in.ClearAPIKey).Clicked() {
+		if secondaryButton(c, "刷新模型列表").Disabled(busy || in.ClearAPIKey).Clicked() {
 			a.fetchLocalModels(*in)
 		}
 	})
@@ -232,14 +232,14 @@ func (a *nativeApp) localModelFields(c *ui.Context) {
 		// lists all providers' models before a query has been entered.
 		if len(options) > 0 {
 			choice := "选择模型"
-			if ui.Select(c, &choice, options).Disabled(busy).Changed() {
+			if selectField(c, &choice, options).Disabled(busy).Changed() {
 				if i := slices.Index(options, choice); i >= 0 {
 					in.Model = f.models[i].ID
 				}
 			}
 		}
 	})
-	ui.Field(c, "单次超时（秒）", func() { ui.TextInput(c, &f.timeout).Placeholder("15 – 900").Disabled(busy) })
+	ui.Field(c, "单次超时（秒）", func() { textField(c, &f.timeout).Placeholder("15 – 900").Disabled(busy) })
 	if before != *in || timeout != f.timeout {
 		f.notice = ""
 		f.result = LLMTestResult{}

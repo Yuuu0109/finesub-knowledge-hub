@@ -248,10 +248,23 @@ func saveNativeImage(t *testing.T, tt *ui.Tester, name string) {
 	}
 }
 func TestNativeShellLayout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/settings":
+			fmt.Fprint(w, `{"team_id":"team","name":"校对组"}`)
+		case "/api/users":
+			fmt.Fprint(w, "[]")
+		default:
+			t.Errorf("unexpected shell request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
 	for _, size := range [][2]int{{900, 640}, {1280, 860}, {1600, 900}} {
 		w, h := size[0], size[1]
 		t.Run(fmt.Sprintf("%dx%d", w, h), func(t *testing.T) {
 			a := nativeFixture(t)
+			a.api.server = server.URL
 			name := "美香字幕组"
 			copyName := "个人知识库"
 			a.user = object{"role": "member", "name": "测试成员", "username": "member"}
@@ -285,19 +298,75 @@ func TestNativeShellLayout(t *testing.T) {
 			for _, text := range []string{"本机配置", "管理员登录", "查看通知", "合并知识库", "更多知识库操作", "切换到 " + copyName} {
 				bounds(text)
 			}
-			account := bounds("账号设置")
-			if account.X < float32(w)-225 || account.Y < 42 || account.Y+account.H > 104 {
-				t.Fatal("account button must be in the top right", account)
+			checkSidebar := func(admin bool) {
+				t.Helper()
+				last := bounds("共享与同步")
+				team := bounds("切换团队")
+				account := bounds("账号设置")
+				if last.Y+last.H > team.Y || team.X != last.X || team.W != last.W || team.Y+team.H > account.Y {
+					t.Fatal("侧栏导航、团队和账号应依次排列", last, team, account)
+				}
+				exit := "退出账号"
+				if admin {
+					exit = "退出管理员登录"
+					settings := bounds("管理设置")
+					if settings.X != team.X || settings.W != team.W || settings.Y < team.Y+team.H || settings.Y+settings.H > account.Y {
+						t.Fatal("管理设置应在团队与账号之间", team, settings, account)
+					}
+				} else if _, ok := tt.Find("管理设置"); ok {
+					t.Fatal("未确认管理权限时不应出现管理设置")
+				}
+				out := bounds(exit)
+				if account.X != team.X || account.Y < float32(h)-80 || account.X+account.W > out.X || out.X+out.W > team.X+team.W+1 || out.Y < account.Y || out.Y+out.H > account.Y+account.H {
+					t.Fatal("账号和退出按钮应并排显示在左下角", account, out)
+				}
+			}
+			checkSidebar(false)
+			search, shortcut := bounds("搜索知识库"), bounds("Ctrl K")
+			if shortcut.X < search.X || shortcut.X+shortcut.W > search.X+search.W || shortcut.Y < search.Y || shortcut.Y+shortcut.H > search.Y+search.H {
+				t.Fatal("快捷键提示应在搜索框内", search, shortcut)
+			}
+			tt.Key(ui.Cmd, ui.KeyK)
+			tt.Type("校对")
+			if !a.searchFocused || a.search != "校对" {
+				t.Fatal("Ctrl K 未聚焦知识库搜索框")
 			}
 			if err := tt.Click("账号设置"); err != nil || a.route != "account" {
 				t.Fatalf("personal settings %s %v", a.route, err)
 			}
 			a.user["role"] = "admin"
 			tt.Frame()
-			if r := bounds("管理设置"); r.X < float32(w)-370 || r.Y+r.H > 104 {
-				t.Fatal("admin settings outside the header", r)
+			checkSidebar(true)
+			if err := tt.Click("管理设置"); err != nil || a.route != "settings" || a.account.tab != "knowledge" {
+				t.Fatalf("管理设置 %s %v", a.route, err)
+			}
+			if err := tt.Click("切换团队"); err != nil || a.route != "teams" {
+				t.Fatalf("切换团队 %s %v", a.route, err)
 			}
 		})
+	}
+}
+
+func TestNativeSidebarWithoutTeam(t *testing.T) {
+	a := nativeFixture(t)
+	a.local.loaded = true
+	a.account.ready, a.account.initialized = true, true
+	tt := ui.NewTester(a.view, 900, 640)
+	for _, label := range []string{"加入团队", "管理设置", "账号设置", "退出账号"} {
+		if _, ok := tt.Find(label); ok {
+			t.Fatalf("未登录时出现了 %s", label)
+		}
+	}
+	a.user = object{"role": "member", "username": "reader"}
+	tt.Frame()
+	if _, ok := tt.Find("管理设置"); ok || !tt.HasText("个人账号") || !tt.HasText("reader") {
+		t.Fatal("未加入团队时应显示个人账号", tt.Texts())
+	}
+	if err := tt.Click("加入团队"); err != nil || a.route != "teams" {
+		t.Fatalf("加入团队 %s %v", a.route, err)
+	}
+	if err := tt.Click("账号设置"); err != nil || a.route != "account" {
+		t.Fatalf("个人账号设置 %s %v", a.route, err)
 	}
 }
 

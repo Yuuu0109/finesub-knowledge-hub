@@ -79,7 +79,7 @@ func (a *nativeApp) accountProfileField(c *ui.Context, id *string) {
 	}
 	name := a.accountProfileName(*id)
 	ui.Text(c, "导出兼容规则").FontSize(13).FontWeight(500)
-	if ui.Select(c, &name, names).Label("导出兼容规则").FillWidth().Height(38).Changed() {
+	if selectField(c, &name, names).Label("导出兼容规则").FillWidth().Height(38).Changed() {
 		if i := slices.Index(names, name); i >= 0 {
 			*id = options[i]
 		}
@@ -125,7 +125,7 @@ func accountFind(items []object, id string) object {
 func (a *nativeApp) membersView(c *ui.Context) {
 	s := &a.account
 	bar(c, func() {
-		ui.TextInput(c, &s.search).Grow(1).Label("搜索成员").Placeholder("搜索昵称或账号")
+		textField(c, &s.search).Grow(1).Label("搜索成员").Placeholder("搜索昵称或账号")
 		if action(c, "刷新成员") {
 			a.loadAccountTab("members", 1)
 		}
@@ -348,10 +348,10 @@ func (a *nativeApp) accountAudit(c *ui.Context) {
 	bar(c, func() {
 		muted(c, fmt.Sprintf("第 %d 页", s.auditPage))
 		ui.Spacer(c)
-		if ui.Button(c, "上一页").Disabled(s.auditPage <= 1).Clicked() {
+		if secondaryButton(c, "上一页").Disabled(s.auditPage <= 1).Clicked() {
 			a.loadAccountTab("audit", s.auditPage-1)
 		}
-		if ui.Button(c, "下一页").Disabled(len(s.logs) < 50).Clicked() {
+		if secondaryButton(c, "下一页").Disabled(len(s.logs) < 50).Clicked() {
 			a.loadAccountTab("audit", s.auditPage+1)
 		}
 	})

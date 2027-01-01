@@ -136,10 +136,10 @@ func (a *nativeApp) localMergePreview(c *ui.Context, remaining int, next string,
 		title = p.Base + " ＋ " + p.Source
 	}
 	bar(c, func() {
-		ui.Text(c, title).Bold().Grow(1).Selectable()
+		ui.Text(c, title).FontWeight(600).Grow(1).Selectable()
 		if f.merge && f.team == nil {
-			ui.Select(c, &f.source, []string{originDB, originFolder}).Label("继续合入的来源").Disabled(!ready)
-			if ui.Button(c, "继续合入").Disabled(!ready).Clicked() {
+			selectField(c, &f.source, []string{originDB, originFolder}).Label("继续合入的来源").Disabled(!ready)
+			if secondaryButton(c, "继续合入").Disabled(!ready).Clicked() {
 				source, choices := localSourceKey(f.source), maps.Clone(f.choices)
 				a.loadLocalPreview("正在合入下一份知识库", func() (*LocalKnowledgePreview, error) { return svc.AppendLocalMerge(p.ID, choices, source) })
 			}
@@ -176,7 +176,7 @@ func (a *nativeApp) localMergePreview(c *ui.Context, remaining int, next string,
 	if f.canUseModel() {
 		bar(c, func() {
 			ui.Text(c, fmt.Sprintf("将把 %d 项冲突正文交给本机配置的模型，可能使用外部服务。请确认没有私人信息。", p.ModelEligible)).Grow(1)
-			if ui.Button(c, "用模型处理").Disabled(busy).Clicked() {
+			if secondaryButton(c, "用模型处理").Disabled(busy).Clicked() {
 				a.loadLocalPreview("模型正在处理冲突", func() (*LocalKnowledgePreview, error) { return svc.ResolveLocalMerge(p.ID) })
 			}
 		})
@@ -192,7 +192,7 @@ func (a *nativeApp) localApplyActions(c *ui.Context, ready bool) {
 	busy := a.busy != ""
 	svc := a.svc
 	localPanelBar(c, func() {
-		ui.Button(c, "重新选择").Disabled(busy).OnClick(func() {
+		secondaryButton(c, "重新选择").Disabled(busy).OnClick(func() {
 			svc.DiscardLocalKnowledge(p.ID)
 			f.plan = nil
 			f.conflict = nil
@@ -207,18 +207,18 @@ func (a *nativeApp) localApplyActions(c *ui.Context, ready bool) {
 		apply := "确认替换"
 		if f.merge {
 			apply = "合并并应用"
-			if ui.Button(c, "另存正文 ZIP").Disabled(!ready).Clicked() {
+			if secondaryButton(c, "另存正文 ZIP").Disabled(!ready).Clicked() {
 				choices := maps.Clone(f.choices)
 				a.saveLocalFile(func() (string, error) { return svc.SaveLocalMerge(p.ID, choices) }, &f.saved)
 			}
-			if p.PreservesHistory && ui.Button(c, "另存完整库").Disabled(!ready).Clicked() {
+			if p.PreservesHistory && secondaryButton(c, "另存完整库").Disabled(!ready).Clicked() {
 				choices := maps.Clone(f.choices)
 				a.confirm("另存完整库", "完整库 ZIP 包含数据库和正文。即使未勾选「包含仅自己可见的内容」，也会保存基础库的全部历史和私人内容。请妥善保管，勿上传或分享。", func() {
 					a.saveLocalFile(func() (string, error) { return svc.SaveLocalMergeBackup(p.ID, choices) }, &f.saved)
 				})
 			}
 		}
-		if ui.PrimaryButton(c, apply).Disabled(!ready).Clicked() {
+		if primaryButton(c, apply).Disabled(!ready).Clicked() {
 			choices := maps.Clone(f.choices)
 			var result NonokaApplyResult
 			a.run("正在应用知识库", func() error {
@@ -239,7 +239,7 @@ func (a *nativeApp) viewLocalSources(c *ui.Context) {
 	run := "选择并预览"
 	localPanelBody(c.Key("sources")).Children(func() {
 		if f.team != nil {
-			ui.Text(c, "当前知识库 ＋ "+f.team.ReleaseName).Bold()
+			ui.Text(c, "当前知识库 ＋ "+f.team.ReleaseName).FontWeight(600)
 			run = "预览合并"
 		} else {
 			files := []string{originDB, originFolder}
@@ -249,10 +249,10 @@ func (a *nativeApp) viewLocalSources(c *ui.Context) {
 				if a.local.status.HasLiveDB {
 					options = []string{originLive, originDB, originFolder}
 				}
-				ui.Field(c, "基础知识库", func() { ui.Select(c, &f.base, options).Disabled(busy) })
+				ui.Field(c, "基础知识库", func() { selectField(c, &f.base, options).Disabled(busy) })
 				title = "要合入的知识库"
 			}
-			ui.Field(c, title, func() { ui.Select(c, &f.source, files).Disabled(busy) })
+			ui.Field(c, title, func() { selectField(c, &f.source, files).Disabled(busy) })
 			muted(c, "可选择 ZIP、SQLite 文件或 knowledge、rendered 文件夹。")
 		}
 		if f.merge {
@@ -266,7 +266,7 @@ func (a *nativeApp) viewLocalSources(c *ui.Context) {
 			}
 		}
 	})
-	if ui.PrimaryButton(c, run).Shrink(0).Disabled(busy).Clicked() {
+	if primaryButton(c, run).Shrink(0).Disabled(busy).Clicked() {
 		base, source, include := localSourceKey(f.base), localSourceKey(f.source), f.includeLocal
 		svc := a.svc
 		if f.team != nil {
@@ -299,13 +299,13 @@ func (a *nativeApp) viewLocalConflict(c *ui.Context, next string) {
 				a.selectLocalConflict(path)
 			}
 		}
-		if next != "" && f.choices[f.selected] != "" && ui.Button(c, "下一个待选").Disabled(busy).Clicked() {
+		if next != "" && f.choices[f.selected] != "" && secondaryButton(c, "下一个待选").Disabled(busy).Clicked() {
 			a.selectLocalConflict(next)
 		}
 	})
 	details := f.conflict
 	if details == nil {
-		if ui.Button(c, "重新读取词条").Disabled(busy).Clicked() {
+		if secondaryButton(c, "重新读取词条").Disabled(busy).Clicked() {
 			a.selectLocalConflict(f.selected)
 		}
 		return
@@ -333,8 +333,8 @@ func (a *nativeApp) viewLocalConflict(c *ui.Context, next string) {
 			}
 			ui.Column(c.Key(side.id)).Grow(1).Gap(6).Padding(10).Radius(8).Border(1, border).Children(func() {
 				bar(c, func() {
-					ui.Text(c, strings.TrimSpace(side.title+" "+side.doc.Kind)).Grow(1).Bold()
-					if ui.Button(c, side.accept).Disabled(busy).Clicked() {
+					ui.Text(c, strings.TrimSpace(side.title+" "+side.doc.Kind)).Grow(1).FontWeight(600)
+					if secondaryButton(c, side.accept).Disabled(busy).Clicked() {
 						f.choose(side.id)
 					}
 				})

@@ -246,15 +246,15 @@ func (a *nativeApp) reviewDetailView(c *ui.Context) {
 			}
 			idx := slices.IndexFunc(d.Versions, func(v reviewEntry) bool { return v.ID == d.Entry.ID })
 			choice := options[max(idx, 0)]
-			if ui.Select(c, &choice, options).Label("切换版本").Disabled(a.busy != "" || r.request != nil).Changed() {
+			if selectField(c, &choice, options).Label("切换版本").Disabled(a.busy != "" || r.request != nil).Changed() {
 				r.tab = 0
 				a.loadReviewDetail(d.Versions[slices.Index(options, choice)].ID, d.Comparison.Kind)
 			}
 		}
-		if ui.Button(c, "刷新").Disabled(a.busy != "" || r.request != nil).Clicked() {
+		if secondaryButton(c, "刷新").Disabled(a.busy != "" || r.request != nil).Clicked() {
 			a.loadReviewDetail("", "previous")
 		}
-		if ui.Button(c, "下一条").Disabled(a.busy != "" || r.request != nil || r.finished).Clicked() {
+		if secondaryButton(c, "下一条").Disabled(a.busy != "" || r.request != nil || r.finished).Clicked() {
 			a.nextReview()
 		}
 	})
@@ -263,7 +263,7 @@ func (a *nativeApp) reviewDetailView(c *ui.Context) {
 	}
 	e := d.Entry
 	ui.Row(c).Gap(10).Children(func() {
-		ui.Text(c, e.Title).FontSize(20).Bold().Grow(1).Shrink(1).MaxLines(2).Tooltip(e.Title)
+		ui.Text(c, e.Title).FontSize(20).FontWeight(600).Grow(1).Shrink(1).MaxLines(2).Tooltip(e.Title)
 		reviewCaption(c, reviewMeta(label(e.Category), e.versionLabel(), reviewBadge(e)))
 		if e.Current != e.ID {
 			muted(c, "历史版本")
@@ -350,10 +350,10 @@ func (a *nativeApp) reviewEditorView(c *ui.Context, d *reviewDetail) {
 			}
 		})
 	}
-	if ui.TextArea(c.Key(d.Entry.ID), &e.Content).Label("Markdown 正文").Grow(1).MinHeight(64).Changed() {
+	if ui.TextArea(c.Key(d.Entry.ID), &e.Content).Font(monoFont).FontSize(12).LineHeight(1.8).Label("Markdown 正文").Grow(1).MinHeight(64).Changed() {
 		e.mark(c)
 	}
-	if ui.TextInput(c, &e.Source).Label("来源").Placeholder("来源（选填）").Changed() {
+	if textField(c, &e.Source).Label("来源").Placeholder("来源（选填）").Changed() {
 		e.mark(c)
 	}
 	bar(c, func() {
@@ -361,10 +361,10 @@ func (a *nativeApp) reviewEditorView(c *ui.Context, d *reviewDetail) {
 			e.mark(c)
 		}
 		ui.Spacer(c)
-		if ui.Button(c, "丢弃").Disabled(!e.dirty()).Clicked() {
+		if secondaryButton(c, "丢弃").Disabled(!e.dirty()).Clicked() {
 			a.confirm("丢弃未保存的修改？", "正文和来源将恢复到当前版本，草稿将被清除。", func() { a.clearReviewEdit() })
 		}
-		if ui.PrimaryButton(c, "保存新版本").Disabled(stale || !e.dirty()).Clicked() {
+		if primaryButton(c, "保存新版本").Disabled(stale || !e.dirty()).Clicked() {
 			a.saveReviewRevision()
 		}
 	})
@@ -374,7 +374,7 @@ func (a *nativeApp) reviewDecisionView(c *ui.Context, d *reviewDetail) {
 	r := &a.review
 	e := d.Entry
 	reviewPaper(c).Children(func() {
-		ui.Text(c, reviewMeta("词条状态", label(e.Status))).Bold()
+		ui.Text(c, reviewMeta("词条状态", label(e.Status))).FontWeight(600)
 		reviewCaption(c, reviewDate(e.Created))
 		for _, record := range d.Decisions {
 			if record.Revision == e.ID {
@@ -395,16 +395,16 @@ func (a *nativeApp) reviewDecisionView(c *ui.Context, d *reviewDetail) {
 			ingestSummary(c, e.Push)
 		}
 		if a.admin() && e.ID == e.Current && !e.Published {
-			ui.TextInput(c, &r.reason).Label("审核备注").Placeholder("简短备注（选填）")
+			textField(c, &r.reason).Label("审核备注").Placeholder("简短备注（选填）")
 			disabled := r.edit.dirty() || r.edit.blocked
 			ui.Row(c).Gap(6).Children(func() {
-				if ui.PrimaryButton(c, "通过").Grow(1).Disabled(disabled || len(d.Errors) > 0).Clicked() {
+				if primaryButton(c, "通过").Grow(1).Disabled(disabled || len(d.Errors) > 0).Clicked() {
 					a.decideReview("approved")
 				}
-				if ui.Button(c, "退回").Grow(1).Disabled(disabled).Clicked() {
+				if secondaryButton(c, "退回").Grow(1).Disabled(disabled).Clicked() {
 					a.decideReview("needs_changes")
 				}
-				if ui.Button(c, "驳回").Grow(1).Disabled(disabled).Clicked() {
+				if secondaryButton(c, "驳回").Grow(1).Disabled(disabled).Clicked() {
 					a.decideReview("rejected")
 				}
 			})
@@ -414,7 +414,7 @@ func (a *nativeApp) reviewDecisionView(c *ui.Context, d *reviewDetail) {
 			}
 		}
 		if len(d.Related) > 0 {
-			ui.Text(c, "关联词条").Bold()
+			ui.Text(c, "关联词条").FontWeight(600)
 			for _, entry := range d.Related {
 				if flatButton(c.Key(entry.ID), entry.Title).FillWidth().Padding(6).Tooltip(reviewMeta(entry.Title, label(entry.Status))).Children(func() {
 					ui.Text(c, entry.Title).Grow(1).Shrink(1).SingleLine().TextColor(c.Theme().Accent)
@@ -429,7 +429,7 @@ func (a *nativeApp) reviewDecisionView(c *ui.Context, d *reviewDetail) {
 func (a *nativeApp) reviewNotesView(c *ui.Context, d *reviewDetail) {
 	r := &a.review
 	reviewPaper(c).Children(func() {
-		ui.Text(c, "备注").Bold()
+		ui.Text(c, "备注").FontWeight(600)
 		for _, v := range d.Quick {
 			paragraph(c, reviewChoice(v.Choice)+" "+v.Reason)
 		}
@@ -442,7 +442,7 @@ func (a *nativeApp) reviewNotesView(c *ui.Context, d *reviewDetail) {
 		}
 		ui.TextArea(c, &r.note).Label("备注").Placeholder("补充备注或依据").Lines(3, 6)
 		body := strings.TrimSpace(r.note)
-		if ui.Button(c, "提交备注").Disabled(body == "").Clicked() {
+		if secondaryButton(c, "提交备注").Disabled(body == "").Clicked() {
 			id := d.Entry.ID
 			a.reviewPost("reviews", object{"revision_id": id, "verdict": "evidence", "body": body}, func() {
 				r.note = ""

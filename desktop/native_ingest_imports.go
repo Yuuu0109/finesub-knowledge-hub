@@ -123,8 +123,8 @@ func (a *nativeApp) viewImportUpload(c *ui.Context) {
 	page(c, func() {
 		card(c, func() {
 			heading(c, "导入待审核知识")
-			ui.TextInput(c, &b.name).Label("批次名称").Placeholder("批次名称")
-			zone := ui.Column(c).Gap(10).Padding(14).Radius(10).Border(1, c.Theme().Border)
+			textField(c, &b.name).Label("批次名称").Placeholder("批次名称")
+			zone := ui.Column(c).Gap(10).Padding(14).Radius(8).Background(surfaceSoft).Border(1, c.Theme().Border)
 			if files := zone.DroppedFiles(); len(files) > 0 && a.busy == "" {
 				a.ingestImportFiles(files)
 			}
@@ -157,8 +157,8 @@ func (a *nativeApp) viewImportUpload(c *ui.Context) {
 	})
 	bar(c, func() {
 		ui.Spacer(c)
-		ui.Button(c, "取消").OnClick(func() { b.upload = false; b.files = ingestFiles{} })
-		ui.PrimaryButton(c, "上传并预检").Disabled(len(b.files.files) == 0 || strings.TrimSpace(b.name) == "").OnClick(func() {
+		secondaryButton(c, "取消").OnClick(func() { b.upload = false; b.files = ingestFiles{} })
+		primaryButton(c, "上传并预检").Disabled(len(b.files.files) == 0 || strings.TrimSpace(b.name) == "").OnClick(func() {
 			form := uploadForm{Files: b.files.files, Fields: map[string]string{"name": b.name, "source": b.source, "category": b.category}}
 			var result object
 			a.post("/imports", form, &result, func() {
@@ -203,7 +203,7 @@ func (a *nativeApp) viewImports(c *ui.Context) {
 	}
 	if b.preview != nil {
 		bar(c, func() {
-			ingestPath(c, str(b.preview, "path")).Bold()
+			ingestPath(c, str(b.preview, "path")).FontWeight(600)
 			if action(c, "返回批次") {
 				b.preview = nil
 			}
@@ -214,9 +214,9 @@ func (a *nativeApp) viewImports(c *ui.Context) {
 				line := lines[i]
 				t := ui.Text(c, line).Selectable()
 				if strings.HasPrefix(line, "+") {
-					t.TextColor(ui.RGB(23, 112, 76))
+					t.TextColor(c.Theme().Success)
 				} else if strings.HasPrefix(line, "-") {
-					t.TextColor(ui.RGB(177, 65, 50))
+					t.TextColor(c.Theme().Danger)
 				}
 			}).Grow(1).Gap(4)
 			if len(lines) == 0 {
@@ -260,7 +260,7 @@ func (a *nativeApp) viewImportDetail(c *ui.Context) {
 	data := b.active
 	id, status := str(data, "id"), str(data, "status")
 	bar(c, func() {
-		ingestPath(c, str(data, "name")).Bold()
+		ingestPath(c, str(data, "name")).FontWeight(600)
 		muted(c, label(status))
 	})
 	if source := str(data, "source"); source != "" {
@@ -323,8 +323,8 @@ func (a *nativeApp) viewImportDetail(c *ui.Context) {
 					}
 					a.ingestCommit("/imports/"+url.PathEscape(id)+"/confirm", "item_ids", selected, direct, func() { b.active = nil; a.openImport(id) })
 				}
-				ui.Button(c, "导入待审").Disabled(len(b.chosen) == 0).OnClick(func() { confirm(false) })
-				ui.PrimaryButton(c, "直接通过入库").Disabled(len(b.chosen) == 0).OnClick(func() { confirm(true) })
+				secondaryButton(c, "导入待审").Disabled(len(b.chosen) == 0).OnClick(func() { confirm(false) })
+				primaryButton(c, "直接通过入库").Disabled(len(b.chosen) == 0).OnClick(func() { confirm(true) })
 			})
 		}
 	}
@@ -360,12 +360,12 @@ func (a *nativeApp) viewImportDetail(c *ui.Context) {
 			ingestMessages(c, item)
 		default:
 			if i == len(items)+1 {
-				ui.Text(c, "原始上传文件").Bold()
+				ui.Text(c, "原始上传文件").FontWeight(600)
 			}
 			asset := assets[i-1-len(items)]
 			bar(c, func() {
 				ingestPath(c, str(asset, "filename"))
-				ui.Button(c, "下载").OnClick(func() { a.downloadImport(asset) })
+				secondaryButton(c, "下载").OnClick(func() { a.downloadImport(asset) })
 			})
 		}
 	}).Grow(1).Gap(14).Dividers(1, rule).Padding(0, 8, 0, 0)

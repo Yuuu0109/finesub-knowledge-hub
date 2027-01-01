@@ -111,9 +111,9 @@ func localTimestamp(raw string) string {
 }
 
 func localTag(c *ui.Context, title string, warning bool) {
-	fg, bg := ui.Hex("#3f6b4f"), ui.Hex("#eef3ee")
+	fg, bg := c.Theme().Success, successSoft
 	if warning {
-		fg, bg = ui.Hex("#8a5a1a"), ui.Hex("#fbf3e2")
+		fg, bg = c.Theme().Warning, warningSoft
 	}
 	ui.Badge(c, title).Radius(4).TextColor(fg).Background(bg)
 }
@@ -128,7 +128,7 @@ func (a *nativeApp) viewLocal(c *ui.Context) {
 	page(c, func() {
 		ui.Column(c).MaxWidth(1080).FillWidth().AlignSelf(ui.Center).Gap(18).Children(func() {
 			bar(c, func() {
-				ui.Text(c, "知识库配置").FontSize(22).Bold()
+				pageTitle(c, "知识库配置")
 				ui.Spacer(c)
 				if !s.HasLiveDB && action(c, "选择文件夹") {
 					a.pickLocalDirectory()
@@ -136,7 +136,7 @@ func (a *nativeApp) viewLocal(c *ui.Context) {
 			})
 			card(c, func() {
 				ui.Row(c).FillWidth().Gap(10).Padding(6, 4).Children(func() {
-					ui.Box(c).Size(50, 50).Shrink(0).Margin(0, 6, 0, 0).Radius(12).Center().Background(ui.Hex("#fff4e8")).TextColor(c.Theme().Accent).Children(func() {
+					ui.Box(c).Size(50, 50).Shrink(0).Margin(0, 6, 0, 0).Radius(12).Center().Background(accentSoft).TextColor(c.Theme().Accent).Children(func() {
 						symbol(c, "book-open", 26)
 					})
 					ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
@@ -146,7 +146,7 @@ func (a *nativeApp) viewLocal(c *ui.Context) {
 								if name == "" {
 									name = "当前知识库"
 								}
-								ui.Text(c, name).Bold().FontSize(17).SingleLine().Shrink(1).Tooltip(name)
+								ui.Text(c, name).FontWeight(600).FontSize(16).SingleLine().Shrink(1).Tooltip(name)
 								localTag(c, "使用中", false)
 								if s.HasUnsavedEdits {
 									localTag(c, "有本地改动", true)
@@ -158,7 +158,7 @@ func (a *nativeApp) viewLocal(c *ui.Context) {
 									}
 								}
 							})
-							ui.Text(c, s.NonokaDir).FontSize(13).TextColor(c.Theme().TextMuted).MaxLines(2).Tooltip(s.NonokaDir).Selectable()
+							ui.Text(c, s.NonokaDir).Font(monoFont).FontSize(12).TextColor(c.Theme().TextMuted).MaxLines(2).Tooltip(s.NonokaDir).Selectable()
 						} else if !l.loaded && a.busy != "" {
 							heading(c, "正在读取知识库…")
 						} else if !l.loaded {
@@ -169,11 +169,11 @@ func (a *nativeApp) viewLocal(c *ui.Context) {
 							muted(c, "请选择包含 knowledge.sqlite 的文件夹")
 						}
 					})
-					ui.Button(c, "").Label("刷新本地知识库").Tooltip("刷新本地知识库").Size(38, 38).Padding(0).Center().Disabled(a.busy != "").Children(func() { symbol(c, "rotate-cw", 17) }).OnClick(a.refreshLocal)
-					if ui.PrimaryButton(c, "").Label(localMergePanel).Height(38).Disabled(a.busy != "").Children(func() { symbol(c, "merge", 16); ui.Text(c, localMergePanel) }).Clicked() {
+					secondaryButton(c, "").Label("刷新本地知识库").Tooltip("刷新本地知识库").Size(38, 38).Padding(0).Center().Disabled(a.busy != "").Children(func() { symbol(c, "rotate-cw", 17) }).OnClick(a.refreshLocal)
+					if buttonIcon(c, standardControl(primaryButton(c, "")), "merge", localMergePanel).Disabled(a.busy != "").Clicked() {
 						a.openLocalMerge(true, nil)
 					}
-					ui.MenuButton(c, "更多", func(m *ui.Menu) {
+					standardControl(menuButton(c, "更多", func(m *ui.Menu) {
 						if m.Item(localExtractPanel).Chosen() {
 							a.openLocalExtract(nil)
 						}
@@ -183,12 +183,12 @@ func (a *nativeApp) viewLocal(c *ui.Context) {
 						if m.Item(localArchivePanel).Chosen() {
 							a.openLocalArchives()
 						}
-					}).Label("更多知识库操作").Height(38).Disabled(a.busy != "")
+					})).Label("更多知识库操作").Disabled(a.busy != "")
 				})
 			})
 			if l.notice != "" {
 				bar(c, func() {
-					ui.Text(c, l.notice).Grow(1).TextColor(ui.Hex("#3f6b4f"))
+					ui.Text(c, l.notice).Grow(1).TextColor(c.Theme().Success)
 					if l.archived && action(c, "查看学习归档") {
 						a.openLocalArchives()
 					}
@@ -198,7 +198,7 @@ func (a *nativeApp) viewLocal(c *ui.Context) {
 				bar(c, func() {
 					heading(c, "已保存的知识库")
 					ui.Spacer(c)
-					if ui.Button(c, localStoragePanel).Disabled(a.busy != "").Clicked() {
+					if secondaryButton(c, localStoragePanel).Disabled(a.busy != "").Clicked() {
 						a.openLocalStorage()
 					}
 				})
@@ -210,7 +210,7 @@ func (a *nativeApp) viewLocal(c *ui.Context) {
 						ui.Row(c.Key(slot.Name)).FillWidth().Padding(11, 0).Gap(12).Children(func() {
 							ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
 								ui.Row(c).FillWidth().Gap(8).Children(func() {
-									ui.Text(c, slot.Label).Bold().SingleLine().Shrink(1).Tooltip(slot.Label)
+									ui.Text(c, slot.Label).FontWeight(600).SingleLine().Shrink(1).Tooltip(slot.Label)
 									if slot.Active {
 										localTag(c, "使用中", false)
 									}
@@ -227,7 +227,7 @@ func (a *nativeApp) viewLocal(c *ui.Context) {
 									}
 								})
 							})
-							if !slot.Active && ui.Button(c, "切换").Label("切换到 "+slot.Label).Disabled(a.busy != "").Clicked() {
+							if !slot.Active && secondaryButton(c, "切换").Label("切换到 "+slot.Label).Disabled(a.busy != "").Clicked() {
 								a.switchLocalLibrary(slot)
 							}
 						})

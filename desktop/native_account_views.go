@@ -23,17 +23,16 @@ func validAccountValue(value string, least, most int) bool {
 
 func accountField(c *ui.Context, label, hint string, v *string) ui.Element {
 	ui.Text(c, label).FontSize(13).FontWeight(500)
-	return ui.TextInput(c.Key(label), v).Label(label).Placeholder(hint).FillWidth().Height(38)
+	return textField(c.Key(label), v).Label(label).Placeholder(hint).FillWidth().Height(38)
 }
 
 // Give forms a comfortable line length and keep data tables full width.
 func accountForm(c *ui.Context, body func()) {
-	ui.Column(c).FillWidth().MaxWidth(660).Padding(20).Gap(12).Radius(12).
-		Background(paper).Border(1, rule).Children(body)
+	panel(c).FillWidth().MaxWidth(660).Padding(20).Gap(12).Children(body)
 }
 
 func accountTable(c *ui.Context, body func()) {
-	ui.Column(c).FillWidth().Background(paper).Border(1, rule).Radius(12).
+	panel(c).FillWidth().Clip().
 		Gap(1).Dividers(1, rule).Children(body)
 }
 
@@ -42,12 +41,12 @@ func accountLine(c *ui.Context, body func()) {
 }
 
 func accountRowAction(c *ui.Context, label string) bool {
-	return ui.Button(c, label).FontSize(13).Padding(6, 8).MinHeight(32).Clicked()
+	return secondaryButton(c, label).Padding(0, 8).Clicked()
 }
 
 func accountHeader(c *ui.Context, body func()) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Padding(10, 16).
-		Background(c.Theme().SurfaceHover).FontSize(13).TextColor(c.Theme().TextMuted).Children(body)
+		Background(surfaceSoft).FontSize(13).TextColor(c.Theme().TextMuted).Children(body)
 }
 
 func accountTitle(c *ui.Context, name string) ui.Element {
@@ -173,14 +172,14 @@ func (a *nativeApp) loginView(c *ui.Context) {
 	}
 	ui.Row(c).FillWidth().Gap(8).Margin(4, 0, 0, 0).Children(func() {
 		ui.Spacer(c)
-		if ui.Button(c, "取消").Size(60, 38).Clicked() {
+		if standardControl(secondaryButton(c, "取消")).Clicked() {
 			a.closeLogin()
 			return
 		}
-		if !s.ready && !s.connecting && ui.PrimaryButton(c, "重新连接").Height(38).Clicked() {
+		if !s.ready && !s.connecting && standardControl(primaryButton(c, "重新连接")).Clicked() {
 			a.connectAccount(true)
 		}
-		if ready && (ui.PrimaryButton(c, button).Size(60, 38).Clicked() || submit) {
+		if ready && (standardControl(primaryButton(c, button)).Clicked() || submit) {
 			a.submitLogin()
 		}
 	})
@@ -237,10 +236,10 @@ func (a *nativeApp) personalView(c *ui.Context) {
 			role = accountRole(a.user)
 		}
 		ui.Row(c).Gap(12).Children(func() {
-			ui.Box(c).Size(42, 42).Radius(21).Center().Background(ui.Hex("#f8e8d8")).Children(func() {
+			ui.Box(c).Size(42, 42).Radius(21).Center().Background(avatarColor).Children(func() {
 				initial, _ := utf8.DecodeRuneInString(str(a.user, "name"))
 				if initial != utf8.RuneError {
-					ui.Text(c, strings.ToUpper(string(initial))).TextColor(c.Theme().Accent).Bold().FontSize(17)
+					ui.Text(c, strings.ToUpper(string(initial))).TextColor(c.Theme().AccentHover).FontWeight(600).FontSize(17)
 				}
 			})
 			ui.Column(c).Grow(1).Gap(3).Children(func() {
@@ -256,7 +255,7 @@ func (a *nativeApp) personalView(c *ui.Context) {
 			ui.Column(c).Grow(1).Gap(8).Children(func() {
 				submit = accountField(c, "昵称", "输入昵称", &s.nickname).Submitted()
 			})
-			if ui.PrimaryButton(c, "保存昵称").Height(38).Clicked() || submit {
+			if standardControl(primaryButton(c, "保存昵称")).Clicked() || submit {
 				name := strings.TrimSpace(s.nickname)
 				if !validAccountValue(name, 1, 80) {
 					a.toast("请输入 1 至 80 个字符的昵称")
@@ -293,7 +292,7 @@ func (a *nativeApp) personalView(c *ui.Context) {
 		bar(c, func() {
 			muted(c, "修改后会退出此账号的所有登录会话。")
 			ui.Spacer(c)
-			if primary(c, "修改密码并重新登录") || enter {
+			if standardControl(primaryButton(c, "修改密码并重新登录")).Clicked() || enter {
 				if !validAccountValue(s.currentPassword, 1, 256) || !validAccountValue(s.password, 10, 256) {
 					a.toast("请输入当前密码及 10 至 256 个字符的新密码")
 					return
@@ -368,7 +367,7 @@ func (a *nativeApp) noticesView(c *ui.Context) {
 				ui.Column(c).Grow(1).Gap(6).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						if !yes(n, "read") {
-							ui.Text(c, "未读").FontSize(13).TextColor(c.Theme().Accent).Bold()
+							ui.Text(c, "未读").FontSize(13).TextColor(c.Theme().Accent).FontWeight(600)
 						}
 						muted(c, accountDate(n))
 					})

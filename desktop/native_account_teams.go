@@ -290,7 +290,7 @@ func (a *nativeApp) invitesView(c *ui.Context) {
 		for _, row := range s.invites {
 			id, state := str(row, "id"), str(row, "status")
 			accountLine(c.Key(id), func() {
-				ui.Text(c, "••••"+str(row, "hint")).Bold().Width(code)
+				ui.Text(c, "••••"+str(row, "hint")).FontWeight(600).Width(code)
 				limit, expiry := "不限", "永久有效"
 				if row["max_uses"] != nil {
 					limit = str(row, "max_uses")
@@ -348,7 +348,7 @@ func (a *nativeApp) inviteForm(c *ui.Context) {
 			})
 		case "code":
 			heading(c, "团队口令已创建")
-			ui.TextInput(c, &s.code).FillWidth().Height(38).Label("团队口令").ReadOnly(true)
+			textField(c, &s.code).FillWidth().Height(38).Label("团队口令").ReadOnly(true)
 			muted(c, "完整团队口令只显示一次，请复制后再关闭。")
 			bar(c, func() {
 				ui.Spacer(c)

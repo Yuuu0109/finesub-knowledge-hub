@@ -12,12 +12,12 @@ func (a *nativeApp) viewReleases(c *ui.Context) {
 	r := &a.releases
 	page(c, func() {
 		bar(c, func() {
-			heading(c, "团队版本")
+			pageTitle(c, "团队版本")
 			ui.Spacer(c)
 			if r.processing() {
 				muted(c, "正在生成发布包…")
 			}
-			if action(c, "刷新") {
+			if buttonIcon(c, standardControl(secondaryButton(c, "")), "rotate-cw", "刷新").Clicked() {
 				a.refreshReleases()
 			}
 		})
@@ -80,16 +80,24 @@ func (a *nativeApp) releaseActions(c *ui.Context, item object, latest bool) {
 	block := releaseBlocker(item)
 	if str(item, "status") == "ready" {
 		bar(c, func() {
+			// The current release uses full-size actions, history rows are compact.
+			releaseAction := func(icon, title string) bool {
+				b := secondaryButton(c, "")
+				if latest {
+					standardControl(b)
+				}
+				return buttonIcon(c, b, icon, title).Clicked()
+			}
 			var b ui.Element
 			if latest {
-				b = ui.PrimaryButton(c, "一键替换到本机 Nonoka")
+				b = buttonIcon(c, standardControl(primaryButton(c, "")), "download", "一键替换到本机 Nonoka")
 			} else {
-				b = ui.Button(c, "替换到本机 Nonoka")
+				b = secondaryButton(c, "替换到本机 Nonoka")
 			}
 			if b.Disabled(block != "").Clicked() {
 				a.applyRelease(item)
 			}
-			if r.local.HasLiveDB && num(item, "count") > 0 && !yes(report, "native_import_requires_compat_tool") && releaseHash.MatchString(str(report, "sha256")) && action(c, "合并到本机") {
+			if r.local.HasLiveDB && num(item, "count") > 0 && !yes(report, "native_import_requires_compat_tool") && releaseHash.MatchString(str(report, "sha256")) && releaseAction("merge", "合并到本机") {
 				a.openTeamMerge(releasePackage(item, a.team))
 			}
 			text := "下载知识库包"
@@ -98,10 +106,10 @@ func (a *nativeApp) releaseActions(c *ui.Context, item object, latest bool) {
 			} else if str(report, "distribution") == "independent-package" {
 				text = "校验并下载独立包"
 			}
-			if action(c, text) {
+			if releaseAction("download", text) {
 				a.downloadRelease(item, false)
 			}
-			if yes(report, "nonoka_ready") && action(c, "下载 Nonoka 包") {
+			if yes(report, "nonoka_ready") && releaseAction("download", "下载 Nonoka 包") {
 				a.downloadRelease(item, true)
 			}
 			if a.admin() && !latest {
@@ -116,7 +124,7 @@ func (a *nativeApp) releaseActions(c *ui.Context, item object, latest bool) {
 						return err
 					}, nil)
 				}
-				if !yes(item, "current") && ui.Button(c, "回退到此版本").Disabled(r.processing() || r.problem != "").Clicked() {
+				if !yes(item, "current") && secondaryButton(c, "回退到此版本").Disabled(r.processing() || r.problem != "").Clicked() {
 					a.startPublish(item)
 				}
 			}
@@ -201,7 +209,7 @@ func (a *nativeApp) viewCandidates(c *ui.Context) {
 				r.selectGroup(nil, all)
 			}
 			ui.Spacer(c)
-			if ui.Button(c, fmt.Sprintf("创建发布 · %d", len(r.selected))).Disabled(r.processing() || len(r.selected) == 0 || r.problem != "").Clicked() {
+			if secondaryButton(c, fmt.Sprintf("创建发布 · %d", len(r.selected))).Disabled(r.processing() || len(r.selected) == 0 || r.problem != "").Clicked() {
 				a.startPublish(nil)
 			}
 		})
@@ -248,7 +256,7 @@ func (a *nativeApp) viewCandidates(c *ui.Context) {
 							}
 							for _, link := range rows(item, "related") {
 								title := "审核 " + str(link, "title")
-								if str(link, "status") != "approved" && ui.Button(c, title).MaxWidth(230).Tooltip(title).Clicked() {
+								if str(link, "status") != "approved" && secondaryButton(c, title).MaxWidth(230).Tooltip(title).Clicked() {
 									a.goTo("review", str(link, "entry_id"), query)
 								}
 							}
@@ -301,7 +309,7 @@ func (a *nativeApp) publishDialog(c *ui.Context) {
 					}
 				}
 			}
-			ui.TextInput(c, &r.name).Label("版本名称").Placeholder("版本名称").FillWidth()
+			textField(c, &r.name).Label("版本名称").Placeholder("版本名称").FillWidth()
 			notesLabel := "发布说明"
 			if r.rollback != nil {
 				notesLabel = "回退原因"
@@ -310,7 +318,7 @@ func (a *nativeApp) publishDialog(c *ui.Context) {
 			if r.rollback == nil && r.hasPush() {
 				ui.Checkbox(c, &r.exception, "为结构化投稿记录共享例外")
 				if r.exception {
-					ui.TextInput(c, &r.reason).Placeholder("填写允许本次共享的理由").FillWidth()
+					textField(c, &r.reason).Placeholder("填写允许本次共享的理由").FillWidth()
 				}
 			}
 		})

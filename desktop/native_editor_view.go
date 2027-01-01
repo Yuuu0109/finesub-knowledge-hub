@@ -80,14 +80,14 @@ func (a *nativeApp) viewEditor(c *ui.Context) {
 	split := ui.Split(c, &width, func() {
 		a.editorEntries(c)
 	}, func() {
-		pane := ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Margin(0, 0, 0, editorInset).Label("正文面板")
-		pane.Background(paper).Border(1, rule).Radius(10).Clip().Children(func() {
+		pane := panel(c).Grow(1).AlignSelf(ui.Stretch).Margin(0, 0, 0, editorInset).Label("正文面板")
+		pane.Clip().Children(func() {
 			if reason := e.library.ReadOnlyReason; reason != "" {
-				ui.Text(c, reason).Padding(8, 12).FillWidth().Background(ui.Hex("#fbf3e2")).TextColor(c.Theme().Warning).MaxLines(2).Tooltip(reason)
+				ui.Text(c, reason).Padding(8, 12).FillWidth().Background(warningSoft).TextColor(c.Theme().Warning).MaxLines(2).Tooltip(reason)
 			}
 			if e.message != "" {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(10).Gap(8).Children(func() {
-					ui.Text(c, e.message).TextColor(ui.Hex("#a64131")).Grow(1).Shrink(1).MaxLines(3).Tooltip(e.message)
+					ui.Text(c, e.message).TextColor(c.Theme().Danger).Grow(1).Shrink(1).MaxLines(3).Tooltip(e.message)
 					if action(c, "重试") {
 						a.enterEditor()
 					}
@@ -132,7 +132,7 @@ func (a *nativeApp) editorPicker(c *ui.Context) {
 	if name == "" {
 		name = "选择知识库"
 	}
-	ui.MenuButton(c, name, func(m *ui.Menu) {
+	menuButton(c, name, func(m *ui.Menu) {
 		counts := make(map[string]int)
 		for _, item := range e.slots {
 			counts[item.Label]++
@@ -159,7 +159,7 @@ func editorTabs(c *ui.Context, selected *int, label string, names ...string) boo
 		for i, name := range names {
 			item := parts.Segment(i).Height(32).Padding(0, 7).Radius(6).Label(name)
 			if i == *selected {
-				item.Background(t.Accent.Alpha(0.11)).TextColor(t.Accent)
+				item.Background(accentSoft).TextColor(t.Accent)
 			} else if item.Hovered() {
 				item.Background(t.SurfaceHover)
 			}
@@ -177,8 +177,8 @@ func editorTabs(c *ui.Context, selected *int, label string, names ...string) boo
 func (a *nativeApp) editorEntries(c *ui.Context) {
 	e := &a.editor
 	t := c.Theme()
-	pane := ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Margin(0, editorInset, 0, 0).Label("词条面板")
-	pane.Padding(13, 10, 6, 10).Background(paper).Border(1, rule).Radius(10).Clip().Gap(10).Children(func() {
+	pane := panel(c).Grow(1).AlignSelf(ui.Stretch).Margin(0, editorInset, 0, 0).Label("词条面板")
+	pane.Padding(13, 10, 6, 10).Clip().Gap(10).Children(func() {
 		search := ui.SearchField(c, &e.query).FillWidth().Height(36).Tooltip("搜索名称或简介 (Ctrl+K)").Label("搜索词条")
 		if c.Shortcut(ui.Cmd, ui.KeyK) {
 			search.Focus().SetTextSelection(0, len([]rune(e.query)))
@@ -197,7 +197,7 @@ func (a *nativeApp) editorEntries(c *ui.Context) {
 		// List uses Accent as the selected row's fill. Keep the draft dot
 		// visible on that row as well as on unselected rows.
 		listTheme := *t
-		listTheme.Accent, listTheme.AccentText = t.Accent.Alpha(0.11), t.Accent
+		listTheme.Accent, listTheme.AccentText = accentSoft, t.Accent
 		c.SetTheme(&listTheme)
 		items := ui.List(c, &e.list, len(e.visible), func(i int) {
 			entry := row(i)
@@ -260,19 +260,19 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 	readOnly := e.library.ReadOnlyReason != ""
 	t := c.Theme()
 	ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Padding(11, 14).Gap(10).Children(func() {
-		ui.Text(c, d.entry.Name).Bold().FontSize(16).Grow(1).SingleLine().Tooltip(d.entry.Name).Label("词条标题 " + d.entry.Name)
+		ui.Text(c, d.entry.Name).Font(displayFont).FontWeight(600).FontSize(16).Grow(1).SingleLine().Tooltip(d.entry.Name).Label("词条标题 " + d.entry.Name)
 		status := ui.Text(c, d.saveStatus(readOnly)).Role(ui.RoleStatus).SingleLine().Shrink(0).FontSize(12).TextColor(t.TextMuted)
 		if d.dirty() {
-			status.TextColor(ui.Hex("#925b18"))
+			status.TextColor(t.Warning)
 		}
-		ui.PrimaryButton(c, "保存").Height(34).Shrink(0).Tooltip("保存到本机 (Ctrl+S)").Disabled(!d.dirty() || readOnly || a.busy != "").OnClick(func() { a.saveEditor(false) })
+		primaryButton(c, "保存").Shrink(0).Tooltip("保存到本机 (Ctrl+S)").Disabled(!d.dirty() || readOnly || a.busy != "").OnClick(func() { a.saveEditor(false) })
 	})
 	if d.message != "" {
-		ui.Text(c, d.message).TextColor(ui.Hex("#a64131")).Padding(4, 12).MaxLines(2).Tooltip(d.message)
+		ui.Text(c, d.message).TextColor(t.Danger).Padding(4, 12).MaxLines(2).Tooltip(d.message)
 	}
 	if d.stale() && !d.conflict {
-		ui.Row(c).Wrap().FillWidth().Padding(6, 10).AlignItems(ui.Center).Gap(6).Background(ui.Hex("#fbf3e2")).Children(func() {
-			ui.Text(c, "其他程序已修改此词条").FontSize(13).TextColor(ui.Hex("#8a5a1a"))
+		ui.Row(c).Wrap().FillWidth().Padding(6, 10).AlignItems(ui.Center).Gap(6).Background(warningSoft).Children(func() {
+			ui.Text(c, "其他程序已修改此词条").FontSize(13).TextColor(t.Warning)
 			ui.Spacer(c)
 			if d.tab != 2 {
 				if action(c, "查看差异") {
@@ -288,10 +288,10 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 		})
 	}
 	ui.Box(c).Height(1).FillWidth().Background(rule)
-	ui.Row(c).FillWidth().Shrink(0).Padding(6, 10).Gap(6).AlignItems(ui.Center).Background(t.Background).Children(func() {
+	ui.Row(c).FillWidth().Shrink(0).Padding(6, 10).Gap(6).AlignItems(ui.Center).Background(surfaceSoft).Children(func() {
 		editorTabs(c, &d.tab, "正文视图", "编辑", "预览", "对比")
 		ui.Spacer(c)
-		ui.MenuButton(c, "章节", func(m *ui.Menu) {
+		menuButton(c, "章节", func(m *ui.Menu) {
 			sections := editorSections(d.content)
 			if len(sections) == 0 {
 				m.Item("暂无章节").Disabled(true)
@@ -303,11 +303,11 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 				}
 			}
 		}).Height(32).Padding(0, 9).Label("跳转章节")
-		if ui.Button(c, "查找").Height(32).Padding(0, 9).Tooltip("查找正文 (Ctrl+F)").Clicked() || c.Shortcut(ui.Cmd, ui.KeyF) {
+		if secondaryButton(c, "查找").Height(32).Padding(0, 9).Tooltip("查找正文 (Ctrl+F)").Clicked() || c.Shortcut(ui.Cmd, ui.KeyF) {
 			d.tab = 0
 			d.body.Run(editor.Find)
 		}
-		ui.MenuButton(c, "更多", func(m *ui.Menu) {
+		menuButton(c, "更多", func(m *ui.Menu) {
 			if m.Item("重新加载").Disabled(a.busy != "").Chosen() {
 				a.reloadEditor()
 			}
@@ -339,7 +339,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 			d.preview = editorPreview(d.content)
 		}
 		ui.Scroll(c.Key(d)).Grow(1).FillWidth().Padding(16).Children(func() {
-			markdown.View(c, d.preview, &markdown.Options{WrapCode: true, OnLink: func(url string) {
+			markdown.View(c, d.preview, &markdown.Options{Theme: readingTheme, WrapCode: true, OnLink: func(url string) {
 				if err := a.svc.OpenExternal(url); err != nil {
 					a.fail(err)
 				}
@@ -349,7 +349,14 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 		if d.dirty() {
 			ui.Text(c, "− 本机原文      + 当前草稿").FontSize(12).TextColor(t.TextMuted).Padding(8, 14)
 			if d.diff == nil {
-				d.diff = &editor.DiffState{Old: editor.NewBuffer(d.original), New: d.body.Buffer, Layout: editor.DiffUnified, Indicators: editor.DiffClassic, Wrap: true}
+				colors := editor.DefaultTheme(t)
+				colors.Background, colors.Text = paper, inkSecondary
+				colors.Added, colors.Deleted, colors.Modified = t.Success, t.Danger, t.Warning
+				d.diff = &editor.DiffState{
+					Old: editor.NewBuffer(d.original), New: d.body.Buffer,
+					Layout: editor.DiffUnified, Indicators: editor.DiffClassic, Wrap: true,
+					Font: ui.Font{Family: monoFont, Size: 12}, LineHeight: 1.75, TabSize: 4, Theme: colors,
+				}
 			}
 			editor.DiffView(c.Key(d.diff), d.diff).FillWidth().Grow(1)
 		} else {
@@ -376,7 +383,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 func editorFindBar(c *ui.Context, panel ui.Element, f *editor.FindBar) {
 	t := c.Theme()
 	panel.Row().Padding(5).AlignItems(ui.Center).Gap(4).Background(t.Surface).Border(1, t.Border).Radius(6).Children(func() {
-		f.QueryInput(ui.TextInput(c, f.Query()).Width(122).Label("查找正文").Placeholder("查找正文"))
+		f.QueryInput(textField(c, f.Query()).Width(122).Label("查找正文").Placeholder("查找正文"))
 		count, current := f.Matches()
 		full := f.Status()
 		status := full
@@ -388,7 +395,7 @@ func editorFindBar(c *ui.Context, panel ui.Element, f *editor.FindBar) {
 			name, key string
 			run       func()
 		}{{"上一处", "↑", f.Previous}, {"下一处", "↓", f.Next}, {"关闭查找", "×", f.Close}} {
-			if ui.Button(c, b.key).Label(b.name).Tooltip(b.name).Padding(4, 7).KeepFocus().Clicked() {
+			if secondaryButton(c, b.key).Label(b.name).Tooltip(b.name).Padding(4, 7).KeepFocus().Clicked() {
 				b.run()
 			}
 		}

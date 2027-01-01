@@ -177,17 +177,17 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 			heading(c, "重命名知识库")
 			muted(c, slot.display+"   "+localTimestamp(slot.UpdatedAt))
 			ui.Field(c, "本机显示名称", func() {
-				submitted = ui.TextInput(c.Key(slot.Name), &f.label).Disabled(busy).AutoFocus().Submitted()
+				submitted = textField(c.Key(slot.Name), &f.label).Disabled(busy).AutoFocus().Submitted()
 			})
 		})
 		localPanelBar(c, func() {
 			ui.Spacer(c)
-			if ui.Button(c, "取消").Disabled(busy).Clicked() {
+			if secondaryButton(c, "取消").Disabled(busy).Clicked() {
 				f.editing = nil
 			}
 			next := strings.TrimSpace(f.label)
 			blocked := busy || next == "" || next == slot.Label
-			if ui.PrimaryButton(c, "保存").Disabled(blocked).Clicked() || (submitted && !blocked) {
+			if primaryButton(c, "保存").Disabled(blocked).Clicked() || (submitted && !blocked) {
 				svc := a.svc
 				a.run("正在重命名", func() error {
 					return svc.RenameNonokaCopy(slot.Name, slot.Label, next)
@@ -215,13 +215,13 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 			caption = "已统计"
 		}
 		muted(c, caption)
-		ui.Text(c, localBytes(total)).Bold().FontSize(22)
+		ui.Text(c, localBytes(total)).FontWeight(600).FontSize(22)
 		muted(c, fmt.Sprintf("%d 个知识库", len(f.slots)))
 		ui.Spacer(c)
-		if ui.Button(c, "刷新列表").Disabled(busy).Clicked() {
+		if secondaryButton(c, "刷新列表").Disabled(busy).Clicked() {
 			a.reloadLocalStorage("")
 		}
-		if ui.PrimaryButton(c, "一键清理").Disabled(busy || len(quick) == 0).Tooltip("仅清理未使用且无本地改动的团队库").Clicked() {
+		if primaryButton(c, "一键清理").Disabled(busy || len(quick) == 0).Tooltip("仅清理未使用且无本地改动的团队库").Clicked() {
 			a.confirmLocalCleanup(quick, true)
 		}
 	})
@@ -229,10 +229,10 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 		ui.Row(c).Height(8).Shrink(0).Radius(4).Clip().Children(func() {
 			for _, part := range []struct {
 				bytes int64
-				color string
-			}{{quickBytes, "#3f6b4f"}, {eligibleBytes - quickBytes, "#cf782d"}, {total - eligibleBytes, "#807467"}} {
+				color ui.Color
+			}{{quickBytes, c.Theme().Success}, {eligibleBytes - quickBytes, accentMark}, {total - eligibleBytes, inkFaint}} {
 				if part.bytes > 0 {
-					ui.Box(c).FillHeight().Grow(float32(part.bytes)).Background(ui.Hex(part.color))
+					ui.Box(c).FillHeight().Grow(float32(part.bytes)).Background(part.color)
 				}
 			}
 		})
@@ -260,7 +260,7 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 			}
 		}
 		ui.Spacer(c)
-		ui.Select(c, &f.order, []string{"默认排序", "按占用从大到小", "按名称排序"}).Label("知识库排序").Disabled(busy)
+		selectField(c, &f.order, []string{"默认排序", "按占用从大到小", "按名称排序"}).Label("知识库排序").Disabled(busy)
 	})
 	localPanelBody(c.Key("copies")).Label("知识库清单").Dividers(1, rule).Children(func() {
 		for _, slot := range f.ordered() {
@@ -268,7 +268,7 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 				ui.Checkbox(c, &slot.selected, "").Label("选择 " + slot.display).Disabled(busy || !slot.CanDelete)
 				ui.Column(c).Grow(1).Gap(5).Children(func() {
 					ui.Row(c).Gap(8).Children(func() {
-						ui.Text(c, slot.display).Bold().Shrink(1)
+						ui.Text(c, slot.display).FontWeight(600).Shrink(1)
 						if slot.CanClean {
 							localTag(c, "可清理", false)
 						} else if slot.Reason != "" {
@@ -281,13 +281,13 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 				if slot.Incomplete {
 					size = "未知"
 				}
-				ui.Text(c, size).Bold().Shrink(0)
-				if ui.Button(c, "重命名").Label("重命名 " + slot.display).Disabled(busy).Clicked() {
+				ui.Text(c, size).FontWeight(600).Shrink(0)
+				if secondaryButton(c, "重命名").Label("重命名 " + slot.display).Disabled(busy).Clicked() {
 					f.editing = slot
 					f.label = slot.Label
 				}
 				if slot.CanDelete {
-					if ui.Button(c, "删除").Label("删除 " + slot.display).Disabled(busy).Clicked() {
+					if secondaryButton(c, "删除").Label("删除 " + slot.display).Disabled(busy).Clicked() {
 						a.confirmLocalCleanup([]localCopy{*slot}, false)
 					}
 				} else {
@@ -303,7 +303,7 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 		}
 		ui.Spacer(c)
 		muted(c, fmt.Sprintf("已选 %d 项 · %s", len(chosen), localBytes(localCopyBytes(chosen))))
-		if ui.Button(c, "删除所选").Disabled(busy || len(chosen) == 0).Clicked() {
+		if secondaryButton(c, "删除所选").Disabled(busy || len(chosen) == 0).Clicked() {
 			a.confirmLocalCleanup(chosen, false)
 		}
 	})

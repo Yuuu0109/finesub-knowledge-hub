@@ -114,7 +114,7 @@ func ingestPicker(c *ui.Context, title string, entries []object, active object, 
 			current = options[i]
 		}
 	}
-	if ui.Select(c.Key(title), &current, options).Label(title).Width(180).Tooltip(str(active, "name")).Changed() {
+	if selectField(c.Key(title), &current, options).Label(title).Width(180).Tooltip(str(active, "name")).Changed() {
 		if i := slices.Index(options, current); i >= 0 {
 			open(str(entries[i], "id"))
 		}
@@ -131,22 +131,22 @@ func ingestSidebar(c *ui.Context, entries []object, active object, open func(str
 		selected := id == str(active, "id")
 		b := flatButton(c.Key(id), name).FillWidth().Padding(10, 12).Tooltip(name)
 		if selected {
-			b.Background(c.Theme().SurfacePressed)
+			b.Background(accentSoft)
 		}
 		b.Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 				title := ui.Text(c, name).MaxLines(2)
 				if selected {
-					title.Bold().TextColor(c.Theme().Accent)
+					title.FontWeight(600).TextColor(c.Theme().Accent)
 				}
 				muted(c, ingestStatus(row))
 			})
 		}).OnClick(func() { open(id) })
-	}).Width(206).Shrink(0).Padding(5, 8, 5, 5).Gap(4).Dividers(1, rule).Background(paper).Border(1, rule).Radius(10)
+	}).Width(206).Shrink(0).Padding(5, 8, 5, 5).Gap(4).Background(paper).Border(1, rule).Radius(8)
 }
 
 func ingestPanel(c *ui.Context, children func()) {
-	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(14).Gap(10).Radius(10).Background(paper).Border(1, rule).Children(children)
+	panel(c).Grow(1).MinWidth(0).MinHeight(0).Padding(14).Gap(10).Children(children)
 }
 
 func ingestPath(c *ui.Context, path string) ui.Element {
@@ -154,7 +154,7 @@ func ingestPath(c *ui.Context, path string) ui.Element {
 }
 
 func ingestCardTitle(c *ui.Context, title, note string) {
-	ui.Text(c, title).MaxLines(2).Tooltip(title).Bold()
+	ui.Text(c, title).MaxLines(2).Tooltip(title).FontWeight(600)
 	if strings.TrimSpace(note) != "" {
 		muted(c, note)
 	}
@@ -169,7 +169,7 @@ func ingestSelect(c *ui.Context, name string, current *string, ids []string, nam
 		index = 0
 	}
 	choice := names[index]
-	if ui.Select(c.Key(name), &choice, names).Label(name).MaxWidth(310).Changed() {
+	if selectField(c.Key(name), &choice, names).Label(name).MaxWidth(310).Changed() {
 		if selected := slices.Index(names, choice); selected >= 0 {
 			*current = ids[selected]
 			return true
@@ -253,9 +253,9 @@ func ingestPager(c *ui.Context, n int, more bool, load func(int)) {
 		return
 	}
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Button(c, "上一页").Disabled(n <= 1).OnClick(func() { load(n - 1) })
+		secondaryButton(c, "上一页").Disabled(n <= 1).OnClick(func() { load(n - 1) })
 		muted(c, fmt.Sprintf("第 %d 页", n))
-		ui.Button(c, "下一页").Disabled(!more).OnClick(func() { load(n + 1) })
+		secondaryButton(c, "下一页").Disabled(!more).OnClick(func() { load(n + 1) })
 	})
 }
 

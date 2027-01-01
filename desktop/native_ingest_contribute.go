@@ -307,7 +307,7 @@ func (a *nativeApp) viewContribution(c *ui.Context) {
 			return
 		}
 		bar(c, func() {
-			ingestPath(c, str(a.settings, "name")).Bold()
+			ingestPath(c, str(a.settings, "name")).FontWeight(600)
 			if canShareProfile(s.profile) {
 				title := "发布回执"
 				if !s.pushAvailable {
@@ -373,7 +373,7 @@ func (a *nativeApp) viewContribution(c *ui.Context) {
 				muted(c, "支持 Markdown、rendered ZIP 和 FineSub JSONL。预览会将文件发送至团队。")
 			}
 		case "delete":
-			ui.TextInput(c, &s.path).Label("已发布的条目路径").Placeholder("已发布的条目路径，例如 common/示例.md")
+			textField(c, &s.path).Label("已发布的条目路径").Placeholder("已发布的条目路径，例如 common/示例.md")
 		case "local":
 			a.viewPushPicker(c)
 		case "material":
@@ -385,8 +385,8 @@ func (a *nativeApp) viewContribution(c *ui.Context) {
 			title = fmt.Sprintf("发送至团队预览 · %d", len(s.picked))
 		}
 		bar(c, func() {
-			ui.TextInput(c, &s.source).Grow(1).Label("说明或来源").Placeholder("说明或来源（选填）")
-			ui.PrimaryButton(c, title).Disabled(err != nil).OnClick(a.previewContribution)
+			textField(c, &s.source).Grow(1).Label("说明或来源").Placeholder("说明或来源（选填）")
+			primaryButton(c, title).Disabled(err != nil).OnClick(a.previewContribution)
 		})
 	})
 }

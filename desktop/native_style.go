@@ -1,0 +1,84 @@
+package main
+
+import "github.com/egoist/mygo/ui"
+
+// Keep the desktop palette and typography in sync with DESIGN.md. MyGo
+// resolves each family locally and falls back per glyph for mixed scripts.
+const (
+	uiFont      = "Segoe UI Variable Text, Segoe UI, Noto Sans SC, Source Han Sans SC, PingFang SC, Microsoft YaHei UI, Microsoft YaHei, Hiragino Sans GB, sans-serif"
+	displayFont = "Segoe UI Variable Display, " + uiFont
+	monoFont    = "Cascadia Mono, JetBrains Mono, Consolas, Noto Sans SC, Source Han Sans SC, PingFang SC, Microsoft YaHei UI, monospace"
+	readingFont = "Yu Mincho, YuMincho, Source Han Serif SC, Noto Serif SC, Songti SC, SimSun, serif"
+)
+
+var (
+	paper        = ui.Hex("#fffefa")
+	surfaceSoft  = ui.Hex("#f9f7f3")
+	sidebarColor = ui.Hex("#f0ece5")
+	rule         = ui.Hex("#e7e1d8")
+	inkSecondary = ui.Hex("#514a43")
+	inkFaint     = ui.Hex("#807467")
+	accentSoft   = ui.Hex("#fff4e8")
+	avatarColor  = ui.Hex("#fbe4c9")
+	accentMark   = ui.Hex("#cf782d")
+	successSoft  = ui.Hex("#eef3ee")
+	warningSoft  = ui.Hex("#fbf3e2")
+	dangerSoft   = ui.Hex("#fcefec")
+
+	warmTheme = func() *ui.Theme {
+		t := ui.LightTheme()
+		t.Font, t.FontSize, t.Radius = uiFont, 14, 8
+		t.Background, t.Surface, t.SurfaceHover, t.SurfacePressed = ui.Hex("#f6f4f0"), paper, ui.Hex("#eee9e1"), rule
+		t.Border, t.Text, t.TextMuted = ui.Hex("#d5cabc"), ui.Hex("#2c2824"), ui.Hex("#756a60")
+		t.Accent, t.AccentHover, t.AccentPressed, t.AccentText = ui.Hex("#a4551b"), ui.Hex("#884318"), ui.Hex("#663516"), paper
+		t.Selection, t.Focus = accentMark.Alpha(0.23), t.Accent.Alpha(0.65)
+		t.Danger, t.Warning, t.Success = ui.Hex("#a8271c"), ui.Hex("#8a5a1a"), ui.Hex("#3f6b4f")
+		t.Inverse, t.InverseText, t.Scrollbar = t.Text, paper, inkFaint.Alpha(0.45)
+		return t
+	}()
+)
+
+// Leave background and pressed states to MyGo so disabled, pointer and
+// keyboard interactions all use the same theme.
+func compactControl(b ui.Element) ui.Element {
+	return b.Height(34).Padding(0, 11).Gap(7).FontSize(13).FontWeight(500)
+}
+
+func standardControl(b ui.Element) ui.Element {
+	return b.Height(38).Padding(0, 15).Gap(7).FontSize(14).FontWeight(500)
+}
+
+func secondaryButton(c *ui.Context, label string) ui.Element {
+	return compactControl(ui.Button(c, label)).TextColor(inkSecondary)
+}
+
+func primaryButton(c *ui.Context, label string) ui.Element {
+	return compactControl(ui.PrimaryButton(c, label))
+}
+
+func menuButton(c *ui.Context, label string, build func(*ui.Menu)) ui.Element {
+	return compactControl(ui.MenuButton(c, label, build)).TextColor(inkSecondary)
+}
+
+func selectField(c *ui.Context, selected *string, options []string) ui.Element {
+	return compactControl(ui.Select(c, selected, options)).TextColor(inkSecondary)
+}
+
+func textField(c *ui.Context, value *string) ui.Element {
+	return ui.TextInput(c, value).Height(34).Padding(0, 11)
+}
+
+func panel(c *ui.Context) ui.Element {
+	return ui.Column(c).Radius(8).Background(paper).Border(1, rule)
+}
+
+func pageTitle(c *ui.Context, title string) {
+	ui.Text(c, title).Font(displayFont).FontSize(24).FontWeight(600)
+}
+
+func buttonIcon(c *ui.Context, b ui.Element, icon, label string) ui.Element {
+	return b.Label(label).Children(func() {
+		symbol(c, icon, 16)
+		ui.Text(c, label).SingleLine()
+	})
+}

@@ -130,13 +130,13 @@ func reviewFields(c *ui.Context, title string, items []reviewField) {
 		return
 	}
 	reviewPaper(c).Children(func() {
-		ui.Text(c, title).Bold().FontSize(17)
+		ui.Text(c, title).FontWeight(600).FontSize(17)
 		for _, f := range items {
 			if f.key == "固定环节" {
-				ui.Text(c, "固定环节").Bold()
+				ui.Text(c, "固定环节").FontWeight(600)
 				bar(c, func() {
 					for _, segment := range strings.Split(f.value, "、") {
-						ui.Text(c, segment).Padding(6, 9).Shrink(1).Background(c.Theme().Selection).Radius(6)
+						ui.Text(c, segment).Padding(6, 9).Shrink(1).Background(accentSoft).Radius(6)
 					}
 				})
 				continue
@@ -147,7 +147,7 @@ func reviewFields(c *ui.Context, title string, items []reviewField) {
 			}
 			row.Children(func() {
 				if f.key != "" {
-					ui.Text(c, f.key).Width(108).Bold()
+					ui.Text(c, f.key).Width(108).FontWeight(600)
 				}
 				ui.Text(c, f.value).Grow(1).Shrink(1).Selectable()
 			})
@@ -177,11 +177,11 @@ func (a *nativeApp) reviewProfileView(c *ui.Context) {
 		card(c, func() {
 			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 				if name := []rune(strings.TrimSpace(e.Title)); len(name) > 0 {
-					ui.Text(c, string(name[0])).FontSize(25).Bold().TextColor(c.Theme().Accent).Padding(16).Background(c.Theme().Selection).Radius(30)
+					ui.Text(c, string(name[0])).FontSize(25).FontWeight(600).TextColor(c.Theme().Accent).Padding(16).Background(accentSoft).Radius(30)
 				}
 				ui.Column(c).Grow(1).Shrink(1).Gap(5).Children(func() {
 					muted(c, "主播档案")
-					ui.Text(c, e.Title).Bold().FontSize(20).Selectable()
+					ui.Text(c, e.Title).FontWeight(600).FontSize(20).Selectable()
 					if p.name != "" {
 						muted(c, p.name)
 					}
@@ -231,7 +231,7 @@ func (a *nativeApp) reviewProfileView(c *ui.Context) {
 			bar(c, func() {
 				heading(c, fmt.Sprintf("知识库词条 · %d", len(p.entries)))
 				ui.Spacer(c)
-				ui.Select(c, &p.kind, p.kinds).Label("词条类型").MaxWidth(260)
+				selectField(c, &p.kind, p.kinds).Label("词条类型").MaxWidth(260)
 			})
 			for _, item := range p.entries {
 				if p.kind != "全部" && p.kind != item.Kind {
@@ -239,7 +239,7 @@ func (a *nativeApp) reviewProfileView(c *ui.Context) {
 				}
 				ui.Column(c.Key(item.ID)).Gap(4).Children(func() {
 					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, item.Title).Grow(1).Shrink(1).Bold().MaxLines(2).Tooltip(item.Title)
+						ui.Text(c, item.Title).Grow(1).Shrink(1).FontWeight(600).MaxLines(2).Tooltip(item.Title)
 						meta := reviewMeta(item.Kind, reviewBadge(item), fmt.Sprintf("%d 条审核", item.Count))
 						ui.Text(c, meta).FontSize(13).TextColor(c.Theme().TextMuted).MaxWidth(240).SingleLine().Tooltip(meta)
 						if action(c, "详情") {

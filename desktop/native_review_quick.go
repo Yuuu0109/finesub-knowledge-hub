@@ -39,31 +39,36 @@ func reviewChoice(value string) string {
 	return value
 }
 
-func reviewPair(c *ui.Context, row reviewChange) {
+func reviewPair(c *ui.Context, row reviewChange, compact bool) {
 	kind := "修改"
 	if row.After == "" {
 		kind = "删除"
 	} else if row.Before == "" {
 		kind = "新增"
 	}
+	side := func(caption, text string, background, labelColor ui.Color) {
+		ui.Column(c).Grow(1).Basis(0).Gap(6).Radius(8).Padding(12).Background(background).Children(func() {
+			ui.Text(c, caption).FontSize(12).FontWeight(600).TextColor(labelColor)
+			body := ui.Text(c, text).FillWidth().Selectable().TextColor(c.Theme().Text)
+			if compact {
+				body.Font(uiFont).FontSize(15).FontWeight(400).LineHeight(1.6)
+			} else {
+				body.Font(readingFont).FontSize(20).FontWeight(500).LineHeight(1.65)
+			}
+		})
+	}
 	ui.Column(c).Gap(6).Children(func() {
-		ui.Text(c, reviewMeta(row.Section, kind)).Bold()
+		ui.Text(c, reviewMeta(row.Section, kind)).FontWeight(600).TextColor(inkSecondary)
 		ui.Row(c).Gap(10).AlignItems(ui.Stretch).Children(func() {
 			if row.Before != "" {
-				ui.Column(c).Grow(1).Basis(0).Gap(6).Radius(8).Padding(12).Background(ui.Hex("#f2f4f5")).Children(func() {
-					muted(c, "原内容")
-					paragraph(c, row.Before)
-				})
+				side("原内容", row.Before, surfaceSoft, c.Theme().TextMuted)
 			}
 			if row.After != "" {
-				ui.Column(c).Grow(1).Basis(0).Gap(6).Radius(8).Padding(12).Background(ui.Hex("#e1f6e9")).Children(func() {
-					proposed := "拟改为"
-					if row.Before == "" {
-						proposed = "拟新增"
-					}
-					muted(c, proposed)
-					paragraph(c, row.After)
-				})
+				proposed := "拟改为"
+				if row.Before == "" {
+					proposed = "拟新增"
+				}
+				side(proposed, row.After, successSoft, c.Theme().Success)
 			}
 		})
 	})
@@ -164,7 +169,7 @@ func (a *nativeApp) reviewDeckView(c *ui.Context) {
 			heading(c, "快速审核")
 			muted(c, fmt.Sprintf("已答 %d / %d", deck.Done, deck.Total))
 			ui.Spacer(c)
-			if ui.Button(c, "撤回上一题   Z").Disabled(disabled || deck.Previous == nil).Clicked() {
+			if secondaryButton(c, "撤回上一题   Z").Disabled(disabled || deck.Previous == nil).Clicked() {
 				a.undoReview()
 			}
 			if action(c, "返回团队库") {
@@ -188,7 +193,7 @@ func (a *nativeApp) reviewDeckView(c *ui.Context) {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						ui.Column(c).Grow(1).Shrink(1).Gap(4).Children(func() {
 							reviewCaption(c, reviewMeta(topic, card.versionLabel()))
-							ui.Text(c, card.Title).FontSize(17).Bold().MaxLines(2).Tooltip(card.Title)
+							ui.Text(c, card.Title).FontSize(17).FontWeight(600).MaxLines(2).Tooltip(card.Title)
 						})
 						if action(c, "查看全文") {
 							a.goTo("review", card.EntryID)
@@ -197,7 +202,7 @@ func (a *nativeApp) reviewDeckView(c *ui.Context) {
 					if card.Context != "" {
 						muted(c, card.Context)
 					}
-					reviewPair(c, card.reviewChange)
+					reviewPair(c, card.reviewChange, false)
 					if card.Citation != "" {
 						paragraph(c, card.Citation)
 					}
@@ -217,7 +222,7 @@ func (a *nativeApp) reviewDeckView(c *ui.Context) {
 					deck.explain = !deck.explain
 				}
 				ui.Spacer(c)
-				if ui.Button(c, "跳过   S").Disabled(disabled || len(deck.Items) < 2).Clicked() {
+				if secondaryButton(c, "跳过   S").Disabled(disabled || len(deck.Items) < 2).Clicked() {
 					a.answerReview("skip")
 				}
 			})
@@ -229,13 +234,13 @@ func (a *nativeApp) reviewDeckView(c *ui.Context) {
 						}
 					}
 				})
-				field := ui.TextInput(c, &deck.reason).Label("原因或修改建议").Placeholder("也可以直接写建议（选填）")
+				field := textField(c, &deck.reason).Label("原因或修改建议").Placeholder("也可以直接写建议（选填）")
 				typing = field.Focused() || field.Composing()
 			}
 			ui.Row(c).Gap(8).Children(func() {
 				for i, choice := range []string{"ok", "issue", "unsure"} {
 					title := fmt.Sprintf("%s   %d", reviewChoice(choice), i+1)
-					if ui.Button(c, title).Grow(1).Basis(0).Height(44).Disabled(disabled).Clicked() {
+					if secondaryButton(c, title).Grow(1).Basis(0).Height(44).Disabled(disabled).Clicked() {
 						a.answerReview(choice)
 					}
 				}
@@ -444,17 +449,17 @@ func (a *nativeApp) triageView(c *ui.Context) {
 	r := &a.review
 	t := &r.triage
 	if row := t.editing; row != nil {
-		ui.Text(c, row.Title).Bold().FontSize(18).MaxLines(2).Tooltip(row.Title)
+		ui.Text(c, row.Title).FontWeight(600).FontSize(18).MaxLines(2).Tooltip(row.Title)
 		if row.Push != nil {
 			ui.Text(c, reviewPushWarning).TextColor(c.Theme().Danger)
 		}
 		if ui.TextArea(c.Key(row.ID), &r.edit.Content).Label("修改正文").Disabled(a.busy != "").Grow(1).Changed() {
 			r.edit.mark(c)
 		}
-		ui.TextInput(c, &t.reason).Disabled(a.busy != "").Placeholder("修改备注（选填）")
+		textField(c, &t.reason).Disabled(a.busy != "").Placeholder("修改备注（选填）")
 		bar(c, func() {
 			ui.Spacer(c)
-			if ui.Button(c, "取消").Disabled(a.busy != "").Clicked() {
+			if secondaryButton(c, "取消").Disabled(a.busy != "").Clicked() {
 				cancel := func() {
 					if a.clearReviewEdit() {
 						t.editing = nil
@@ -468,7 +473,7 @@ func (a *nativeApp) triageView(c *ui.Context) {
 					cancel()
 				}
 			}
-			if ui.PrimaryButton(c, "保存并通过").Disabled(a.busy != "" || strings.TrimSpace(r.edit.Content) == "").Clicked() {
+			if primaryButton(c, "保存并通过").Disabled(a.busy != "" || strings.TrimSpace(r.edit.Content) == "").Clicked() {
 				a.decideTriage(*row, true, true)
 			}
 		})
@@ -500,11 +505,11 @@ func (a *nativeApp) triageView(c *ui.Context) {
 		}
 		if t.Count > 20 {
 			ui.Spacer(c)
-			if ui.Button(c, "上一页").Disabled(t.page <= 1).Clicked() {
+			if secondaryButton(c, "上一页").Disabled(t.page <= 1).Clicked() {
 				a.loadTriage(t.scope, t.page-1)
 			}
 			ui.Textf(c, "%d / %d", t.page, (t.Count+19)/20)
-			if ui.Button(c, "下一页").Disabled(t.page*20 >= t.Count).Clicked() {
+			if secondaryButton(c, "下一页").Disabled(t.page*20 >= t.Count).Clicked() {
 				a.loadTriage(t.scope, t.page+1)
 			}
 		}
@@ -520,10 +525,10 @@ func (a *nativeApp) triageView(c *ui.Context) {
 				}
 			}
 			ui.Spacer(c)
-			if ui.Button(c, "批量通过").Disabled(disabled || len(items) == 0).Clicked() {
+			if secondaryButton(c, "批量通过").Disabled(disabled || len(items) == 0).Clicked() {
 				a.bulkTriage(false)
 			}
-			if ui.PrimaryButton(c, "通过并发布").Disabled(disabled || len(items) == 0).Clicked() {
+			if primaryButton(c, "通过并发布").Disabled(disabled || len(items) == 0).Clicked() {
 				a.bulkTriage(true)
 			}
 		})
@@ -540,7 +545,7 @@ func (a *nativeApp) triageView(c *ui.Context) {
 						if row.selectable() {
 							ui.Checkbox(c, &row.selected, "").Label("选择 " + row.Title)
 						}
-						ui.Text(c, row.Title).Bold().FontSize(17).Grow(1).Shrink(1).MaxLines(2).Tooltip(row.Title)
+						ui.Text(c, row.Title).FontWeight(600).FontSize(17).Grow(1).Shrink(1).MaxLines(2).Tooltip(row.Title)
 						reviewCaption(c, reviewMeta(label(row.Category), row.versionLabel()))
 						if row.Operation == "delete" {
 							ui.Text(c, "拟删除").TextColor(c.Theme().Danger)
@@ -562,7 +567,7 @@ func (a *nativeApp) triageView(c *ui.Context) {
 						if !row.expanded && index >= 4 {
 							break
 						}
-						reviewPair(c, part)
+						reviewPair(c, part, true)
 					}
 					if len(row.Rows) > 4 {
 						ui.Checkbox(c, &row.expanded, fmt.Sprintf("展开其余 %d 处改动", len(row.Rows)-4))
@@ -582,7 +587,7 @@ func (a *nativeApp) triageView(c *ui.Context) {
 					}
 					if t.returning == row.ID {
 						bar(c, func() {
-							reason := ui.TextInput(c, &t.reason).Grow(1).Placeholder("退回说明（选填）")
+							reason := textField(c, &t.reason).Grow(1).Placeholder("退回说明（选填）")
 							if action(c, "取消") {
 								t.returning = ""
 								t.reason = ""
@@ -604,7 +609,7 @@ func (a *nativeApp) triageView(c *ui.Context) {
 						if row.Operation != "delete" && row.Group == "" && action(c, "编辑") {
 							a.startTriageEdit(*row)
 						}
-						if ui.PrimaryButton(c, "通过").Disabled(!row.approvable()).Clicked() {
+						if primaryButton(c, "通过").Disabled(!row.approvable()).Clicked() {
 							a.decideTriage(*row, true, false)
 						}
 					})
