@@ -8,9 +8,9 @@ import (
 // Keep the desktop palette and typography in sync with DESIGN.md. MyGo
 // resolves each family locally and falls back per glyph for mixed scripts.
 const (
-	uiFont      = "Segoe UI Variable Text, Segoe UI, Noto Sans SC, Source Han Sans SC, PingFang SC, Microsoft YaHei UI, Microsoft YaHei, Hiragino Sans GB, sans-serif"
-	displayFont = "Segoe UI Variable Display, " + uiFont
-	monoFont    = "Cascadia Mono, JetBrains Mono, Consolas, Noto Sans SC, Source Han Sans SC, PingFang SC, Microsoft YaHei UI, monospace"
+	uiFont      = "Calibri, Segoe UI, Noto Sans SC, Source Han Sans SC, PingFang SC, Microsoft YaHei UI, Microsoft YaHei, Hiragino Sans GB, sans-serif"
+	displayFont = uiFont
+	monoFont    = "JetBrains Mono NL, JetBrains Mono, Consolas, Cascadia Mono, Noto Sans SC, Source Han Sans SC, PingFang SC, Microsoft YaHei UI, monospace"
 
 	entrySize       = 14
 	entryLineHeight = 1.9
