@@ -85,6 +85,8 @@ export type NonokaApplyResult = {
 export type MergeRunnerState = {
   running: boolean;
   sessionId: string;
+  teamId: string;
+  userId: string;
   provider: string;
   model: string;
   currentPath: string;
@@ -331,16 +333,16 @@ export function removeNonokaCopies(slots: NonokaStorageItem[], quick: boolean) {
   return call<{ removed: number; freedBytes: number; warning: string }>("shell.RemoveNonokaCopies", { items, quick });
 }
 
-export function getMergeRunnerState(): Promise<MergeRunnerState> {
-  return call<MergeRunnerState>("shell.GetMergeRunnerState");
+export function getMergeRunnerState(teamId: string, userId: string): Promise<MergeRunnerState> {
+  return call<MergeRunnerState>("shell.GetMergeRunnerState", confirmedTeamServer(), teamId, userId);
 }
 
-export function startMergeRunner(sessionId: string): Promise<MergeRunnerState> {
-  return call<MergeRunnerState>("shell.StartMergeRunner", confirmedTeamServer(), sessionId);
+export function startMergeRunner(sessionId: string, teamId: string, userId: string): Promise<MergeRunnerState> {
+  return call<MergeRunnerState>("shell.StartMergeRunner", confirmedTeamServer(), sessionId, teamId, userId);
 }
 
-export function stopMergeRunner(): Promise<MergeRunnerState> {
-  return call<MergeRunnerState>("shell.StopMergeRunner");
+export function stopMergeRunner(sessionId: string, teamId: string, userId: string): Promise<MergeRunnerState> {
+  return call<MergeRunnerState>("shell.StopMergeRunner", confirmedTeamServer(), sessionId, teamId, userId);
 }
 
 export function subscribeMergeProgress(handler: (state: MergeRunnerState) => void): () => void {

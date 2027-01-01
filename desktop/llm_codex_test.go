@@ -49,7 +49,7 @@ func TestCodexLoginCheckIsSeparateFromMerge(t *testing.T) {
 			if _, err := svc.SaveLocalConfig(input); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := svc.StartMergeRunner("http://127.0.0.1", "test"); err == nil || !strings.Contains(err.Error(), "AGENTS") {
+			if _, err := svc.StartMergeRunner("http://127.0.0.1", "test", "team", "admin"); err == nil || !strings.Contains(err.Error(), "AGENTS") {
 				t.Fatalf("merge should still reject global instructions: %v", err)
 			}
 		})

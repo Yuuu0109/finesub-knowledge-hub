@@ -585,10 +585,69 @@ class ReviewClient:
             raise RuntimeError(f'HTTP {exc.code} {path}: {detail[:300]}') from exc
 
     def login(self, team: str, passphrase: str, username: str, password: str) -> None:
-        r1 = self.call('POST', '/auth/enter', {'team': team, 'passphrase': passphrase})
-        self.csrf = r1['csrf']
-        r2 = self.call('POST', '/auth/login', {'username': username, 'password': password})
-        self.csrf = r2['csrf']
+        ref = team.strip()
+        credentials = {'username': username, 'password': password}
+
+        def authenticate(path, payload):
+            result = self.call('POST', path, payload)
+            self.csrf = result.get('csrf') or ''
+            if not self.csrf:
+                raise RuntimeError('服务器未返回登录校验令牌')
+            return result
+
+        def target_id(teams):
+            matches = [t for t in teams if ref in (t.get('id'), t.get('slug'))]
+            if not ref or len(matches) != 1 or not matches[0].get('id') or matches[0].get('active') is False:
+                raise RuntimeError('无法唯一确定目标团队，请检查 --team 指定的团队标识或 ID')
+            if matches[0].get('can_manage') is False:
+                raise RuntimeError('当前账号无权管理目标团队')
+            return matches[0]['id']
+
+        def check_team(identity, expected):
+            current = identity.get('team') or {}
+            if current.get('id') != expected or ref not in (expected, current.get('slug')) or current.get('active') is False:
+                raise RuntimeError('登录团队与目标团队不一致，已停止汇总')
+
+        self.jar.clear()
+        self.csrf = ''
+        try:
+            bootstrap = self.call('GET', '/bootstrap')
+            account = bootstrap.get('account_auth') is True
+            if account:
+                identity = authenticate('/auth/sign-in', credentials)
+                user_id = identity['user']['id']
+                expected = target_id(identity.get('teams') or [])
+                if (identity.get('team') or {}).get('id') != expected:
+                    identity = authenticate('/auth/switch', {'team_id': expected})
+                check_team(identity, expected)
+                if not identity.get('account') or identity['user']['id'] != user_id:
+                    raise RuntimeError('切换团队后登录账号已变化')
+                # A user can be a member in the initial team and manage the target.
+                if identity['user'].get('role') != 'admin':
+                    identity = authenticate('/auth/login', credentials)
+            else:
+                if not passphrase:
+                    raise RuntimeError('旧版服务器需要团队访问口令，请设置 --passphrase 或 REVIEW_PASSPHRASE')
+                teams = bootstrap.get('teams')
+                expected = target_id(teams) if teams else None
+                entered = authenticate('/auth/enter', {'team': ref, 'passphrase': passphrase})
+                expected = expected or target_id([entered.get('team') or {}])
+                check_team(entered, expected)
+                identity = authenticate('/auth/login', credentials)
+                user_id = identity['user']['id']
+
+            # Confirm the effective cookie session before the first lease.
+            for result in (identity, self.call('GET', '/auth/me')):
+                check_team(result, expected)
+                user = result.get('user') or {}
+                if (not user_id or user.get('id') != user_id or user.get('role') != 'admin'
+                        or user.get('username') != username.strip().lower() or user.get('active') is False
+                        or result.get('csrf') != self.csrf or (account and not result.get('account'))):
+                    raise RuntimeError('无法确认当前账号在目标团队的管理员权限')
+        except Exception:
+            self.jar.clear()
+            self.csrf = ''
+            raise
 
 
 def run_cloud_sync(client: ReviewClient, session_id: str, provider: RunnerProvider, *,

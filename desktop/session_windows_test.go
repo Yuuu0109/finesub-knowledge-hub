@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -9,6 +10,34 @@ import (
 	"testing"
 	"time"
 )
+
+func TestReviewSessionResetClearsCloudMerge(t *testing.T) {
+	isolateSessionDir(t)
+	const origin = "https://review.example.test:8100"
+	u, _ := url.Parse(origin)
+	for _, action := range []string{"restore", "leave", "drop-admin"} {
+		t.Run(action, func(t *testing.T) {
+			s := newTestShell(t)
+			j := s.client.Jar.(*reviewJar)
+			j.SetCookies(u, []*http.Cookie{
+				{Name: accessCookie, Value: "member", Path: "/"},
+				{Name: adminCookie, Value: "admin", Path: "/"},
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			j.runner = &cloudMergeRun{scope: mergeScope{origin, "A", "user"}, cancel: cancel}
+			var err error
+			if action == "restore" {
+				_, err = s.RestoreReviewSession(origin)
+			} else {
+				err = s.ForgetReviewSession(origin, action == "drop-admin")
+			}
+			if err != nil || j.runner != nil || ctx.Err() == nil {
+				t.Fatalf("cloud merge survived %s: %v", action, err)
+			}
+		})
+	}
+}
 
 func newTestShell(t *testing.T) *shellService {
 	t.Helper()

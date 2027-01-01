@@ -24,6 +24,7 @@ const (
 type reviewJar struct {
 	mu      sync.Mutex
 	origins map[string]*originSession
+	runner  *cloudMergeRun // belongs to this client, guarded by mu like the cookies
 }
 
 type originSession struct {
@@ -95,10 +96,14 @@ func sessionExpiry(cookie *http.Cookie, now time.Time) time.Time {
 func (j *reviewJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	s := j.session(reviewOrigin(u))
+	origin := reviewOrigin(u)
+	s := j.session(origin)
 	s.jar.SetCookies(u, cookies)
 	now := time.Now()
 	for _, cookie := range cookies {
+		if cookie.Name == accessCookie || cookie.Name == adminCookie {
+			j.clearRunnerLocked(origin)
+		}
 		if cookie.Name != accessCookie {
 			continue
 		}
@@ -167,6 +172,7 @@ func (s *shellService) RestoreReviewSession(server string) (*ReviewSessionInfo, 
 	j := s.client.Jar.(*reviewJar)
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	j.clearRunnerLocked(origin)
 	state := j.session(origin)
 	u, _ := url.Parse(origin + "/api/auth/me")
 	state.dropAdmin(u)
@@ -236,6 +242,7 @@ func (s *shellService) ForgetReviewSession(server string, adminOnly bool) error 
 	j := s.client.Jar.(*reviewJar)
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	j.clearRunnerLocked(origin)
 	if adminOnly {
 		// An offline logout cannot receive the server's deletion cookie.
 		// Drop the administrator token while keeping the original member.

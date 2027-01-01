@@ -19,7 +19,7 @@ import {
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
 
-const { go, toast } = useApp();
+const { go, toast, settings, user } = useApp();
 // Older team servers predate these two eligibility flags.
 type WorkUnit = MergeUnit & { needs_manual_review?: boolean; can_auto_approve?: boolean };
 type UnitFilter = "manual" | "model" | "ready" | "all";
@@ -317,17 +317,29 @@ async function commitReady(autoApprove: boolean) {
 
 async function loadDesktopLocal() {
   try {
-    const [cfg, st] = await Promise.all([getLocalConfig(), getMergeRunnerState()]);
+    const [cfg, st] = await Promise.all([
+      getLocalConfig(),
+      getMergeRunnerState(settings.value.team_id, user.value?.id || ""),
+    ]);
     localConfig.value = cfg;
-    runnerState.value = st;
+    if (ownsRunner(st)) runnerState.value = st;
   } catch {}
+}
+
+function ownsRunner(st: MergeRunnerState) {
+  return st.teamId === settings.value.team_id && st.userId === user.value?.id;
 }
 
 async function startLocalMerge() {
   if (!active.value || runnerBusy.value) return;
+  if (!user.value || !settings.value.team_id || active.value.team_id !== settings.value.team_id) {
+    toast("团队已变化，请重新打开汇总", true);
+    return;
+  }
   runnerBusy.value = true;
   try {
-    runnerState.value = await startMergeRunner(active.value.id);
+    const st = await startMergeRunner(active.value.id, settings.value.team_id, user.value.id);
+    if (ownsRunner(st)) runnerState.value = st;
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), true);
   } finally {
@@ -336,8 +348,10 @@ async function startLocalMerge() {
 }
 
 async function stopLocalMerge() {
+  if (!active.value || !user.value || !runnerState.value || !ownsRunner(runnerState.value)) return;
   try {
-    runnerState.value = await stopMergeRunner();
+    const st = await stopMergeRunner(active.value.id, settings.value.team_id, user.value.id);
+    if (ownsRunner(st)) runnerState.value = st;
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), true);
   }
@@ -348,6 +362,7 @@ onMounted(() => {
   loadDesktopLocal();
   window.addEventListener("desktop-model-changed", loadDesktopLocal);
   unsubscribeProgress = subscribeMergeProgress((st) => {
+    if (!ownsRunner(st)) return;
     const wasRunning = !!runnerState.value?.running;
     runnerState.value = st;
     if (wasRunning && !st.running && active.value && st.sessionId === active.value.id) {

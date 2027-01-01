@@ -88,8 +88,9 @@ try {
     window.extractCalls = [];
     window.localCalls = [];
     window.sessionCalls = [];
+    const team = { id: 'default', slug: 'default', name: '美香字幕组知识库' };
     const sessions = ['1', '2'].map(id => ({
-      id, name: '汇总测试' + id, sources: [], status: 'collecting', updated_at: '2026-12-29T00:00:00Z',
+      id, team_id: team.id, name: '汇总测试' + id, sources: [], status: 'collecting', updated_at: '2026-12-29T00:00:00Z',
       profile: 'finesub-0.9.0', stats: { total_units: 0, buckets: {} },
     }));
     window.invalidEvents = [];
@@ -200,7 +201,7 @@ try {
           if (path === '/api/auth/enter') {
             window.signedIn = true;
             window.adminActive = false;
-            answer(200, 'OK', { user: member, csrf: 'member' });
+            answer(200, 'OK', { user: member, team, csrf: 'member' });
             return;
           }
           if (window.signedIn) {
@@ -208,7 +209,7 @@ try {
               if (window.scenario.rejectAdmin) answer(401, 'Unauthorized', { detail: '管理员账号或密码错误' });
               else {
                 window.adminActive = true;
-                answer(200, 'OK', { user, csrf: 'fixture' });
+                answer(200, 'OK', { user, team, csrf: 'fixture' });
               }
               return;
             }
@@ -236,9 +237,9 @@ try {
               return;
             }
             const data = {
-              '/api/users': [user], '/api/notices': [], '/api/settings': { name: '美香字幕组知识库' }, '/api/teams': [],
-              '/api/auth/me': window.adminActive ? { user, csrf: 'fixture' } : { user: member, csrf: 'member' },
-              '/api/auth/logout': { user: member, csrf: 'member' },
+              '/api/users': [user], '/api/notices': [], '/api/settings': { name: team.name, team_id: team.id }, '/api/teams': [],
+              '/api/auth/me': window.adminActive ? { user, team, csrf: 'fixture' } : { user: member, team, csrf: 'member' },
+              '/api/auth/logout': { user: member, team, csrf: 'member' },
               '/api/quick/cards': { items: [], done: 0, total: 0 },
               '/api/releases': window.releases, '/api/releases/candidates': [],
               '/api/releases/native-2/rollback-preview': { parent_id: 'legacy-1', compensating: true, items: [] },
@@ -434,9 +435,9 @@ try {
         };
         if (method === 'shell.StartMergeRunner') {
           window.mergeArgs = args;
-          return window.mygo.call('shell.GetMergeRunnerState');
+          return window.mygo.call('shell.GetMergeRunnerState', args[0], args[2], args[3]);
         }
-        if (method === 'shell.GetMergeRunnerState') return { running: false, sessionId: '', provider: '', model: '', currentPath: '', completed: 0, repaired: 0, failed: 0, message: '' };
+        if (method === 'shell.GetMergeRunnerState') return { running: false, sessionId: '', teamId: args[1], userId: args[2], provider: '', model: '', currentPath: '', completed: 0, repaired: 0, failed: 0, message: '' };
         throw new Error('Unexpected call: ' + method);
       }
     };
@@ -1308,7 +1309,7 @@ try {
   await mergeView.locator('.runner-title').filter({ hasText: 'codex-b' }).waitFor();
   checks.push('本机配置仅保留模型设置和检查更新，保存后汇总页回显模型，不读取知识库状态');
   await click('开始本机汇总');
-  assert.deepEqual(await page.evaluate(() => window.mergeArgs), [serverAddress, '1']);
+  assert.deepEqual(await page.evaluate(() => window.mergeArgs), [serverAddress, '1', 'default', 'test-admin']);
   await mergeView.screenshot({ path: join(evidence, 'source-uploaded.png') });
   const posted = await page.evaluate(() => window.sourceBody);
   assert.ok(posted.includes('PK\x00\xff') && posted.includes('member_library'));

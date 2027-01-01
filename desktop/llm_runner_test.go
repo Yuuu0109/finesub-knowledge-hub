@@ -121,7 +121,7 @@ func TestLLMConnectionCredentialScope(t *testing.T) {
 				t.Fatalf("model list accepted a custom endpoint without a key: %v", err)
 			}
 			svc.client = server.Client()
-			if _, err := svc.StartMergeRunner(server.URL, "test"); err == nil || !strings.Contains(err.Error(), "API Key") {
+			if _, err := svc.StartMergeRunner(server.URL, "test", "team", "admin"); err == nil || !strings.Contains(err.Error(), "API Key") {
 				t.Fatalf("merge accepted a custom endpoint without a key: %v", err)
 			}
 			if len(requests) != 0 {
@@ -183,7 +183,7 @@ func TestRemoteHTTPModelConfigRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.client = &http.Client{}
-	if _, err := svc.StartMergeRunner("http://127.0.0.1", "test"); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+	if _, err := svc.StartMergeRunner("http://127.0.0.1", "test", "team", "admin"); err == nil || !strings.Contains(err.Error(), "HTTPS") {
 		t.Fatalf("merge did not reject previously saved remote HTTP: %v", err)
 	}
 }
@@ -308,7 +308,7 @@ func TestMergeSyncDoesNotRepeatExhaustedUnits(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/auth/me":
-			_ = json.NewEncoder(w).Encode(map[string]string{"csrf": "test"})
+			_ = json.NewEncoder(w).Encode(mergeTestIdentity("team", "admin", "test"))
 		case "/api/merge-sessions/s/tasks/lease":
 			leases++
 			ids := []string{"invalid", "offline"}
@@ -335,7 +335,7 @@ func TestMergeSyncDoesNotRepeatExhaustedUnits(t *testing.T) {
 	}))
 	defer srv.Close()
 	invoker := budgetInvoker{calls: make(map[string]int)}
-	state := executeMergeSync(context.Background(), srv.Client(), srv.URL, "s", invoker, nil)
+	state := executeMergeSync(context.Background(), srv.Client(), mergeScope{srv.URL, "team", "admin"}, "s", invoker, nil)
 	if state.Running || state.Failed != 2 || state.Completed != 1 || state.Repaired != 0 ||
 		invoker.calls["invalid"] != 3 || invoker.calls["offline"] != 1 || invoker.calls["valid"] != 1 {
 		t.Fatalf("unexpected result: %+v, calls: %v", state, invoker.calls)
@@ -380,7 +380,7 @@ func TestHTTPAPIInvokerAndRepairLoopEndToEnd(t *testing.T) {
 				http.Error(w, "unauth", http.StatusUnauthorized)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"csrf": "csrf-tok-1"})
+			_ = json.NewEncoder(w).Encode(mergeTestIdentity("team", "admin", "csrf-tok-1"))
 		case "/api/merge-sessions/s1/tasks/lease":
 			if r.Header.Get("X-CSRF-Token") != "csrf-tok-1" {
 				http.Error(w, "missing csrf", http.StatusForbidden)
@@ -443,7 +443,7 @@ func TestHTTPAPIInvokerAndRepairLoopEndToEnd(t *testing.T) {
 		baseURL: llmSrv.URL,
 		timeout: 10 * time.Second,
 	}
-	final := executeMergeSync(context.Background(), reviewClient, reviewSrv.URL, "s1", invoker, nil)
+	final := executeMergeSync(context.Background(), reviewClient, mergeScope{reviewSrv.URL, "team", "admin"}, "s1", invoker, nil)
 	if final.Running {
 		t.Fatalf("expected runner stopped when finished: %+v", final)
 	}
