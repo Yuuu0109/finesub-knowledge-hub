@@ -27,10 +27,8 @@ func init() {
 	}
 }
 
-func fontLicenseButton(c *ui.Context, disabled bool) {
-	button := flatButton(c, "字体许可").Height(34).Padding(0, 8).Disabled(disabled).Children(func() {
-		muted(c, "字体许可")
-	})
+func (a *nativeApp) fontLicenseButton(c *ui.Context) {
+	button := a.aboutIconButton(c, "file-badge", "字体许可", "查看字体许可")
 	open := ui.Local(button, "license", func() bool { return false })
 	if button.Clicked() {
 		*open = true

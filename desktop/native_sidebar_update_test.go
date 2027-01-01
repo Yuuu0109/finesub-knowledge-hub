@@ -30,7 +30,7 @@ func TestNativeSidebarUpdate(t *testing.T) {
 	for _, size := range [][2]int{{900, 640}, {1280, 860}} {
 		tt.SetSize(size[0], size[1])
 		tt.Frame()
-		config := reviewVisible(t, tt, "本机配置")
+		config := reviewVisible(t, tt, "设置")
 		icon := reviewVisible(t, tt, "发现新版本")
 		login := reviewVisible(t, tt, "登录")
 		if icon.X < config.X+config.W || icon.X+icon.W > login.X+login.W+1 ||

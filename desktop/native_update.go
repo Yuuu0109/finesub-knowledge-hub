@@ -174,13 +174,16 @@ func (a *nativeApp) viewAbout(c *ui.Context) {
 		}
 	})
 	localPanelBar(c, func() {
-		fontLicenseButton(c, a.busy != "")
 		ui.Spacer(c)
-		flatButton(c, "GitHub 项目主页").Role(ui.RoleLink).Tooltip("在 GitHub 打开项目主页").
-			Size(34, 34).Center().Cursor(ui.CursorPointer).Disabled(a.busy != "").
-			Children(func() { symbol(c, "github", 22) }).
+		a.fontLicenseButton(c)
+		a.aboutIconButton(c, "github", "GitHub 项目主页", "在 GitHub 打开项目主页").Role(ui.RoleLink).
 			OnClick(func() { c.OpenURL(projectURL) })
 	})
+}
+
+func (a *nativeApp) aboutIconButton(c *ui.Context, icon, label, hint string) ui.Element {
+	return flatButton(c, label).Tooltip(hint).Size(34, 34).Center().Cursor(ui.CursorPointer).
+		Disabled(a.busy != "").Children(func() { symbol(c, icon, 22) })
 }
 
 func (a *nativeApp) viewUpdate(c *ui.Context) {

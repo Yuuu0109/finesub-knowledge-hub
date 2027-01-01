@@ -44,7 +44,7 @@ func invokeEditorPrompt(ctx context.Context, cfg LocalLLMConfig, prompt string) 
 		case errors.As(err, &response):
 			return nil, fmt.Errorf("模型接口返回 HTTP %d，请检查本机模型配置", response.status)
 		default:
-			return nil, errors.New("模型调用失败，请在本机配置中检查模型和连接")
+			return nil, errors.New("模型调用失败，请在「设置 → 本机模型」中检查模型和连接")
 		}
 	}
 	return parseEditorResponse(text)

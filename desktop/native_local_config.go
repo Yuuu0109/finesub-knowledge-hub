@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const localConfigPanel = "本机配置"
+const localConfigPanel = "设置"
 
 var localProviderIDs = []string{"codex", "agy", "openai_compat", "gemini", "anthropic"}
 var localProviderLabels = []string{"Codex（订阅）", "Antigravity（订阅）", "OpenAI 兼容 API", "Gemini API", "Anthropic API"}
@@ -329,7 +329,7 @@ func (a *nativeApp) runLocalConfig(save bool) {
 	f.notice = ""
 	if save {
 		var view LocalConfigView
-		a.run("正在保存本机配置", func() error {
+		a.run("正在保存设置", func() error {
 			var err error
 			view, err = svc.SaveLocalConfig(input)
 			return err
