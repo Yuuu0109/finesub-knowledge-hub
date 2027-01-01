@@ -85,7 +85,7 @@ func newEditorDocument(entry LocalEntry, stored *editorDraft, position editorPos
 	d.conflict = d.stale()
 	d.body = &editor.State{
 		Buffer: editor.NewBuffer(d.content), Label: "词条正文",
-		Font: ui.Font{Family: monoFont, Size: 14}, LineHeight: 1.9, TabSize: 4,
+		Font: ui.Font{Family: monoFont, Size: entrySize}, LineHeight: entryLineHeight, TabSize: 4,
 		SoftWrap: true, LineNumbers: editor.LineNumbersOff, Whitespace: editor.WhitespaceNone,
 		NoFolding: true, NoIndentGuides: true, NoScrollPastEnd: true, NoAutoClose: true, NoActiveLine: true,
 	}

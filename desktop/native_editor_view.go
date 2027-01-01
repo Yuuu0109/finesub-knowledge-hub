@@ -206,10 +206,7 @@ func (a *nativeApp) editorEntries(c *ui.Context) {
 				if entry.Intro != "" {
 					tip += "\n" + entry.Intro
 				}
-				name := ui.Text(c, entry.Name).Grow(1).SingleLine().Tooltip(tip)
-				if i == selection {
-					name.FontWeight(600)
-				}
+				entryListName(c, entry.Name, i == selection).Grow(1).Tooltip(tip)
 				dirty := e.pending[entry.ID]
 				if e.document != nil && e.document.entry.ID == entry.ID {
 					dirty = e.document.dirty()
@@ -260,7 +257,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 	readOnly := e.library.ReadOnlyReason != ""
 	t := c.Theme()
 	ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Padding(11, 14).Gap(10).Children(func() {
-		ui.Text(c, d.entry.Name).Font(displayFont).FontWeight(600).FontSize(16).Grow(1).SingleLine().Tooltip(d.entry.Name).Label("词条标题 " + d.entry.Name)
+		entryTitle(c, d.entry.Name).SingleLine().Label("词条标题 " + d.entry.Name)
 		status := ui.Text(c, d.saveStatus(readOnly)).Role(ui.RoleStatus).SingleLine().Shrink(0).FontSize(12).TextColor(t.TextMuted)
 		if d.dirty() {
 			status.TextColor(t.Warning)
@@ -339,7 +336,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 			d.preview = editorPreview(d.content)
 		}
 		ui.Scroll(c.Key(d)).Grow(1).FillWidth().Padding(16).Children(func() {
-			markdown.View(c, d.preview, &markdown.Options{Theme: readingTheme, WrapCode: true, OnLink: func(url string) {
+			markdown.View(c, d.preview, &markdown.Options{Theme: entryTheme, WrapCode: true, OnLink: func(url string) {
 				if err := a.svc.OpenExternal(url); err != nil {
 					a.fail(err)
 				}
@@ -355,7 +352,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 				d.diff = &editor.DiffState{
 					Old: editor.NewBuffer(d.original), New: d.body.Buffer,
 					Layout: editor.DiffUnified, Indicators: editor.DiffClassic, Wrap: true,
-					Font: ui.Font{Family: monoFont, Size: 12}, LineHeight: 1.75, TabSize: 4, Theme: colors,
+					Font: ui.Font{Family: monoFont, Size: diffSize}, LineHeight: diffLineHeight, TabSize: 4, Theme: colors,
 				}
 			}
 			editor.DiffView(c.Key(d.diff), d.diff).FillWidth().Grow(1)

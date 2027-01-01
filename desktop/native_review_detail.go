@@ -263,7 +263,7 @@ func (a *nativeApp) reviewDetailView(c *ui.Context) {
 	}
 	e := d.Entry
 	ui.Row(c).Gap(10).Children(func() {
-		ui.Text(c, e.Title).FontSize(20).FontWeight(600).Grow(1).Shrink(1).MaxLines(2).Tooltip(e.Title)
+		entryTitle(c, e.Title).Shrink(1).MaxLines(2)
 		reviewCaption(c, reviewMeta(label(e.Category), e.versionLabel(), reviewBadge(e)))
 		if e.Current != e.ID {
 			muted(c, "历史版本")
@@ -350,7 +350,7 @@ func (a *nativeApp) reviewEditorView(c *ui.Context, d *reviewDetail) {
 			}
 		})
 	}
-	if ui.TextArea(c.Key(d.Entry.ID), &e.Content).Font(monoFont).FontSize(12).LineHeight(1.8).Label("Markdown 正文").Grow(1).MinHeight(64).Changed() {
+	if entryBody(ui.TextArea(c.Key(d.Entry.ID), &e.Content)).Label("Markdown 正文").Grow(1).MinHeight(64).Changed() {
 		e.mark(c)
 	}
 	if textField(c, &e.Source).Label("来源").Placeholder("来源（选填）").Changed() {

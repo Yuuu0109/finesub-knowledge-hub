@@ -67,6 +67,41 @@ func reviewVisible(t *testing.T, tt *ui.Tester, name string) ui.Rect {
 	return box
 }
 
+func TestNativeEntryTypography(t *testing.T) {
+	const line = "中文译名・日本語・Sample 123"
+	const content = line + "\n\n台本中的称呼沿用官方译名。\n\nお疲れさま → 辛苦了"
+	a := editorAppFixture(t, content)
+	a.user = object{"name": "成员", "role": "member"}
+	a.team = object{"name": "测试团队"}
+	tt := ui.NewTester(a.view, 1280, 860)
+	tt.SetLocale("zh-Hans")
+	saveNativeImage(t, tt, "type-editor")
+	clickReviewTest(t, tt, "预览")
+	local := reviewVisible(t, tt, line)
+	saveNativeImage(t, tt, "type-preview")
+
+	item := reviewEntry{ID: "R", EntryID: "one", Title: "示例", Content: content}
+	a.route = "entries"
+	r := &a.review
+	r.split, r.selected, r.filters.Page = 276, item.EntryID, 1
+	r.list = reviewList{Items: []reviewEntry{item, {ID: "R2", EntryID: "two", Title: "另一条"}}, Total: 2}
+	r.detail = &reviewDetail{Entry: item, preview: editorPreview(content)}
+	tt.Frame()
+	saveNativeImage(t, tt, "type-team")
+	body := a.editor.document.body
+	th := r.md.Theme
+	if th == nil || th.Font != body.Font.Family || th.FontSize != body.Font.Size || th.LineHeight != body.LineHeight || th.Text != body.Theme.Text {
+		t.Fatal("团队词条与编辑器的正文字体、行高或颜色不一致")
+	}
+	if team := reviewVisible(t, tt, line); team.H != local.H {
+		t.Fatalf("同一行正文在本地预览与团队词条中的高度不同 %v / %v", local, team)
+	}
+	clickReviewTest(t, tt, "原文")
+	reviewVisible(t, tt, content)
+	clickReviewTest(t, tt, "正文")
+	reviewVisible(t, tt, line)
+}
+
 func TestNativeReviewLayout(t *testing.T) {
 	long := strings.Repeat("中国語と日本語longEnglishIdentifier", 8)
 	item := reviewEntry{ID: "R", Current: "R", EntryID: "E", Category: "common", Status: "pending", Number: 2, Title: long, Kind: long, Summary: long, Content: long, Push: object{"nodes": 1}}

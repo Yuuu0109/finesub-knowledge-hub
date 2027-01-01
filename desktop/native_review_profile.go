@@ -260,7 +260,7 @@ func (a *nativeApp) reviewProfileView(c *ui.Context) {
 			}
 			ui.Checkbox(c, &p.raw, "查看档案词条原文（Markdown）")
 			if p.raw {
-				paragraph(c, e.Content)
+				entryBody(ui.Text(c, e.Content)).FillWidth().Selectable()
 			}
 		})
 	})

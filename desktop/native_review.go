@@ -14,21 +14,6 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-// Local previews, team articles and streamer profiles share the reading face.
-// Markdown heading and inline code sizes are multiples of the 16 DIP body.
-var readingTheme = &markdown.Theme{
-	Font: readingFont, FontSize: 16, LineHeight: 1.8, Text: inkSecondary,
-	Headings: [6]markdown.HeadingStyle{
-		{Size: 1.5, Weight: 600, Color: warmTheme.Text, Rule: true, Bottom: 1.125},
-		{Size: 1.125, Weight: 600, Color: warmTheme.Text, Top: 1.875, Bottom: 0.75},
-		{Size: 1, Weight: 600, Color: warmTheme.Text, Top: 1.375, Bottom: 0.625},
-	},
-	CodeFont: monoFont, CodeSize: 0.88, CodeLineHeight: 1.8,
-	Code: warmTheme.AccentHover, CodeBackground: warmTheme.SurfaceHover,
-	CodeBlockBackground: surfaceSoft, CodeBlockBorder: rule,
-	Rule: rule, TableBorder: rule, BlockSpacing: 0.85,
-}
-
 // IDs used for decisions and queue cursors are revision IDs. Entry IDs stay
 // stable across revisions and are used for routing and draft ownership only.
 type reviewEntry struct {
@@ -229,7 +214,7 @@ func (a *nativeApp) enterReview() {
 
 func (a *nativeApp) viewReview(c *ui.Context) {
 	r := &a.review
-	r.md.Theme = readingTheme
+	r.md.Theme = entryTheme
 	if r.problem != "" {
 		ui.Row(c).Gap(10).Children(func() {
 			ui.Text(c, r.problem).TextColor(c.Theme().Danger).Grow(1).MaxLines(3).Selectable()
@@ -493,13 +478,14 @@ func (a *nativeApp) reviewListView(c *ui.Context) {
 			ui.Scroll(c.Key(f.values().Encode())).Grow(1).Gap(4).Children(func() {
 				for _, e := range r.list.Items {
 					item := ui.Column(c.Key(e.ID)).Focusable().Role(ui.RoleButton).Label(e.Title).Radius(8).Padding(10).Gap(5)
-					if e.EntryID == r.selected {
+					selected := e.EntryID == r.selected
+					if selected {
 						item.Background(accentSoft)
 					} else if item.Hovered() {
 						item.Background(c.Theme().SurfaceHover)
 					}
 					item.Children(func() {
-						ui.Text(c, e.Title).FontWeight(600).SingleLine().Tooltip(e.Title)
+						entryListName(c, e.Title, selected).Tooltip(e.Title)
 						if e.Summary != "" {
 							ui.Text(c, e.Summary).TextColor(c.Theme().TextMuted).MaxLines(2).FontSize(12)
 						}
@@ -539,7 +525,7 @@ func (a *nativeApp) reviewListView(c *ui.Context) {
 			}
 			e := d.Entry
 			ui.Row(c).Gap(8).Children(func() {
-				ui.Text(c, e.Title).Font(displayFont).FontWeight(600).FontSize(16).Grow(1).Shrink(1).MaxLines(2).Tooltip(e.Title)
+				entryTitle(c, e.Title).Shrink(1).MaxLines(2)
 				caption := "查看详情"
 				if f.reviewing() {
 					caption = "开始审核"
@@ -554,11 +540,6 @@ func (a *nativeApp) reviewListView(c *ui.Context) {
 			reviewDocumentTabs(c, &r.tab, false)
 			ui.Divider(c)
 			ui.Scroll(c.Key(fmt.Sprint(e.ID, r.tab))).Grow(1).Gap(6).Children(func() {
-				if r.tab == 1 {
-					// The split workspace uses the same raw view as the local editor.
-					ui.Text(c, d.Entry.Content).FillWidth().Selectable().Font(monoFont).FontSize(14).LineHeight(1.9)
-					return
-				}
 				r.document(c, d)
 			})
 			reviewCaption(c, reviewMeta(label(e.Category), e.versionLabel(), reviewBadge(e), reviewDate(e.Created), e.Kind))
@@ -581,12 +562,12 @@ func (r *reviewState) document(c *ui.Context, d *reviewDetail) {
 	case 0:
 		markdown.View(c, d.preview, &r.md)
 	case 1:
-		ui.Text(c, d.Entry.Content).FillWidth().Selectable().Font(monoFont).FontSize(12).LineHeight(1.8).TextColor(inkSecondary)
+		entryBody(ui.Text(c, d.Entry.Content)).FillWidth().Selectable()
 	case 2:
 		if len(d.Diff) == 0 {
 			muted(c, "正文无差异")
 		}
-		ui.Column(c).Selectable().Font(monoFont).FontSize(12).LineHeight(1.75).TextColor(inkSecondary).Children(func() {
+		ui.Column(c).Selectable().Font(monoFont).FontSize(diffSize).LineHeight(diffLineHeight).TextColor(inkSecondary).Children(func() {
 			for _, line := range d.Diff {
 				row := ui.Text(c, line).Padding(2, 4).MinHeight(24)
 				switch {

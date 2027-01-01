@@ -39,7 +39,7 @@ func reviewChoice(value string) string {
 	return value
 }
 
-func reviewPair(c *ui.Context, row reviewChange, compact bool) {
+func reviewPair(c *ui.Context, row reviewChange) {
 	kind := "修改"
 	if row.After == "" {
 		kind = "删除"
@@ -49,12 +49,7 @@ func reviewPair(c *ui.Context, row reviewChange, compact bool) {
 	side := func(caption, text string, background, labelColor ui.Color) {
 		ui.Column(c).Grow(1).Basis(0).Gap(6).Radius(8).Padding(12).Background(background).Children(func() {
 			ui.Text(c, caption).FontSize(12).FontWeight(600).TextColor(labelColor)
-			body := ui.Text(c, text).FillWidth().Selectable().TextColor(c.Theme().Text)
-			if compact {
-				body.Font(uiFont).FontSize(15).FontWeight(400).LineHeight(1.6)
-			} else {
-				body.Font(readingFont).FontSize(20).FontWeight(500).LineHeight(1.65)
-			}
+			entryBody(ui.Text(c, text)).FillWidth().Selectable()
 		})
 	}
 	ui.Column(c).Gap(6).Children(func() {
@@ -202,7 +197,7 @@ func (a *nativeApp) reviewDeckView(c *ui.Context) {
 					if card.Context != "" {
 						muted(c, card.Context)
 					}
-					reviewPair(c, card.reviewChange, false)
+					reviewPair(c, card.reviewChange)
 					if card.Citation != "" {
 						paragraph(c, card.Citation)
 					}
@@ -453,7 +448,7 @@ func (a *nativeApp) triageView(c *ui.Context) {
 		if row.Push != nil {
 			ui.Text(c, reviewPushWarning).TextColor(c.Theme().Danger)
 		}
-		if ui.TextArea(c.Key(row.ID), &r.edit.Content).Label("修改正文").Disabled(a.busy != "").Grow(1).Changed() {
+		if entryBody(ui.TextArea(c.Key(row.ID), &r.edit.Content)).Label("修改正文").Disabled(a.busy != "").Grow(1).Changed() {
 			r.edit.mark(c)
 		}
 		textField(c, &t.reason).Disabled(a.busy != "").Placeholder("修改备注（选填）")
@@ -567,7 +562,7 @@ func (a *nativeApp) triageView(c *ui.Context) {
 						if !row.expanded && index >= 4 {
 							break
 						}
-						reviewPair(c, part, true)
+						reviewPair(c, part)
 					}
 					if len(row.Rows) > 4 {
 						ui.Checkbox(c, &row.expanded, fmt.Sprintf("展开其余 %d 处改动", len(row.Rows)-4))

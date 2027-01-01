@@ -1,6 +1,9 @@
 package main
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+)
 
 // Keep the desktop palette and typography in sync with DESIGN.md. MyGo
 // resolves each family locally and falls back per glyph for mixed scripts.
@@ -8,7 +11,11 @@ const (
 	uiFont      = "Segoe UI Variable Text, Segoe UI, Noto Sans SC, Source Han Sans SC, PingFang SC, Microsoft YaHei UI, Microsoft YaHei, Hiragino Sans GB, sans-serif"
 	displayFont = "Segoe UI Variable Display, " + uiFont
 	monoFont    = "Cascadia Mono, JetBrains Mono, Consolas, Noto Sans SC, Source Han Sans SC, PingFang SC, Microsoft YaHei UI, monospace"
-	readingFont = "Yu Mincho, YuMincho, Source Han Serif SC, Noto Serif SC, Songti SC, SimSun, serif"
+
+	entrySize       = 14
+	entryLineHeight = 1.9
+	diffSize        = 12
+	diffLineHeight  = 1.75
 )
 
 var (
@@ -37,6 +44,37 @@ var (
 		return t
 	}()
 )
+
+// Formatted Markdown, raw text and both editors share the same body face.
+// MyGo Markdown expresses heading sizes relative to the body size.
+var entryTheme = &markdown.Theme{
+	Font: monoFont, FontSize: entrySize, LineHeight: entryLineHeight, Text: warmTheme.Text,
+	Headings: [6]markdown.HeadingStyle{
+		{Size: 24.0 / entrySize, Weight: 600, Color: warmTheme.Text, Rule: true, Bottom: 1.125},
+		{Size: 18.0 / entrySize, Weight: 600, Color: warmTheme.Text, Top: 1.875, Bottom: 0.75},
+		{Size: 16.0 / entrySize, Weight: 600, Color: warmTheme.Text, Top: 1.375, Bottom: 0.625},
+	},
+	CodeFont: monoFont, CodeSize: 1, CodeLineHeight: entryLineHeight,
+	Code: warmTheme.AccentHover, CodeBackground: warmTheme.SurfaceHover,
+	CodeBlockBackground: surfaceSoft, CodeBlockBorder: rule,
+	Rule: rule, TableBorder: rule, BlockSpacing: 0.85,
+}
+
+func entryBody(e ui.Element) ui.Element {
+	return e.Font(monoFont).FontSize(entrySize).LineHeight(entryLineHeight).TextColor(warmTheme.Text)
+}
+
+func entryTitle(c *ui.Context, title string) ui.Element {
+	return ui.Text(c, title).Font(displayFont).FontWeight(600).FontSize(16).Grow(1).Tooltip(title)
+}
+
+func entryListName(c *ui.Context, name string, selected bool) ui.Element {
+	text := ui.Text(c, name).SingleLine()
+	if selected {
+		text.FontWeight(600).TextColor(warmTheme.Accent)
+	}
+	return text
+}
 
 // Leave background and pressed states to MyGo so disabled, pointer and
 // keyboard interactions all use the same theme.
