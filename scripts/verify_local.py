@@ -18,15 +18,22 @@ base_url = sys.argv[1] if len(sys.argv) > 1 else os.getenv('REVIEW_BASE_URL', 'h
 with httpx.Client(base_url=base_url, trust_env=False) as client:
     assert client.get('/api/health').json()['status'] == 'ok'
     assert client.get('/api/entries').status_code == 401
-    passphrase = os.getenv('REVIEW_PASSPHRASE') or (root / 'data' / 'access-passphrase.txt').read_text(encoding='utf-8').rstrip('\r\n')
-    response = client.post('/api/auth/enter', json={'passphrase': passphrase})
-    response.raise_for_status()
-    member_id = response.json()['user']['id']
-    assert response.json()['user']['role'] == 'member'
-    client.headers['X-CSRF-Token'] = response.json()['csrf']
-    assert client.get('/api/audit').status_code == 403
-    response = client.post('/api/auth/login', json={'username': username, 'password': password})
-    response.raise_for_status()
+    if client.get('/api/bootstrap').json().get('account_auth'):
+        response = client.post('/api/auth/sign-in', json={'username': username, 'password': password})
+        response.raise_for_status()
+        member_id = response.json()['user']['id']
+        assert response.json()['account']
+    else:
+        passphrase = os.getenv('REVIEW_PASSPHRASE') or (root / 'data' / 'access-passphrase.txt').read_text(encoding='utf-8').rstrip('\r\n')
+        response = client.post('/api/auth/enter', json={'passphrase': passphrase})
+        response.raise_for_status()
+        member_id = response.json()['user']['id']
+        assert response.json()['user']['role'] == 'member'
+        client.headers['X-CSRF-Token'] = response.json()['csrf']
+        assert client.get('/api/audit').status_code == 403
+        response = client.post('/api/auth/login', json={'username': username, 'password': password})
+        response.raise_for_status()
+    assert response.json()['user']['role'] == 'admin'
     client.headers['X-CSRF-Token'] = response.json()['csrf']
     stats = client.get('/api/dashboard').json()
     entries = client.get('/api/entries?limit=100').json()['items']

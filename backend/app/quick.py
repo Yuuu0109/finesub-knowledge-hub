@@ -106,31 +106,42 @@ def votes_for(db, ids):
     return grouped
 
 
-def identities(db):
-    return dict(db.execute(select(User.id, User.review_as_id).where(User.review_as_id.is_not(None))).all())
+def _linked_in(team_id):
+    # Old passphrase visitors had no team column and could not change teams.
+    # A personal account must have an explicit team to share a review identity.
+    return ((User.review_as_team_id == team_id)
+            | (User.review_as_team_id.is_(None) & (User.password == '')))
 
 
-def linked_ids(db, user):
-    key = user.review_as_id or user.id
-    return {key, user.id, *db.scalars(select(User.id).where(User.review_as_id == key))}
+def identities(db, team_id):
+    return dict(db.execute(select(User.id, User.review_as_id).where(
+        User.review_as_id.is_not(None), _linked_in(team_id))).all())
+
+
+def linked_ids(db, user, team_id):
+    scope = _linked_in(team_id)
+    alias = user.review_as_id and db.scalar(select(User.review_as_id).where(User.id == user.id, scope))
+    key = alias or user.id
+    return {key, user.id, *db.scalars(select(User.id).where(User.review_as_id == key, scope))}
 
 
 def independent_counts(db, revisions):
     if not revisions:
         return {}
-    links = identities(db)
-    authors = {r.id: links.get(r.author_id, r.author_id) for r in revisions}
+    links = {team: identities(db, team) for team in {r.team_id for r in revisions}}
+    by_revision = {r.id: links[r.team_id] for r in revisions}
+    authors = {r.id: by_revision[r.id].get(r.author_id, r.author_id) for r in revisions}
     written = select(Review.revision_id, Review.author_id).where(
         Review.revision_id.in_(authors.keys()), Review.verdict != 'reply')
     short = select(QuickVote.revision_id, QuickVote.author_id).where(QuickVote.revision_id.in_(authors.keys()))
-    people = {(rid, links.get(uid, uid)) for rid, uid in db.execute(written.union(short))}
+    people = {(rid, by_revision[rid].get(uid, uid)) for rid, uid in db.execute(written.union(short))}
     return Counter(rid for rid, uid in people if authors[rid] != uid)
 
 
 @router.get('/cards')
 def cards(request: Request, user=member, db=session):
     team_id = current_team_id(request)
-    same = linked_ids(db, user)
+    same = linked_ids(db, user, team_id)
     pending_revs = db.scalars(select(Revision).join(Entry, Entry.current_revision == Revision.id)
                               .where(Entry.team_id == team_id, Revision.status == 'pending', Revision.author_id.not_in(same))
                               .order_by(Revision.created_at, Revision.id)).all()
@@ -185,7 +196,7 @@ def vote(body: Answer, request: Request, user=member, db=session):
     team_id = current_team_id(request)
     workspace_lock(db, team_id)
     r = pending(db, body.revision_id, team_id)
-    same = linked_ids(db, user)
+    same = linked_ids(db, user, team_id)
     if r.author_id in same:
         raise HTTPException(403, '提交人不能为自己的修订投票')
     views = _projections(db, get_team(db, team_id).profile, [r])
@@ -238,7 +249,7 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
     ids = [r.id for r in selected]
     if not ids:
         return []
-    links = identities(db)
+    links = identities(db, team_id)
     votes = votes_for(db, ids)
     records = defaultdict(list)
     for review in db.scalars(select(Review).where(Review.revision_id.in_(ids), Review.verdict != 'reply')):

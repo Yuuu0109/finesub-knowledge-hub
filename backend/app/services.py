@@ -7,7 +7,8 @@ from sqlalchemy import select, update
 
 from . import compat, native, node_markdown
 from .db import (Asset, Audit, Batch, DEFAULT_TEAM_ID, Decision, Entry, ImportItem, Job, Notice, Release,
-                 Review, Revision, Team, TeamAdmin, User, Workspace)
+                 Review, Revision, Team, User, Workspace)
+from .security import accessible_user_ids
 
 
 def require(db, model, key):
@@ -92,15 +93,15 @@ def audit(db, user, action, target='', team_id=DEFAULT_TEAM_ID, **detail):
 
 
 def notify(db, recipients, text, entry_id=None, exclude=None, team_id=DEFAULT_TEAM_ID):
-    for user_id in set(recipients) - {exclude, None}:
+    targets = set(recipients) - {exclude, None}
+    if not targets:
+        return
+    for user_id in targets & accessible_user_ids(db, team_id):
         db.add(Notice(team_id=team_id, user_id=user_id, text=text, entry_id=entry_id))
 
 
 def admins(db, team_id=DEFAULT_TEAM_ID):
-    super_ids = set(db.scalars(select(User.id).where(User.active.is_(True), User.role == 'admin', User.is_super_admin.is_(True))).all())
-    explicit = set(db.scalars(select(TeamAdmin.user_id).join(User, User.id == TeamAdmin.user_id).where(
-        TeamAdmin.team_id == team_id, User.active.is_(True), User.role == 'admin')).all())
-    return list(super_ids | explicit)
+    return list(accessible_user_ids(db, team_id, managers_only=True))
 
 
 def snapshot(db, team_id=DEFAULT_TEAM_ID):
@@ -385,7 +386,7 @@ def compensate(db, ws, release):
     changes = rollback_plan(db, ws, old)['items']
     target, ids = snapshot(db, team_id), []
     actor = require(db, User, release.author_id)
-    if not actor.active or actor.role != 'admin':
+    if actor.id not in admins(db, team_id):
         raise ValueError('发起撤销的管理员已停用')
     for item in changes:
         eid = item['entry_id']

@@ -176,6 +176,8 @@ def test_member_can_download_only_the_verified_published_knowledge():
 
 
 def test_csrf_and_unknown_roles_rejected():
+    with Session.begin() as db:
+        db.scalar(select(User).where(User.username == 'admin')).is_super_admin = True
     a = client()
     assert a.post('/api/users', json={'username': 'reader', 'name': '读者', 'password': PASSWORD, 'role': 'viewer'}).status_code == 422
     a.headers.pop('X-CSRF-Token')
@@ -330,6 +332,9 @@ def test_jsonl_edit_requires_snapshot_and_rename_keeps_identity():
 def test_disabled_account_loses_existing_session():
     a, m = client(), client('member')
     member = m.get('/api/auth/me').json()['user']
+    assert a.patch('/api/users/' + member['id'], json={'active': False, 'role': 'member'}).status_code == 403
+    with Session.begin() as db:
+        db.scalar(select(User).where(User.username == 'admin')).is_super_admin = True
     assert a.patch('/api/users/' + member['id'], json={'active': False, 'role': 'member'}).status_code == 200
     assert m.get('/api/entries').status_code == 401
 

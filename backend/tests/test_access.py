@@ -88,7 +88,11 @@ def test_login_requires_csrf_and_rejects_member_accounts():
 def test_passcode_members_cannot_be_promoted_or_request_their_role():
     a, m = client(), client('member')
     member = m.get('/api/auth/me').json()['user']
+    assert a.patch('/api/users/' + member['id'], json={'active': True, 'role': 'admin'}).status_code == 403
+    with Session.begin() as db:
+        db.scalar(select(User).where(User.username == 'admin')).is_super_admin = True
     assert a.patch('/api/users/' + member['id'], json={'active': True, 'role': 'admin'}).status_code == 409
+    assert a.patch('/api/team/members/' + member['id'] + '/role', json={'role': 'admin'}).status_code == 409
     assert m.post('/api/auth/enter', json={'passphrase': PASSPHRASE, 'role': 'admin'}).status_code == 422
 
 

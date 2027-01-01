@@ -107,6 +107,8 @@ def _documents(revisions):
 def publish(db, release):
     team_id = release.team_id or DEFAULT_TEAM_ID
     ws = workspace_lock(db, team_id)
+    if not ws.active or release.author_id not in admins(db, team_id):
+        raise ValueError('团队已停用或发起人已没有该团队的发布权限')
     if ws.profile != release.profile:
         raise ValueError('校验规则在排队期间发生变化，请重新创建发布')
     if ws.latest_release != release.parent_id:

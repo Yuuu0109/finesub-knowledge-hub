@@ -8,7 +8,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, create_engine, event, inspect, select, text
+from sqlalchemy import (JSON, BigInteger, Boolean, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint,
+                        create_engine, event, func, inspect, select, text, union)
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -50,6 +51,7 @@ class User(Base):
     __tablename__ = 'users'
     # Advisory signal deduplication only. Never used for access or authorization.
     review_as_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    review_as_team_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     username: Mapped[str] = mapped_column(String(80), unique=True)
     name: Mapped[str] = mapped_column(String(80))
@@ -64,6 +66,10 @@ class LoginSession(Base):
     __tablename__ = 'login_sessions'
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    # Pre-upgrade admin logins have no reliable device/team binding. The
+    # member stays signed in, but must confirm admin access again.
+    team_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    access_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     csrf: Mapped[str] = mapped_column(String(64))
     expires: Mapped[int] = mapped_column(Integer)
 
@@ -83,6 +89,15 @@ class AccessSession(Base):
     expires: Mapped[int] = mapped_column(Integer)
 
 
+class AccountSession(Base):
+    __tablename__ = 'account_sessions'
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    team_id: Mapped[str | None] = mapped_column(ForeignKey('teams.id'), nullable=True, index=True)
+    csrf: Mapped[str] = mapped_column(String(64))
+    expires: Mapped[int] = mapped_column(BigInteger)
+
+
 class Team(Base):
     __tablename__ = 'teams'
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
@@ -92,6 +107,7 @@ class Team(Base):
     profile: Mapped[str] = mapped_column(String(40), default='legacy-preserve')
     latest_release: Mapped[str | None] = mapped_column(String(32), nullable=True)
     passphrase_hash: Mapped[str] = mapped_column(Text, default='')
+    legacy_access: Mapped[bool] = mapped_column(Boolean, default=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
@@ -103,6 +119,31 @@ class TeamAdmin(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
     created_at: Mapped[str] = mapped_column(String(40), default=now)
     __table_args__ = (UniqueConstraint('team_id', 'user_id', name='uq_team_admins_team_user'),)
+
+
+class TeamInvite(Base):
+    __tablename__ = 'team_invites'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(ForeignKey('teams.id'), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    hint: Mapped[str] = mapped_column(String(4))
+    created_by: Mapped[str] = mapped_column(ForeignKey('users.id'))
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    expires_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    max_uses: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    uses: Mapped[int] = mapped_column(Integer, default=0)
+    revoked_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class TeamMember(Base):
+    __tablename__ = 'team_members'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(ForeignKey('teams.id'), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    joined_at: Mapped[str] = mapped_column(String(40), default=now)
+    invite_id: Mapped[str | None] = mapped_column(ForeignKey('team_invites.id'), nullable=True, index=True)
+    __table_args__ = (UniqueConstraint('team_id', 'user_id', name='uq_team_members_team_user'),)
 
 
 class Workspace(Base):
@@ -675,15 +716,63 @@ def _migrate_entries_unique_constraint():
             conn.exec_driver_sql('PRAGMA foreign_keys=ON')
 
 
-def init_db():
-    # Command-line upgrades can enter here without loading the API or worker.
-    from . import share_receipts, structured_push  # noqa: F401
+def team_author_ids():
+    """Direct (team_id, user_id) contributions, independent of membership and permissions."""
+    from .structured_push import StructuredPush
 
-    with _schema_lock(timeout=_schema_lock_timeout()):
-        _create_missing_tables()
-        with engine.begin() as connection:
-            _sync_schema(connection)
-        _migrate_entries_unique_constraint()
+    # Names, review_as_id, assignees, recipients and audit strings do not prove
+    # that a particular user contributed to a team.
+    return union(
+        *(select(model.team_id, model.author_id.label('user_id'))
+          for model in (Revision, Batch, StructuredPush, Material, Release, MergeSession)),
+        *(select(Revision.team_id, model.author_id.label('user_id')).join(
+            Revision, Revision.id == model.revision_id) for model in (Review, QuickVote, Decision)))
+
+
+def _backfill_legacy_members(db):
+    """Keep original author IDs. Only a valid old access session conveys membership."""
+    if db.get_bind().dialect.name == 'postgresql':
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+
+    # Legacy global demotion left a dormant TeamAdmin row behind. Such a
+    # grant must not spring back to life when the account later joins by code.
+    # New team-only appointments always have a matching TeamMember.
+    stale = (select(TeamAdmin).join(User, User.id == TeamAdmin.user_id)
+             .outerjoin(TeamMember, (TeamMember.team_id == TeamAdmin.team_id) &
+                        (TeamMember.user_id == TeamAdmin.user_id))
+             .where(User.role != 'admin', TeamMember.id.is_(None))
+             .order_by(TeamAdmin.id).with_for_update(of=TeamAdmin))
+    for grant in db.scalars(stale):
+        db.add(Audit(team_id=grant.team_id, action='team.legacy_grant.archive', target_id=grant.user_id,
+                     detail={'grant_id': grant.id, 'created_at': grant.created_at}))
+        db.delete(grant)
+
+    # A disabled row is an explicit decision. Never change it, even if a
+    # session is still present or another process is migrating at the same time.
+    write = insert(TeamMember.__table__).on_conflict_do_nothing(index_elements=['team_id', 'user_id'])
+    team = func.coalesce(func.nullif(AccessSession.team_id, ''), DEFAULT_TEAM_ID)
+    sessions = select(team.label('team_id'), AccessSession.user_id).where(
+        AccessSession.expires > int(time.time())).distinct()
+    # Insert active rows first. A history-only association stays inactive,
+    # including if the same user has a session in a different team.
+    for active, pairs in ((True, sessions.subquery()), (False, team_author_ids().subquery())):
+        query = (select(pairs.c.team_id, pairs.c.user_id)
+                 .join(Team, Team.id == pairs.c.team_id).join(User, User.id == pairs.c.user_id)
+                 .outerjoin(TeamMember, (TeamMember.team_id == pairs.c.team_id) &
+                            (TeamMember.user_id == pairs.c.user_id))
+                 .where(TeamMember.id.is_(None), User.role == 'member', User.password == '')
+                 .order_by(pairs.c.team_id, pairs.c.user_id))
+        if active:
+            # legacy_access only controls new passphrase entries.
+            query = query.where(Team.active.is_(True), User.active.is_(True))
+        for rows in db.execute(query).partitions(500):
+            db.connection().execute(write, [
+                dict(team_id=team_id, user_id=user_id, active=active) for team_id, user_id in rows])
+
+
+def _seed_workspace():
     for attempt in range(1, 4):
         try:
             with Session.begin() as db:
@@ -707,4 +796,20 @@ def init_db():
             return
         except IntegrityError as exc:
             # Another process seeded the singleton workspace row first.
+            if attempt == 3:
+                raise
             log.warning('workspace seeding raced (%s), retrying: %s', attempt, exc)
+
+
+def init_db():
+    # Command-line upgrades can enter here without loading the API or worker.
+    from . import share_receipts, structured_push  # noqa: F401
+
+    with _schema_lock(timeout=_schema_lock_timeout()):
+        _create_missing_tables()
+        with engine.begin() as connection:
+            _sync_schema(connection)
+        _migrate_entries_unique_constraint()
+        _seed_workspace()
+        with Session.begin() as db:
+            _backfill_legacy_members(db)

@@ -137,16 +137,21 @@ def test_account_changes_cannot_cross_team_boundaries_or_revoke_other_logins():
     assert admin_b.patch(f'/api/users/{member_id}', json={'active': False, 'role': 'member'}).status_code == 403
     assert member_a.get('/api/auth/me').status_code == 200
 
-    other = admin_b.post('/api/users', json={
-        'username': 'another', 'name': '副管理员', 'password': PASSWORD, 'role': 'admin'}).json()['id']
+    account = {'username': 'another', 'name': '副管理员', 'password': PASSWORD, 'role': 'admin'}
+    assert admin_b.post('/api/users', json=account).status_code == 403
+    super_b = enter_team('team-b', TEAM_B_PASS, 'root')
+    other = super_b.post('/api/users', json=account).json()['id']
     assert admin_a.patch(f'/api/users/{other}', json=disable).status_code == 403
-    assert admin_b.patch(f'/api/users/{other}', json=disable).status_code == 200
+    assert admin_b.patch(f'/api/users/{other}', json=disable).status_code == 403
+    assert super_b.patch(f'/api/users/{other}', json=disable).status_code == 200
     with Session.begin() as db:
         db.add(TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=other))
     # A shared administrator's role and active flag apply to both teams.
     assert admin_b.patch(f'/api/users/{other}', json=demote).status_code == 403
     super_admin = enter_team(DEFAULT_TEAM_ID, PASSPHRASE, 'root')
     assert super_admin.patch(f'/api/users/{other}', json=demote).status_code == 200
+    with Session() as db:
+        assert not db.scalar(select(TeamAdmin.id).where(TeamAdmin.user_id == other))
 
 
 def test_revoking_last_grant_removes_existing_and_future_admin_access():
