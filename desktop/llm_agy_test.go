@@ -15,6 +15,20 @@ import (
 
 // Run the test binary as a local CLI stand-in, without contacting a model.
 func TestMain(m *testing.M) {
+	if slices.Equal(os.Args[1:], []string{"models"}) {
+		if os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE") != "true" || os.Getenv("OPENAI_API_KEY") != "" {
+			os.Exit(1)
+		}
+		fmt.Println("test-model\tTest Model")
+		return
+	}
+	if slices.Equal(os.Args[1:], []string{"login", "status"}) {
+		fmt.Fprintln(os.Stderr, "private-login-diagnostic")
+		if filepath.Base(os.Getenv("CODEX_HOME")) != "test-login" || os.Getenv("OPENAI_API_KEY") != "" {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) >= 4 && slices.Equal(os.Args[len(os.Args)-3:], []string{"--model", "finesub-test-codex", "-"}) {
 		if err := checkCodexSession(os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -32,7 +46,26 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestAgyModelListSkipsAutoUpdate(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "false")
+	t.Setenv("OPENAI_API_KEY", "must-not-inherit")
+	models, err := isolatedModelService(t).ListLLMModels(LocalConfigInput{Provider: "agy", CLIPath: exe})
+	if err != nil || !slices.Equal(models, []LLMModelOption{{ID: "test-model", Name: "Test Model"}}) {
+		t.Fatalf("Antigravity model query: %+v, %v", models, err)
+	}
+	if os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE") != "false" {
+		t.Fatal("model query changed the parent process environment")
+	}
+}
+
 func checkAgySession(args []string) error {
+	if os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE") != "true" || os.Getenv("OPENAI_API_KEY") != "" {
+		return fmt.Errorf("expected an isolated merge without background updates")
+	}
 	for _, flag := range []string{"--sandbox", "--disable-slash-commands", "--no-server"} {
 		if !slices.Contains(args, flag) {
 			return fmt.Errorf("missing %s", flag)
@@ -112,6 +145,8 @@ func checkAgySession(args []string) error {
 }
 
 func TestAgyIsolatedSession(t *testing.T) {
+	t.Setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "false")
+	t.Setenv("OPENAI_API_KEY", "must-not-inherit")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -121,6 +156,9 @@ func TestAgyIsolatedSession(t *testing.T) {
 	proposal, _, err := invoker.Invoke(t.Context(), task, []string{"repair-me"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE") != "false" {
+		t.Fatal("merge changed the parent process environment")
 	}
 	dir, _ := proposal["capsule"].(string)
 	if dir == "" || proposal["operations"] == nil {

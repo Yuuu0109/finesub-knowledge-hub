@@ -24,14 +24,13 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/plugins/fetch"
 )
 
 const (
-	appName = "FineSub Knowledge Hub"
-	// MyGo uses this name for both PathUserData and the WebView2 profile.
-	// Preserve the original key for saved servers, sessions, drafts and model settings.
-	profileName = "FineSub Review"
+	appName           = "FineSub Knowledge Hub"
+	legacyProfileName = "FineSub Review"
 	// version is what the page shows and what an update compares against. It
 	// must match mygo.json's "version": `mygo build` stamps its own copy into
 	// the binary for the updater, and this one is what the UI reads. Keep the
@@ -82,7 +81,13 @@ func main() {
 	distFlag := flag.String("dist", "", "directory of the built frontend (defaults to frontend/dist beside the executable or the repository)")
 	flag.Parse()
 
+	// Resolve both profiles before MyGo creates its user data or WebView2 directories.
+	if err := prepareDesktopProfile(); err != nil {
+		log.Fatal(err)
+	}
 	mygo.App.SetName(profileName)
+	// WebView2 takes its native context menu language at startup.
+	mygo.App.SetLanguages("zh-Hans")
 
 	client, err := newReviewClient()
 	if err != nil {
@@ -111,7 +116,7 @@ func main() {
 		window := mygo.NewWindow(windowOptions())
 		// The page is an app, not a browser: a navigation away from the app's
 		// own pages is refused. Links to the outside are opened by the system
-		// browser from main.ts, which cancels the click before it becomes a
+		// browser from DesktopRoot.vue, which cancels the click before it becomes a
 		// navigation.
 		window.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
 			if !allowedNavigation(e.URL) {
@@ -207,6 +212,7 @@ func newReviewClient() (*http.Client, error) {
 type shellService struct {
 	client    *http.Client
 	localPlan *localKnowledgePlan // protected by nonokaMu
+	pushPlan  *structuredPlan     // protected by nonokaMu
 }
 
 // OpenExternal opens an http or https URL with the system browser. A scheme

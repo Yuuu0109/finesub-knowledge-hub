@@ -3,14 +3,16 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
+from functools import partial
 
 from sqlalchemy import delete, select, update
 
 from . import compat, delta, native, node_markdown
 from .db import (Asset, Audit, Batch, DEFAULT_TEAM_ID, Decision, Entry, ImportItem, Job, QuickVote, Release,
                  Review, Revision, Session, init_db, now)
-from .services import (admins, compensate, current_revisions, export_baseline, get_team, notify,
+from .services import (admins, compensate, current_revisions, export_baseline, get_team, has_native_history, notify,
                        published_revision_ids, sync_default_workspace, workspace_lock)
+from .share_receipts import record_published_pushes
 
 log = logging.getLogger('finesub-review.worker')
 
@@ -87,30 +89,58 @@ def import_batch(db, batch):
     notify(db, [batch.author_id], f'「{batch.name}」预检完成，共 {len(candidates)} 个审核项', team_id=team_id)
 
 
+def _snapshot_revisions(db, snapshot, team_id):
+    rows = db.scalars(select(Revision).where(Revision.team_id == team_id,
+                                             Revision.id.in_(snapshot.values()))).all()
+    if (len(rows) != len(snapshot)
+            or len({r.path.casefold() for r in rows}) != len(rows)
+            or any(snapshot.get(r.entry_id) != r.id or r.operation != 'upsert'
+                   or r.digest != compat.digest(r.content) for r in rows)):
+        raise ValueError('发布快照中存在无效版本')
+    return rows
+
+
+def _documents(revisions):
+    return {r.path: {'content': r.content, 'kind': r.kind} for r in revisions}
+
+
 def publish(db, release):
     team_id = release.team_id or DEFAULT_TEAM_ID
     ws = workspace_lock(db, team_id)
+    if not ws.active or release.author_id not in admins(db, team_id):
+        raise ValueError('团队已停用或发起人已没有该团队的发布权限')
     if ws.profile != release.profile:
         raise ValueError('校验规则在排队期间发生变化，请重新创建发布')
     if ws.latest_release != release.parent_id:
         raise ValueError('发布基线已经变化，请重新创建发布')
+    parent_release = db.get(Release, release.parent_id) if release.parent_id else None
+    if release.parent_id and (not parent_release or parent_release.status != 'ready'
+                              or parent_release.team_id != team_id):
+        raise ValueError('未找到本团队已发布的上一版知识库')
+    before = parent_release.snapshot if parent_release else {}
     if release.rollback_of and release.profile in node_markdown.MODERN:
         compensate(db, ws, release)
     if not release.rollback_of:
         satisfied = set(release.changes) | published_revision_ids(db, team_id)
+        expected = dict(before)
         for rid in release.changes:
             rev = db.get(Revision, rid)
             if not rev or rev.team_id != team_id or rev.status != 'approved' or db.get(Entry, rev.entry_id).current_revision != rid:
                 raise ValueError('选中的内容已修订或裁决已变化，请重新创建发布任务')
+            if rev.base_published != before.get(rev.entry_id):
+                raise ValueError('选中的内容与当前发布基线不符，请重新修订和审核')
+            if rev.operation == 'delete':
+                expected.pop(rev.entry_id, None)
+            else:
+                expected[rev.entry_id] = rev.id
             if rev.group_id:
                 related = db.scalars(select(Revision.id).join(Entry, Entry.current_revision == Revision.id).where(
                     Entry.team_id == team_id, Revision.group_id == rev.group_id)).all()
                 if not set(related).issubset(satisfied):
                     raise ValueError('关联变更组在排队期间已变化，请重新审核并创建发布任务')
-    revisions = [db.get(Revision, rid) for rid in release.snapshot.values()]
-    if any(r is None for r in revisions):
-        raise ValueError('发布快照中存在无效版本')
-    parent_release = db.get(Release, release.parent_id) if release.parent_id else None
+        if release.snapshot != expected:
+            raise ValueError('发布快照与已选修订不一致')
+    revisions = _snapshot_revisions(db, release.snapshot, team_id)
     baselines = {r.path: export_baseline(db, r, parent_release) for r in revisions}
     files, report = compat.build_files({r.path: r.content for r in revisions}, release.profile,
                                        kind_hints={r.path: r.kind for r in revisions}, baselines=baselines)
@@ -118,12 +148,29 @@ def publish(db, release):
     if report['errors']:
         raise ValueError('；'.join(report['errors'][:20]))
     if release.profile in node_markdown.MODERN:
+        history = {}
+        if parent_release:
+            prior_rows = _snapshot_revisions(db, before, team_id)
+            # Releases predating Nonoka bundles have no SQLite history to inherit.
+            if not has_native_history(parent_release.nonoka_bundle is not None, parent_release.report):
+                # The earliest reports only had per-revision digests. Never
+                # import an old ZIP as a replacement for the server snapshot.
+                if 'sha256' in parent_release.report and (
+                        not parent_release.artifact
+                        or compat.digest(parent_release.artifact) != parent_release.report['sha256']):
+                    raise ValueError('上一版 Markdown 发布包缺失或校验失败，请先恢复原包')
+                report['warnings'].append('上一版只有 Markdown 发布包，本次开始记录原生修订历史')
+            else:
+                history = {'parent': parent_release, 'previous': _documents(prior_rows)}
+        indexes = {cat: files[f'{cat}/index.md'] for cat in ('common', 'streamer')}
         nonoka_zip, native_report = native.build_nonoka_bundle(
             release.profile,
-            {r.path: {'content': r.content, 'kind': r.kind} for r in revisions},
-            package_indexes={cat: files[f'{cat}/index.md'] for cat in ('common', 'streamer')},
+            _documents(revisions),
+            package_indexes=indexes,
+            before_pack=partial(record_published_pushes, db, release, revisions, indexes),
             team_meta={'id': ws.id, 'slug': ws.slug, 'name': ws.name},
             release_meta={'id': release.id, 'name': release.name, 'parent_id': release.parent_id},
+            **history,
         )
         release.nonoka_bundle = nonoka_zip
         report['native'] = native_report
@@ -131,7 +178,6 @@ def publish(db, release):
         report['nonoka_ready'] = True
         report['nonoka_bundle_sha256'] = compat.digest(nonoka_zip)
         report['nonoka_bundle_size'] = len(nonoka_zip)
-    before = parent_release.snapshot if parent_release else {}
     differences = []
     removed = dict(db.execute(select(Revision.entry_id, Revision.id).where(
         Revision.id.in_(release.changes), Revision.operation == 'delete')).all())

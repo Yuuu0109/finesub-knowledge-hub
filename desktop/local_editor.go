@@ -1,0 +1,522 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type LocalEntry struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Category string `json:"category"`
+	Intro    string `json:"intro"`
+	Content  string `json:"content,omitempty"`
+	Version  string `json:"version,omitempty"`
+}
+
+type LocalEntryList struct {
+	LibraryKey     string       `json:"libraryKey"`
+	Label          string       `json:"label"`
+	Entries        []LocalEntry `json:"entries"`
+	ReadOnlyReason string       `json:"readOnlyReason,omitempty"`
+}
+
+type LocalEntrySaveInput struct {
+	SlotName   string `json:"slotName"`
+	LibraryKey string `json:"libraryKey"`
+	ID         string `json:"id"`
+	Version    string `json:"version"`
+	Content    string `json:"content"`
+	Confirmed  bool   `json:"confirmed"`
+}
+
+type LocalEntrySaveResult struct {
+	State   string     `json:"state"`
+	Entry   LocalEntry `json:"entry"`
+	Changes []string   `json:"changes,omitempty"`
+}
+
+type localEditorLibrary struct {
+	dir, slots, active, scope, label string
+	slotName, savedLive, inventory   string
+}
+
+type localEditorReply struct {
+	LibraryID      string       `json:"libraryId"`
+	Entries        []LocalEntry `json:"entries"`
+	ReadOnlyReason string       `json:"readOnlyReason"`
+	LocalEntry
+	LocalEntrySaveResult
+}
+
+var (
+	localEditorAppDirOverride string // overridden in tests
+	runLocalEditorAdapter     = runNonokaAdapter
+	errEditorSwitched         = errors.New("当前知识库已切换，请重新打开词条")
+	errEditorChanged          = errors.New("知识库有新改动，未覆盖原文件，请重试")
+)
+
+// Other desktop tools always work on the running library.
+func currentEditorLibrary() (localEditorLibrary, error) {
+	return resolveEditorLibrary("")
+}
+
+// The page selects a registered name, never a filesystem path. The active
+// slot always uses the working directory so it includes unsaved local edits.
+func resolveEditorLibrary(slotName string) (localEditorLibrary, error) {
+	lib := localEditorLibrary{slotName: slotName, slots: defaultNonokaSlotsDir()}
+	if slotName != "" && (!nonokaSlotNameRe.MatchString(slotName) || !filepath.IsLocal(slotName) || strings.HasSuffix(slotName, ".")) {
+		return lib, errors.New("知识库标识无效")
+	}
+	if err := checkStorageRoot(lib.slots); err != nil {
+		return lib, err
+	}
+	// The slot manager records paths using the configured spelling. On Windows
+	// EvalSymlinks also expands 8.3 names. Use that form only for overlap checks.
+	resolvedSlots := lib.slots
+	if slots, err := filepath.EvalSymlinks(lib.slots); err == nil {
+		resolvedSlots = slots
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return lib, err
+	}
+	st, err := readNonokaState(lib.slots)
+	if err != nil {
+		return lib, err
+	}
+	lib.active = st.Active
+	name := slotName
+	if name == "" {
+		name = st.Active
+	}
+	rec, ok := st.Slots[name]
+	if name != "" && !ok {
+		return lib, errors.New("未找到所选知识库，请刷新列表")
+	}
+	localConfigMu.Lock()
+	cfg, err := loadLocalConfigLocked()
+	localConfigMu.Unlock()
+	if err != nil {
+		return lib, err
+	}
+	work := cfg.NonokaDir
+	if name == st.Active {
+		work = resolveNonokaDir(work)
+		if !hasNonokaDatabase(work) {
+			return lib, errors.New("未找到可用的本机知识库，请先选择知识库文件夹")
+		}
+	} else {
+		// Don't open the working database when editing a different copy.
+		if work == "" {
+			work = defaultNonokaKnowledgeDir()
+		} else if _, err := os.Stat(filepath.Join(work, "knowledge.sqlite")); errors.Is(err, os.ErrNotExist) {
+			work = defaultNonokaKnowledgeDir()
+		}
+	}
+	work = filepath.Clean(work)
+	if err := checkSourcePath(work); err != nil {
+		return lib, err
+	}
+	if full, err := filepath.EvalSymlinks(work); err == nil {
+		work = full
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return lib, err
+	}
+	if storagePathsOverlap(work, lib.slots) || storagePathsOverlap(work, resolvedSlots) {
+		return lib, errors.New("请切换到正在使用的知识库，不能直接编辑备份")
+	}
+	for _, other := range st.Slots {
+		if storagePathsOverlap(work, other.Path) || storagePathsOverlap(work, other.BasePath) {
+			return lib, errors.New("不能直接编辑已保存的知识库副本")
+		}
+	}
+	lib.dir = work
+	lib.label = "本机知识库"
+	if name != "" {
+		lib.label = rec.displayLabel(name)
+	}
+	if name != st.Active {
+		if err := lib.resolveSaved(st, rec); err != nil {
+			return lib, err
+		}
+	}
+	// Keep drafts bound to the working directory, selected slot and original
+	// database lineage. A new edit or a display name change must not rekey it.
+	if _, exists := st.Slots["personal"]; !exists && name == "" {
+		// saveBackActiveSlot will put this first library in personal/live.
+		// Never assume an existing, unselected personal copy belongs to it.
+		name = "personal"
+	}
+	lib.scope = strings.Join([]string{work, name, rec.BundleSHA256}, "\x00")
+	return lib, nil
+}
+
+func (lib *localEditorLibrary) resolveSaved(st NonokaSlotsState, rec NonokaSlotRecord) error {
+	root := filepath.Join(lib.slots, lib.slotName)
+	live, base := filepath.Join(root, "live"), filepath.Join(root, "base")
+	if err := checkSourcePath(root); err != nil {
+		return err
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	for owner, other := range st.Slots {
+		if owner == lib.slotName {
+			continue
+		}
+		for _, p := range []string{other.Path, other.BasePath} {
+			resolvedPath := p
+			if filepath.IsAbs(p) && !strings.HasPrefix(p, `\\`) {
+				if resolved, err := filepath.EvalSymlinks(p); err == nil {
+					resolvedPath = resolved
+				}
+			}
+			if storagePathsOverlap(root, p) || storagePathsOverlap(resolvedRoot, resolvedPath) {
+				return errors.New("知识库与其他副本的位置重叠")
+			}
+		}
+	}
+	if rec.BasePath != "" && !strings.EqualFold(filepath.Clean(rec.BasePath), base) {
+		return errors.New("知识库原版位置异常")
+	}
+	// Only use paths derived from the validated name. A legacy record may
+	// still point at base; the first edit must make a separate live copy.
+	switch {
+	case strings.EqualFold(filepath.Clean(rec.Path), live):
+		lib.dir = live
+	case lib.slotName != "personal" && strings.EqualFold(filepath.Clean(rec.Path), base):
+		if _, err := os.Lstat(live); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("原版旁已有工作副本，未覆盖现有文件")
+		}
+		lib.dir = base
+	default:
+		return errors.New("已保存的知识库位置异常")
+	}
+	var item NonokaStorageItem
+	if _, err := item.measure(root); err != nil {
+		return err
+	}
+	if !hasNonokaDatabase(lib.dir) {
+		return errors.New("已保存的知识库不完整")
+	}
+	inv, err := checkInventory(lib.dir, &rec)
+	if err != nil || rec.Inventory != inv {
+		return errors.New("知识库内容与保存记录不符，请重新检查")
+	}
+	lib.savedLive, lib.inventory = live, inv
+	return nil
+}
+
+func (lib localEditorLibrary) recheck() error {
+	current, err := resolveEditorLibrary(lib.slotName)
+	if err != nil {
+		return err
+	}
+	if current.scope != lib.scope || current.active != lib.active || current.dir != lib.dir || current.savedLive != lib.savedLive {
+		return errEditorSwitched
+	}
+	if current.inventory != lib.inventory {
+		return errEditorChanged
+	}
+	return nil
+}
+
+func (lib localEditorLibrary) key(databaseID string) string {
+	return sha256Hex([]byte(lib.scope + "\x00" + databaseID))
+}
+
+func (lib localEditorLibrary) run(tmp, dir, operation string, input LocalEntrySaveInput) (localEditorReply, error) {
+	var reply localEditorReply
+	appDir := localEditorAppDirOverride
+	if appDir == "" {
+		appDir = filepath.Join(os.Getenv("APPDATA"), "Nonoka X")
+	}
+	if lib.savedLive != "" && operation != "editor_save" {
+		// Opening even a read-only WAL-mode SQLite database may create sidecars
+		// next to it. Saved copies have no pending journals; read a private copy.
+		dir = filepath.Join(tmp, "input")
+		if err := copyFileAtomic(filepath.Join(lib.dir, "knowledge.sqlite"), filepath.Join(dir, "knowledge.sqlite")); err != nil {
+			return reply, err
+		}
+	}
+	request := map[string]any{
+		"operation": operation, "source": filepath.Join(dir, "knowledge.sqlite"),
+		"id": input.ID, "content": input.Content, "version": input.Version, "confirmed": input.Confirmed,
+	}
+	if err := runLocalEditorAdapter(appDir, tmp, "词条编辑", request); err != nil {
+		return reply, err
+	}
+	raw, err := os.ReadFile(filepath.Join(tmp, "editor.json"))
+	if err != nil || json.Unmarshal(raw, &reply) != nil || reply.LibraryID == "" {
+		return reply, errors.New("无法读取本机词条处理结果")
+	}
+	if operation != "editor_list" && input.LibraryKey != lib.key(reply.LibraryID) {
+		return reply, errEditorSwitched
+	}
+	return reply, lib.recheck()
+}
+
+func (s *shellService) ListLocalEntries(slotName string) (LocalEntryList, error) {
+	nonokaMu.Lock()
+	defer nonokaMu.Unlock()
+	lib, err := resolveEditorLibrary(slotName)
+	if err != nil {
+		return LocalEntryList{}, err
+	}
+	tmp, err := os.MkdirTemp("", "finesub-entries-")
+	if err != nil {
+		return LocalEntryList{}, err
+	}
+	defer os.RemoveAll(tmp)
+	reply, err := lib.run(tmp, lib.dir, "editor_list", LocalEntrySaveInput{})
+	if err != nil {
+		return LocalEntryList{}, err
+	}
+	if reply.Entries == nil {
+		return LocalEntryList{}, errors.New("本机引擎没有返回词条列表")
+	}
+	return LocalEntryList{
+		LibraryKey: lib.key(reply.LibraryID), Label: lib.label,
+		Entries: reply.Entries, ReadOnlyReason: reply.ReadOnlyReason,
+	}, nil
+}
+
+func (entry LocalEntry) validFor(id string) bool {
+	return entry.ID == id && entry.Content != "" && entry.Version == sha256Hex([]byte(entry.Content))
+}
+
+func (s *shellService) ReadLocalEntry(slotName, libraryKey, id string) (LocalEntry, error) {
+	nonokaMu.Lock()
+	defer nonokaMu.Unlock()
+	return readLocalEntry(slotName, libraryKey, id)
+}
+
+func readLocalEntry(slotName, libraryKey, id string) (LocalEntry, error) {
+	if libraryKey == "" || id == "" {
+		return LocalEntry{}, errors.New("请选择本机词条")
+	}
+	lib, err := resolveEditorLibrary(slotName)
+	if err != nil {
+		return LocalEntry{}, err
+	}
+	tmp, err := os.MkdirTemp("", "finesub-read-")
+	if err != nil {
+		return LocalEntry{}, err
+	}
+	defer os.RemoveAll(tmp)
+	reply, err := lib.run(tmp, lib.dir, "editor_read", LocalEntrySaveInput{LibraryKey: libraryKey, ID: id})
+	if err != nil {
+		return LocalEntry{}, err
+	}
+	if !reply.LocalEntry.validFor(id) {
+		return LocalEntry{}, errors.New("本机引擎未返回对应词条")
+	}
+	return reply.LocalEntry, nil
+}
+
+func (s *shellService) SaveLocalEntry(input LocalEntrySaveInput) (LocalEntrySaveResult, error) {
+	nonokaMu.Lock()
+	defer nonokaMu.Unlock()
+	var empty LocalEntrySaveResult
+	if input.LibraryKey == "" || input.ID == "" || input.Version == "" {
+		return empty, errors.New("请重新打开要保存的词条")
+	}
+	if strings.TrimSpace(input.Content) == "" || len(input.Content) > 1_000_000 {
+		return empty, errors.New("词条内容不能为空，且不能超过 1 MB")
+	}
+	lib, err := resolveEditorLibrary(input.SlotName)
+	if err != nil {
+		return empty, err
+	}
+	if err := lib.checkIdle(); err != nil {
+		return empty, err
+	}
+	tmp, err := os.MkdirTemp("", "finesub-edit-")
+	if err != nil {
+		return empty, err
+	}
+	defer os.RemoveAll(tmp)
+
+	// Give the engine a complete disposable copy. No live write lock is held
+	// while Python validates the edit and re-reads the resulting entry.
+	source := filepath.Join(tmp, "input")
+	if err := copyKnowledgePayload(lib.dir, source); err != nil {
+		return empty, err
+	}
+	before, err := inventoryKnowledge(source)
+	if err != nil {
+		return empty, err
+	}
+	reply, err := lib.run(tmp, source, "editor_save", input)
+	if errors.Is(err, errEditorChanged) {
+		return localEditorConflict(input)
+	}
+	if err != nil {
+		return empty, err
+	}
+	if !reply.Entry.validFor(input.ID) {
+		return empty, errors.New("词条回读失败，未保存")
+	}
+	switch reply.State {
+	case "confirm", "conflict":
+		return reply.LocalEntrySaveResult, nil
+	case "saved":
+		if reply.Entry.Version == input.Version {
+			// A normalized no-op has no candidate database to install.
+			if actual, err := inventoryKnowledge(lib.dir); err != nil || actual != before {
+				return empty, errEditorChanged
+			}
+			return reply.LocalEntrySaveResult, nil
+		}
+	default:
+		return empty, errors.New("无法确认词条是否通过校验，未保存")
+	}
+	err = lib.commit(filepath.Join(tmp, "knowledge"), before)
+	if errors.Is(err, errEditorChanged) {
+		return localEditorConflict(input)
+	}
+	if err != nil {
+		return empty, err
+	}
+	return reply.LocalEntrySaveResult, nil
+}
+
+func localEditorConflict(input LocalEntrySaveInput) (LocalEntrySaveResult, error) {
+	latest, err := readLocalEntry(input.SlotName, input.LibraryKey, input.ID)
+	if err != nil {
+		return LocalEntrySaveResult{}, err
+	}
+	if latest.Version == input.Version {
+		return LocalEntrySaveResult{}, errEditorChanged
+	}
+	return LocalEntrySaveResult{State: "conflict", Entry: latest}, nil
+}
+
+func (lib localEditorLibrary) checkIdle() error {
+	for _, p := range []string{lib.dir + ".lock", lib.dir + ".run", filepath.Join(lib.dir, "rendered")} {
+		if err := isRegularEntry(p); err != nil {
+			return err
+		}
+	}
+	return checkNonokaIdle(lib.dir)
+}
+
+func (lib localEditorLibrary) commit(candidate, before string) error {
+	rendered, err := os.Stat(filepath.Join(candidate, "rendered"))
+	if err != nil || !rendered.IsDir() || !hasNonokaDatabase(candidate) {
+		return errors.New("本机引擎未生成有效知识库，未保存")
+	}
+	if err := checkNonokaIdle(candidate); err != nil {
+		return err
+	}
+	after, err := inventoryKnowledge(candidate)
+	if err != nil {
+		return err
+	}
+	if err := checkSourcePath(lib.dir + ".lock"); err != nil {
+		return err
+	}
+	if err := checkStorageRoot(lib.slots); err != nil {
+		return err
+	}
+	if lib.savedLive == "" {
+		unlock, err := acquireLockFile(lib.dir + ".lock")
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	unlockSlots, err := acquireLockFile(filepath.Join(lib.slots, ".slots.lock"))
+	if err != nil {
+		return err
+	}
+	defer unlockSlots()
+	// Capture the state before rechecking the target. The commit callback
+	// compares these same bytes again before replacing the state file.
+	target := lib.dir
+	var saveState func() error
+	if lib.savedLive != "" {
+		target = lib.savedLive
+		saveState, err = lib.prepareSavedUpdate(after)
+		if err != nil {
+			return err
+		}
+	}
+	if err := lib.recheck(); err != nil {
+		return err
+	}
+	if err := lib.checkIdle(); err != nil {
+		return err
+	}
+	if inventory, err := inventoryKnowledge(lib.dir); err != nil || inventory != before {
+		return errEditorChanged
+	}
+	if target != lib.dir {
+		// A legacy base-only slot must never overwrite an existing live copy.
+		if err := os.Mkdir(target, 0700); err != nil {
+			return err
+		}
+	}
+	err = replaceKnowledgePayload(candidate, target, func() error {
+		if actual, err := inventoryKnowledge(target); err != nil || actual != after {
+			return errors.New("写入后校验失败，已停止保存")
+		}
+		// An active library's inventory stays unchanged, so the next switch
+		// still detects and saves its working edits.
+		if saveState != nil {
+			return saveState()
+		}
+		return nil
+	})
+	if err != nil && target != lib.dir {
+		_ = os.Remove(target) // Only remove a newly created, empty live directory.
+	}
+	return err
+}
+
+// Keep unknown fields and other slots intact. The state update runs inside
+// the payload transaction, so a failed write restores the old database too.
+func (lib localEditorLibrary) prepareSavedUpdate(inventory string) (func() error, error) {
+	path := filepath.Join(lib.slots, nonokaStateFile)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var doc map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(before))
+	decoder.UseNumber()
+	if err := decoder.Decode(&doc); err != nil {
+		return nil, err
+	}
+	slots, _ := doc["slots"].(map[string]any)
+	record, ok := slots[lib.slotName].(map[string]any)
+	if !ok || doc["active"] == lib.slotName {
+		return nil, errEditorSwitched
+	}
+	if lib.dir != lib.savedLive {
+		record["base_path"] = lib.dir
+	}
+	record["path"] = lib.savedLive
+	record["inventory"] = inventory
+	record["inventory_version"] = nonokaInventoryVersion
+	record["dirty_saved_at"] = time.Now().UTC().Format(time.RFC3339)
+	after, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		if err := checkStorageRoot(lib.slots); err != nil {
+			return err
+		}
+		current, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(current, before) {
+			return errEditorChanged
+		}
+		return writePrivateFile(path, after)
+	}, nil
+}

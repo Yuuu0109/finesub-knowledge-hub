@@ -427,10 +427,9 @@ watch(() => props.entryId, load);
             <Icon name="book" :size="19" />
           </div>
           <div class="content-pad">
-            <div class="type-filter">
+            <div class="queue-tabs type-filter">
               <button
-                class="filter-chip"
-                :class="{ active: typeFilter === '' }"
+                :aria-pressed="typeFilter === ''"
                 @click="typeFilter = ''"
               >
                 全部 <span>{{ entries.length }}</span>
@@ -438,8 +437,7 @@ watch(() => props.entryId, load);
               <button
                 v-for="[kind, count] in kinds"
                 :key="kind"
-                class="filter-chip"
-                :class="{ active: typeFilter === kind }"
+                :aria-pressed="typeFilter === kind"
                 @click="typeFilter = kind"
               >
                 {{ kind }} <span>{{ count }}</span>
@@ -544,3 +542,9 @@ watch(() => props.entryId, load);
     </details>
   </template>
 </template>
+
+<style scoped>
+.type-filter {
+  margin-bottom: 0;
+}
+</style>

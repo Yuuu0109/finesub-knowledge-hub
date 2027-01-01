@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { downloadFilename } from "../src/server.ts";
+import { DEFAULT_SERVER, downloadFilename } from "../src/server.ts";
 
 // A minimal stand-in for the MyGo runtime that Go injects as window.mygo.
 // The transport talks to the fetch plugin through it, so mocking here
@@ -37,12 +37,16 @@ function toBytes(base64: string): Uint8Array {
 }
 
 test("desktop transport keeps CSRF header, multipart body, binary bytes and refuses redirects", async () => {
-  const store = new Map<string, string>();
+  const store = new Map([["finesub-review.server", "https://legacy.example.test"]]);
   const captured: any = {};
   Object.assign(globalThis, {
     window: globalThis,
     location: { hash: "" },
-    localStorage: { getItem: (k: string) => store.get(k) || null, setItem: (k: string, v: string) => store.set(k, v) },
+    localStorage: {
+      getItem: (k: string) => store.get(k) || null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    },
   });
   // The Go-side fetch: records the request, streams a head then two chunks,
   // one of which holds 0xFF to prove the bytes survive base64.
@@ -82,15 +86,22 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
   };
 
   try {
-    const { request, savedServer, selectServer, scopedDraftKey, desktop, saveDesktopDownload } = await import("../src/transport.ts");
-    assert.equal(desktop, true, "the MyGo runtime must make the transport choose the desktop path");
-    assert.equal(savedServer(), "https://49.234.185.63");
+    const { request, scopedDraftKey, saveDesktopDownload } = await import("../src/transport.ts");
     const form = new FormData();
     form.append("files", new Blob(["知识正文"], { type: "text/markdown" }), "知识.md");
+    // Upgrading must not silently send credentials, an invite or a file to another origin.
+    for (const path of ["/auth/sign-in", "/auth/register", "/auth/login", "/imports"]) {
+      await assert.rejects(request(path, { method: "POST", body: form }), /确认团队服务器/);
+    }
+    assert.equal(captured.request, undefined);
+    const { confirmTeamServer, needsServerConfirmation } = await import("../src/server.ts");
+    assert.equal(needsServerConfirmation(), true);
+    confirmTeamServer();
+    assert.equal(store.get("finesub-review.server"), DEFAULT_SERVER);
     const response = await request("/imports", { method: "POST", headers: { "X-CSRF-Token": "test-csrf" }, body: form });
 
-    // 1. absolute URL to the configured server, CSRF header intact.
-    assert.equal(captured.request.url, "https://49.234.185.63/api/imports");
+    // 1. Only the explicitly accepted destination is used.
+    assert.equal(captured.request.url, DEFAULT_SERVER + "/api/imports");
     assert.equal(captured.request.method, "POST");
     const headers = new Headers(captured.request.headers);
     assert.equal(headers.get("x-csrf-token"), "test-csrf");
@@ -118,27 +129,14 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
       assert.equal(captured.saved[1], Buffer.from(data).toString("base64"));
     }
 
-    // Drafts stay scoped per server, as before.
-    const oldKey = scopedDraftKey("same-user-and-entry");
-    selectServer("https://another.example.com");
-    assert.equal(savedServer(), "https://another.example.com");
-    assert.notEqual(scopedDraftKey("same-user-and-entry"), oldKey);
+    assert.equal(scopedDraftKey("same-user-and-entry"), DEFAULT_SERVER + ":same-user-and-entry");
+    store.set("finesub-review.server", DEFAULT_SERVER + "/");
+    assert.equal(needsServerConfirmation(), false);
+    store.delete("finesub-review.server");
+    assert.equal(needsServerConfirmation(), false);
+    store.set("finesub-review.server", "invalid address");
+    await assert.rejects(request("/bootstrap"), /确认团队服务器/);
   } finally {
     delete (globalThis as any).mygo;
-  }
-});
-
-test("a browser does not take the desktop path", async () => {
-  // A separate process check is unnecessary: `desktop` is computed once from
-  // the runtime that exists when the module loads, and the desktop test above
-  // already proves the MyGo runtime selects the Go path. This asserts the
-  // inverse for a page without the runtime.
-  const saved = (globalThis as any).mygo;
-  delete (globalThis as any).mygo;
-  try {
-    const { isMyGo } = await import("mygo-runtime");
-    assert.equal(isMyGo(), false);
-  } finally {
-    (globalThis as any).mygo = saved;
   }
 });

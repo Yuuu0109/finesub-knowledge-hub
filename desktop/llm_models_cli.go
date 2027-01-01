@@ -21,7 +21,7 @@ func listCLIModels(ctx context.Context, cfg LocalLLMConfig) ([]LLMModelOption, e
 	}
 	defer os.RemoveAll(dir)
 	if cfg.Provider == "agy" {
-		code, stdout, _, err := runCommandTree(ctx, exe, []string{"models"}, dir, sanitizedCLIEnv(nil), "")
+		code, stdout, _, err := runCommandTree(ctx, exe, []string{"models"}, dir, agyCLIEnv(), "")
 		if err != nil || code != 0 {
 			return nil, errors.New("无法获取 Antigravity 模型，请检查 CLI 版本和登录状态")
 		}

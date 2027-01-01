@@ -110,7 +110,7 @@ function hotkey(e: KeyboardEvent) {
     e.metaKey ||
     e.altKey ||
     busy.value ||
-    document.querySelector("dialog[open], .sidebar-overlay") ||
+    document.querySelector("dialog[open]") ||
     (e.target as HTMLElement)?.closest(
       "input,textarea,select,[contenteditable=true]",
     )
@@ -271,7 +271,6 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
   margin-bottom: 20px;
 }
 .deck-head h1 {
-  font-size: 25px;
   margin-bottom: 4px;
 }
 .deck-head span,
@@ -289,37 +288,23 @@ onUnmounted(() => window.removeEventListener("keydown", hotkey));
   padding: 18px 28px;
 }
 .pace {
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--line-1);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 progress {
-  appearance: none;
-  border: none;
-  background: var(--line-1);
-  border-radius: 9px;
   flex: 1;
   min-width: 30px;
   width: auto;
-  height: 7px;
-  accent-color: var(--brand-500);
-}
-progress::-webkit-progress-bar {
-  background: var(--line-1);
-  border-radius: 9px;
-}
-progress::-webkit-progress-value {
-  background: var(--brand-500);
-  border-radius: 9px;
 }
 .sheet {
   padding: 26px 28px 14px;
 }
 .sheet h2,
 .finish h2 {
-  font-size: 24px;
-  line-height: 1.35;
+  font-size: var(--text-page);
+  line-height: 1.4;
   margin: 8px 0;
 }
 .context,
@@ -335,17 +320,14 @@ progress::-webkit-progress-value {
 .source b {
   flex-shrink: 0;
   color: var(--ink-3);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 .options {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   margin-top: 6px;
-}
-.source summary {
-  cursor: pointer;
-  color: var(--brand-700);
 }
 .more {
   min-height: 44px;
@@ -367,7 +349,7 @@ progress::-webkit-progress-value {
   touch-action: manipulation;
   flex: 1;
   min-height: 54px;
-  font-size: 16px;
+  font-size: var(--text-lg);
   gap: 9px;
   font-weight: 600;
 }
@@ -386,13 +368,12 @@ progress::-webkit-progress-value {
   border-color: var(--red-100);
 }
 kbd {
-  font: 12px var(--font-mono);
   padding: 2px 5px;
   border: 1px solid currentColor;
   border-radius: 4px;
 }
 .hint {
-  font-size: 13px;
+  font-size: var(--text-sm);
   margin-top: 15px;
   text-align: center;
 }
@@ -402,40 +383,5 @@ kbd {
 }
 .finish p {
   margin-bottom: 22px;
-}
-@media (max-width: 760px) {
-  .deck {
-    margin: 0;
-  }
-  .deck-head {
-    margin-bottom: 14px;
-  }
-  .deck-head h1,
-  .sheet h2,
-  .finish h2 {
-    font-size: 21px;
-  }
-  .pace,
-  .sheet,
-  .answers {
-    padding: 14px;
-  }
-  .answers {
-    position: sticky;
-    bottom: 0;
-    gap: 7px;
-    padding-bottom: calc(14px + env(safe-area-inset-bottom));
-  }
-  .answers .button {
-    padding: 4px;
-    font-size: 15px;
-    min-height: 50px;
-  }
-  .hint {
-    text-align: left;
-  }
-  kbd {
-    display: none;
-  }
 }
 </style>

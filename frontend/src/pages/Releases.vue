@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from "vue";
 import { api, post, date, labels, type ReleaseCandidate, type Release } from "../api";
 import { useApp } from "../context";
 import Icon from "../components/Icon.vue";
@@ -7,17 +7,17 @@ import Modal from "../components/Modal.vue";
 import FormValidation from "../components/FormValidation.vue";
 import DownloadLink from "../components/DownloadLink.vue";
 import PackageCheck from "../components/PackageCheck.vue";
+import StructuredPushSummary from "../components/StructuredPushSummary.vue";
 import { toggleGroup } from "../workflow";
-import { desktop } from "../transport";
 import {
   applyNonokaPackage,
   applyNonokaRelease,
   getNonokaStatus,
   notifyDesktopLocalChanged,
-  openDesktopTools,
   switchNonokaSlot,
   type NonokaStatusView,
 } from "../desktopLocal";
+const LocalKnowledgeDialog = defineAsyncComponent(() => import("../components/LocalKnowledgeDialog.vue"));
 const { user, settings, go, toast, refresh } = useApp();
 const rows = ref<Release[]>([]),
   candidates = ref<ReleaseCandidate[]>([]),
@@ -25,14 +25,34 @@ const rows = ref<Release[]>([]),
   busy = ref(false),
   nonokaBusyId = ref(""),
   nonokaStatus = ref<NonokaStatusView | null>(null),
+  mergeRelease = ref<Release | null>(null),
   publishOpen = ref(false),
   rollback = ref<Release | null>(null),
   name = ref(""),
-  notes = ref("");
+  notes = ref(""),
+  useException = ref(false),
+  exceptionReason = ref("");
+const hasStructuredPush = computed(() => !rollback.value &&
+  candidates.value.some((c) => c.structured_push && selected.value.includes(c.id)));
+const addException = computed(() => hasStructuredPush.value && useException.value);
+const releaseNotes = computed(() => addException.value
+  ? [notes.value, "共享例外：" + exceptionReason.value.trim()].filter(Boolean).join("\n")
+  : notes.value);
+const exceptionError = computed(() => {
+  if (!addException.value) return "";
+  if (/^\s*共享例外[：:]/m.test(notes.value)) return "请只在共享例外栏填写一次理由。";
+  if (!exceptionReason.value.trim() || exceptionReason.value.trim() === "具体理由")
+    return "请填写允许本次共享的实际理由。";
+  if (releaseNotes.value.length > 10000) return "发布说明与共享例外合计不能超过 10000 字。";
+  return "";
+});
 const rollbackPreview = ref<{
   parent_id: string;
   compensating: boolean;
-  items: { entry_id: string; path: string; operation: "new" | "changed" | "deleted"; before: string; after: string }[];
+  items: {
+    entry_id: string; path: string; operation: "new" | "changed" | "deleted";
+    before: string; after: string; native_extras_changed?: boolean;
+  }[];
 } | null>(null);
 const latest = computed(()=>rows.value.find(r=>r.current));
 const repeatedNames = computed(() => {
@@ -53,7 +73,6 @@ const processing = computed(() => rows.value.some(r => ['queued', 'processing'].
 const loading = ref(false), error = ref('');
 const hasPersonalSlot = computed(() => !!nonokaStatus.value?.slots.some(s => s.name === "personal"));
 async function loadNonoka() {
-  if (!desktop) return;
   try {
     nonokaStatus.value = await getNonokaStatus();
   } catch (e) {
@@ -70,6 +89,11 @@ function nonokaBlocker(row: Release): string {
   const checksum = report.nonoka_ready ? report.nonoka_bundle_sha256 : report.sha256;
   return /^[0-9a-f]{64}$/i.test(checksum || "") ? "" : "缺少有效的发布包校验值";
 }
+function canMerge(row: Release): boolean {
+  // Merging reads the published documents, independently of the replacement bundle.
+  return !!nonokaStatus.value?.hasLiveDb && row.status === "ready" && row.count > 0 &&
+    !row.report.native_import_requires_compat_tool && /^[0-9a-f]{64}$/i.test(row.report.sha256 || "");
+}
 function knowledgePath(row: Release) {
   const endpoint = row.report.distribution === "independent-package" ? "package" : "download";
   return "/releases/" + row.id + "/" + endpoint;
@@ -78,7 +102,7 @@ function knowledgeLabel(row: Release) {
   return row.report.native_import_requires_compat_tool ? "兼容知识库包" : "知识库包";
 }
 async function syncReleaseToNonoka(row: Release) {
-  if (!desktop || nonokaBusyId.value || nonokaBlocker(row)) return;
+  if (nonokaBusyId.value || nonokaBlocker(row)) return;
   nonokaBusyId.value = row.id;
   try {
     const res = row.report.nonoka_ready
@@ -99,7 +123,7 @@ async function syncReleaseToNonoka(row: Release) {
   }
 }
 async function restorePersonalSlot() {
-  if (!desktop || nonokaBusyId.value) return;
+  if (nonokaBusyId.value) return;
   nonokaBusyId.value = "__personal__";
   try {
     const res = await switchNonokaSlot("personal");
@@ -134,6 +158,8 @@ function startPublish() {
   rollbackPreview.value = null;
   name.value = `知识库 · ${new Date().toLocaleDateString("zh-CN")}`;
   notes.value = "";
+  useException.value = false;
+  exceptionReason.value = "";
   publishOpen.value = true;
 }
 async function startRollback(row: Release) {
@@ -152,11 +178,12 @@ async function startRollback(row: Release) {
   }
 }
 async function publish() {
+  if (busy.value || exceptionError.value) return;
   busy.value = true;
   try {
     await post("/releases", {
       name: name.value,
-      notes: notes.value,
+      notes: releaseNotes.value,
       revision_ids: rollback.value ? [] : selected.value,
       rollback_id: rollback.value?.id || null,
       expected_parent: rollbackPreview.value?.parent_id,
@@ -202,7 +229,7 @@ onUnmounted(() => {
   <div class="page-heading">
     <div>
       <h1>共享与同步</h1>
-      <p class="muted small-text">{{ desktop ? "替换前会保存原库，个人改动不会自动合入团队版本。" : "下载已发布的团队知识库，或核对手上的版本。" }}</p>
+      <p class="muted small-text">替换会先保存原库。要保留当前库的改动，可选择合并到本机。</p>
     </div>
     <button class="button" @click="load">
       <Icon name="refresh" :size="17" />刷新
@@ -213,7 +240,6 @@ onUnmounted(() => {
     <p>{{ latest.count }} 个词条 · {{ latest.report.delta?.length || 0 }} 项变化</p>
     <div v-if="latest.status === 'ready'" class="team-downloads">
       <button
-        v-if="desktop"
         type="button"
         class="button primary"
         :disabled="!!nonokaBusyId || !!nonokaBlocker(latest)"
@@ -223,10 +249,14 @@ onUnmounted(() => {
         <Icon name="refresh" :size="16" />
         {{ nonokaBusyId === latest.id ? "正在替换到 Nonoka…" : "一键替换到本机 Nonoka" }}
       </button>
-      <span v-if="desktop && nonokaBlocker(latest)" class="muted small-text">{{ nonokaBlocker(latest) }}</span>
+      <button v-if="canMerge(latest)" type="button" class="button"
+        :disabled="!!nonokaBusyId" @click="mergeRelease = latest">
+        <Icon name="merge" :size="16" />合并到本机
+      </button>
+      <span v-if="nonokaBlocker(latest)" class="muted small-text">{{ nonokaBlocker(latest) }}</span>
       <DownloadLink
         class="button"
-        :class="{ primary: !desktop || !!nonokaBlocker(latest) }"
+        :class="{ primary: !!nonokaBlocker(latest) }"
         :path="knowledgePath(latest)" :sha256="latest.report.sha256">
         <Icon name="download" :size="16"/>{{ latest.report.distribution === 'independent-package' ? '校验并下载独立包' : '下载' + knowledgeLabel(latest) }}
       </DownloadLink>
@@ -235,7 +265,7 @@ onUnmounted(() => {
         <Icon name="download" :size="16"/>下载 Nonoka 知识库包
       </DownloadLink>
     </div>
-    <div v-if="desktop && nonokaStatus" class="nonoka-bar">
+    <div v-if="nonokaStatus" class="nonoka-bar">
       <div class="nonoka-bar-info">
         <span class="badge" :class="nonokaStatus.hasLiveDb ? 'approved' : 'needs_changes'">
           本机 Nonoka · {{ nonokaStatus.activeLabel || (nonokaStatus.hasLiveDb ? "个人知识库" : "未找到知识库") }}
@@ -252,7 +282,7 @@ onUnmounted(() => {
         >
           {{ nonokaBusyId === "__personal__" ? "切换中…" : "切回个人库" }}
         </button>
-        <button type="button" class="text-button" @click="openDesktopTools('nonoka')">
+        <button type="button" class="text-button" @click="go('local')">
           管理知识库
         </button>
       </div>
@@ -301,7 +331,8 @@ onUnmounted(() => {
             class="badge"
             :class="item.operation === 'delete' ? 'rejected' : 'approved'"
             >{{ item.operation === "delete" ? "拟删除" : "已通过" }}</span
-          ><div v-if="item.blockers.length" class="candidate-blockers"><p v-for="reason in item.blockers" :key="reason">{{ reason }}</p>
+          ><StructuredPushSummary v-if="item.push_summary" :summary="item.push_summary" compact />
+          <div v-if="item.blockers.length" class="candidate-blockers"><p v-for="reason in item.blockers" :key="reason">{{ reason }}</p>
             <button class="text-button" @click="go('review', item.entry_id, item.group_id ? 'group_id=' + item.group_id : '')">处理此项 <Icon name="arrow" :size="14" /></button>
             <button v-for="related in item.related.filter(r => r.status !== 'approved')" :key="related.id" class="text-button" @click="go('review', related.entry_id, 'group_id=' + item.group_id)">审核 {{ related.title }}</button>
           </div></div
@@ -394,7 +425,7 @@ onUnmounted(() => {
       <p v-if="row.report.native_import_requires_compat_tool" class="small-text muted">
         此版本需要专用兼容工具
       </p>
-      <p v-else-if="desktop && row.status === 'ready' && !row.current && nonokaBlocker(row)" class="small-text muted">
+      <p v-else-if="row.status === 'ready' && !row.current && nonokaBlocker(row)" class="small-text muted">
         {{ nonokaBlocker(row) }}
       </p>
       <details v-if="row.report.warnings?.length" class="release-warnings">
@@ -405,10 +436,9 @@ onUnmounted(() => {
       </details>
     </div>
     <div v-if="admin || row.status === 'ready'" class="release-actions"
-      :class="{ 'with-replacement': desktop && row.status === 'ready' }">
+      :class="{ 'with-replacement': row.status === 'ready' }">
       <template v-if="row.status === 'ready'">
         <button
-          v-if="desktop"
           type="button"
           class="button primary small"
           :disabled="!!nonokaBusyId || !!nonokaBlocker(row)"
@@ -420,17 +450,21 @@ onUnmounted(() => {
         </button>
         <DownloadLink
           class="button small"
-          :class="{ primary: !desktop || !!nonokaBlocker(row) }"
+          :class="{ primary: !!nonokaBlocker(row) }"
           :path="admin ? '/releases/' + row.id + '/download' : knowledgePath(row)"
           :sha256="row.report.sha256"
         >
           <Icon name="download" :size="15" />{{ knowledgeLabel(row) }}
         </DownloadLink>
-        <div v-if="admin" class="release-management">
-          <DownloadLink class="text-button" :path="'/releases/' + row.id + '/download?archive=true'">
+        <div v-if="admin || canMerge(row)" class="release-management">
+          <button v-if="canMerge(row)" type="button" class="text-button"
+            :disabled="!!nonokaBusyId" @click="mergeRelease = row">
+            <Icon name="merge" :size="15" />合并到本机
+          </button>
+          <DownloadLink v-if="admin" class="text-button" :path="'/releases/' + row.id + '/download?archive=true'">
             审核归档
           </DownloadLink>
-          <button v-if="!row.current" class="text-button" :disabled="busy || processing || loading" @click="startRollback(row)">
+          <button v-if="admin && !row.current" class="text-button" :disabled="busy || processing || loading" @click="startRollback(row)">
             回退到此版本
           </button>
         </div>
@@ -448,6 +482,14 @@ onUnmounted(() => {
       <span v-else class="muted">正在生成…</span>
     </div>
   </article>
+  <LocalKnowledgeDialog
+    v-if="mergeRelease"
+    :team="mergeRelease"
+    :merge="true"
+    :current="true"
+    @applied="toast"
+    @close="mergeRelease = null"
+  />
   <Modal
     v-if="publishOpen"
     :title="rollback ? '回退正式知识库' : '创建发布版本'"
@@ -463,9 +505,17 @@ onUnmounted(() => {
         </div>
         <section class="rollback-items" aria-label="撤销差异">
           <details v-for="item in rollbackPreview.items" :key="item.entry_id" :open="item.operation === 'deleted'">
-            <summary>{{ labels[item.operation] }} · {{ item.path }}</summary>
+            <summary>
+              {{ labels[item.operation] }} · {{ item.path }}
+              <span v-if="item.native_extras_changed">
+                · {{ item.before === item.after ? "正文未变，" : "" }}{{ item.operation === "deleted"
+                  ? "一并删除误听词和内部关系" : "按历史版本恢复误听词和内部关系" }}
+              </span>
+            </summary>
             <strong>当前内容</strong><pre>{{ item.before || '无' }}</pre>
-            <strong>恢复后</strong><pre>{{ item.after || '无' }}</pre>
+            <template v-if="!item.native_extras_changed || item.before !== item.after">
+              <strong>恢复后</strong><pre>{{ item.after || '无' }}</pre>
+            </template>
           </details>
         </section>
       </template>
@@ -479,6 +529,17 @@ onUnmounted(() => {
           :placeholder="rollback ? '回退原因' : '变更内容'"
         ></textarea>
       </label>
+      <template v-if="hasStructuredPush">
+        <label class="checkbox-label">
+          <input type="checkbox" v-model="useException" :disabled="busy" />
+          共享例外 · 允许证据不足的本机投稿随本次版本发布
+        </label>
+        <label v-if="useException">
+          共享例外理由（将写入发布说明）
+          <input v-model="exceptionReason" required maxlength="200" :disabled="busy" placeholder="说明核对依据，最多 200 字" />
+          <small v-if="exceptionError && exceptionReason" class="form-error" role="alert">{{ exceptionError }}</small>
+        </label>
+      </template>
       <FormValidation />
       <ul v-if="!rollback" class="confirmation-list">
         <li
@@ -486,12 +547,13 @@ onUnmounted(() => {
           :key="item.id"
         >
           {{ item.path }}<span>v{{ item.number }}</span>
+          <StructuredPushSummary v-if="item.push_summary" :summary="item.push_summary" />
         </li>
       </ul>
       <div class="modal-actions">
         <button type="button" class="button" @click="publishOpen = false">
           取消</button
-        ><button class="button primary" :disabled="busy">
+        ><button class="button primary" :disabled="busy || !!exceptionError">
           {{ rollback ? "确认回退并生成版本" : "确认并生成发布包" }}
         </button>
       </div>
@@ -500,8 +562,10 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.confirmation-list li:has(.push-summary) { flex-wrap: wrap; }
+.confirmation-list .push-summary, .candidate-item .push-summary { margin: 0; }
 .rollback-items {max-height:36vh; overflow:auto; overflow-wrap:anywhere;}
-.rollback-items summary {padding:12px 0; cursor:pointer; font-weight:600;}
+.rollback-items summary {padding:12px 0;}
 .rollback-items pre {white-space:pre-wrap; font:inherit; margin:6px 0 12px; color:var(--ink-2);}
 .team-version {padding:20px; margin-bottom:20px; overflow-wrap:anywhere;}
 .team-downloads {display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:12px 0;}
@@ -509,12 +573,8 @@ onUnmounted(() => {
 .nonoka-bar-info {display:flex; align-items:center; gap:12px; flex-wrap:wrap;}
 .team-version p {margin:9px 0; line-height:1.65; color:var(--ink-2);}
 .package-info summary {
-  list-style: none;
   width: fit-content;
-  cursor: pointer;
-  border-radius: var(--r-xs);
 }
-.package-info summary::-webkit-details-marker {display:none;}
 .release-toggle {
   display: inline-flex;
   align-items: center;

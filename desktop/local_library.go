@@ -20,31 +20,40 @@ import (
 // The preview and the write use the very same bytes. Only native pickers supply
 // source paths. The page receives a short-lived handle, never a writable path.
 type LocalKnowledgePreview struct {
-	ID             string   `json:"id"`
-	Base           string   `json:"base"`
-	Source         string   `json:"source"`
-	Target         string   `json:"target"`
-	Subjects       int      `json:"subjects"`
-	Added          int      `json:"added"`
-	Identical      int      `json:"identical"`
-	Conflicts      []string `json:"conflicts"`
-	SkippedPrivate int      `json:"skippedPrivate"`
+	ID               string        `json:"id"`
+	Base             string        `json:"base"`
+	Source           string        `json:"source"`
+	Target           string        `json:"target"`
+	Subjects         int           `json:"subjects"`
+	Added            int           `json:"added"`
+	Identical        int           `json:"identical"`
+	Conflicts        []string      `json:"conflicts"`
+	Warnings         []string      `json:"warnings,omitempty"`
+	SkippedPrivate   int           `json:"skippedPrivate"`
+	Merged           int           `json:"merged"`
+	ModelResolved    int           `json:"modelResolved"`
+	ModelEligible    int           `json:"modelEligible"`
+	PreservesHistory bool          `json:"preservesHistory"`
+	History          *LocalHistory `json:"history,omitempty"`
 }
 
 type LocalConflict struct {
-	Base     sourceDocument `json:"base"`
-	Incoming sourceDocument `json:"incoming"`
+	Base      sourceDocument  `json:"base"`
+	Incoming  sourceDocument  `json:"incoming"`
+	Suggested *sourceDocument `json:"suggested,omitempty"`
+	Reason    string          `json:"reason,omitempty"`
 }
 
 type localKnowledgePlan struct {
 	preview    LocalKnowledgePreview
 	inventory  string
 	basePath   string
-	inputPath  string
+	inputPaths []string
 	bundle     []byte
 	releaseZIP []byte
 	docs       []sourceDocument
 	conflicts  map[string]LocalConflict
+	mergeState
 }
 
 func readLocalArchive(path string) ([]byte, error) {
@@ -156,7 +165,7 @@ func readLocalKnowledge(appDir, path string, replace, includeLocal bool) (source
 		return docs, nil, err
 	}
 	if !replace {
-		docs, err := extractDatabase(appDir, db, includeLocal)
+		docs, err := mergeSnapshot(appDir, db, includeLocal)
 		return docs, nil, err
 	}
 	tmp, err := os.MkdirTemp("", "finesub-snapshot-")
@@ -174,7 +183,7 @@ func readLocalKnowledge(appDir, path string, replace, includeLocal bool) (source
 	return sourceDocuments{}, raw, err
 }
 
-func (p *localKnowledgePlan) combine(base, incoming sourceDocuments) error {
+func (p *localKnowledgePlan) combine(appDir string, base, incoming sourceDocuments) error {
 	byPath := make(map[string]int)
 	p.conflicts = make(map[string]LocalConflict)
 	if p.basePath == "" {
@@ -189,7 +198,7 @@ func (p *localKnowledgePlan) combine(base, incoming sourceDocuments) error {
 		}
 		p.preview.SkippedPrivate += source.SkippedSubjects + source.SkippedNodes
 		seen := make(map[string]bool)
-		for _, doc := range source.Documents {
+		for i, doc := range source.Documents {
 			key := strings.ToLower(doc.Path)
 			if seen[key] {
 				return fmt.Errorf("同一知识库内出现重名词条 %s", doc.Path)
@@ -197,6 +206,7 @@ func (p *localKnowledgePlan) combine(base, incoming sourceDocuments) error {
 			seen[key] = true
 			_, name, _ := strings.Cut(doc.Path, "/")
 			doc.Body = strings.ReplaceAll(doc.Body, "\r\n", "\n")
+			source.Documents[i] = doc
 			first, _, _ := strings.Cut(doc.Body, "\n")
 			if !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\:*?\"<>|\r\n\x00") ||
 				strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") ||
@@ -226,6 +236,9 @@ func (p *localKnowledgePlan) combine(base, incoming sourceDocuments) error {
 		return errors.New("合并结果超过 2000 个词条，请分批处理")
 	}
 	sort.Strings(p.preview.Conflicts)
+	if p.basePath != "" {
+		return p.beginRound(appDir, base, incoming)
+	}
 	return nil
 }
 
@@ -234,7 +247,8 @@ func prepareLocalKnowledge(appDir, target, basePath, inputPath string, includeLo
 	if err != nil {
 		return nil, err
 	}
-	p := &localKnowledgePlan{basePath: basePath, inputPath: inputPath, inventory: inventory}
+	p := &localKnowledgePlan{basePath: basePath, inputPaths: []string{inputPath}, inventory: inventory}
+	p.includeLocal = includeLocal
 	p.preview = LocalKnowledgePreview{ID: rand.Text(), Target: target, Source: filepath.Base(inputPath), Conflicts: []string{}}
 	var base sourceDocuments
 	if basePath != "" {
@@ -255,7 +269,7 @@ func prepareLocalKnowledge(appDir, target, basePath, inputPath string, includeLo
 		}
 		p.bundle = bundle
 		p.preview.Subjects = manifest.Subjects
-	} else if err := p.combine(base, docs); err != nil {
+	} else if err := p.combine(appDir, base, docs); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -304,10 +318,49 @@ func (s *shellService) LocalKnowledgeConflict(id, path string) (LocalConflict, e
 	return LocalConflict{}, errors.New("没有找到冲突词条，请重新预览")
 }
 
+func (p *localKnowledgePlan) selected(choices map[string]string) ([]sourceDocument, error) {
+	docs := make([]sourceDocument, 0, len(p.docs))
+	total := 0
+	for _, doc := range p.docs {
+		if conflict, ok := p.conflicts[doc.Path]; ok {
+			switch choices[doc.Path] {
+			case "base":
+			case "incoming":
+				doc = conflict.Incoming
+				if doc.Path != conflict.Base.Path && p.baseDB != nil {
+					// Keep the original node, including its name, when only the
+					// filename's case differs on a case-insensitive filesystem.
+					doc.Path = conflict.Base.Path
+					title, _, _ := strings.Cut(conflict.Base.Body, "\n")
+					_, rest, _ := strings.Cut(doc.Body, "\n")
+					doc.Body = title + "\n" + rest
+				}
+			case "suggested":
+				if conflict.Suggested == nil {
+					return nil, fmt.Errorf("%s 没有可用的合并建议", doc.Path)
+				}
+				doc = *conflict.Suggested
+			default:
+				return nil, fmt.Errorf("请选择 %s 要保留的内容", doc.Path)
+			}
+		}
+		total += len(doc.Body)
+		if len(doc.Body) > sourceMaxFile || total > sourceMaxBytes {
+			return nil, errors.New("知识库内容过大，单文件最多 2 MB，合计最多 30 MB")
+		}
+		docs = append(docs, doc)
+	}
+	return docs, nil
+}
+
 // Use the same Markdown and category indices as the existing release importer.
 func (p *localKnowledgePlan) release(choices map[string]string) ([]byte, error) {
 	if p.releaseZIP != nil {
 		return p.releaseZIP, nil
+	}
+	docs, err := p.selected(choices)
+	if err != nil {
+		return nil, err
 	}
 	var buf bytes.Buffer
 	z := zip.NewWriter(&buf)
@@ -325,16 +378,7 @@ func (p *localKnowledgePlan) release(choices map[string]string) ([]byte, error) 
 		return err
 	}
 	index := map[string][]string{}
-	for _, doc := range p.docs {
-		if conflict, ok := p.conflicts[doc.Path]; ok {
-			switch choices[doc.Path] {
-			case "base":
-			case "incoming":
-				doc = conflict.Incoming
-			default:
-				return nil, fmt.Errorf("请选择 %s 要保留的内容", doc.Path)
-			}
-		}
+	for _, doc := range docs {
 		if err := write(doc.Path, doc.Body); err != nil {
 			return nil, err
 		}
@@ -363,18 +407,31 @@ func (p *localKnowledgePlan) release(choices map[string]string) ([]byte, error) 
 }
 
 func (s *shellService) SaveLocalMerge(id string, choices map[string]string) (string, error) {
+	return s.saveLocalMergeFile(id, choices, false)
+}
+
+// Explicit local backup only. Even a public-only preview can be based on a
+// database with private rows and history. Never use this for sharing.
+func (s *shellService) SaveLocalMergeBackup(id string, choices map[string]string) (string, error) {
+	return s.saveLocalMergeFile(id, choices, true)
+}
+
+func (s *shellService) saveLocalMergeFile(id string, choices map[string]string, backup bool) (string, error) {
 	nonokaMu.Lock()
 	p := s.localPlan
 	nonokaMu.Unlock()
 	if p == nil || p.preview.ID != id || p.basePath == "" {
 		return "", errors.New("合并预览已失效，请重新选择")
 	}
-	raw, err := p.release(choices)
-	if err != nil {
+	title, prefix := "保存合并正文", "知识库合并-"
+	if backup {
+		title, prefix = "保存完整知识库（含私人内容和历史）", "本机完整备份-"
+	}
+	if _, err := p.selected(choices); err != nil {
 		return "", err
 	}
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-		Title: "保存合并知识库", DefaultPath: "知识库合并-" + time.Now().Format("20060102-150405") + ".zip",
+		Title: title, DefaultPath: prefix + time.Now().Format("20060102-150405") + ".zip",
 		Filters: []mygo.FileFilter{{Name: "ZIP 压缩包", Extensions: []string{"zip"}}},
 	})
 	if err != nil || path == "" {
@@ -384,13 +441,38 @@ func (s *shellService) SaveLocalMerge(id string, choices map[string]string) (str
 	if filepath.Ext(dest) == "" {
 		dest += ".zip"
 	}
-	if strings.EqualFold(dest, p.inputPath) || strings.EqualFold(dest, p.basePath) {
-		return "", errors.New("请选择新文件名，以保留原知识库")
+	for _, src := range append([]string{p.basePath}, p.inputPaths...) {
+		if strings.EqualFold(dest, src) {
+			return "", errors.New("请选择新文件名，以保留原知识库")
+		}
+	}
+	var raw []byte
+	if backup {
+		raw, err = p.backup(filepath.Join(os.Getenv("APPDATA"), "Nonoka X"), choices)
+	} else {
+		raw, err = p.release(choices)
+	}
+	if err != nil {
+		return "", err
 	}
 	if err := saveSourceZip(path, raw); err != nil {
 		return "", err
 	}
 	return dest, nil
+}
+
+func (p *localKnowledgePlan) backup(appDir string, choices map[string]string) ([]byte, error) {
+	if p.baseDB == nil {
+		return nil, errors.New("请使用含 SQLite 的基础库创建完整备份")
+	}
+	raw, _, err := p.mergeBundle(appDir, defaultNonokaSlotsDir(), "本机完整备份", choices)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := verifyNonokaBundle(raw, ""); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 func (s *shellService) ApplyLocalKnowledge(id string, choices map[string]string) (NonokaApplyResult, error) {
@@ -409,11 +491,16 @@ func (s *shellService) ApplyLocalKnowledge(id string, choices map[string]string)
 
 func (p *localKnowledgePlan) apply(appDir, slotsDir string, choices map[string]string) (NonokaApplyResult, error) {
 	bundle := p.bundle
+	var learning *LearningSummary
 	prefix, label := "local", p.preview.Source
 	if p.basePath != "" {
 		prefix, label = "merged", "本地合并 · "+time.Now().Format("01-02 15:04")
-	}
-	if bundle == nil {
+		var err error
+		bundle, learning, err = p.mergeBundle(appDir, slotsDir, label, choices)
+		if err != nil {
+			return NonokaApplyResult{}, err
+		}
+	} else if bundle == nil {
 		raw, err := p.release(choices)
 		if err != nil {
 			return NonokaApplyResult{}, err
@@ -425,5 +512,7 @@ func (p *localKnowledgePlan) apply(appDir, slotsDir string, choices map[string]s
 		}
 	}
 	slot := prefix + "-" + sha256Hex(bundle)[:16]
-	return applyNonokaBundle(p.preview.Target, slotsDir, bundle, "", slot, p.inventory)
+	result, err := applyNonokaBundle(p.preview.Target, slotsDir, bundle, "", slot, p.inventory)
+	result.Learning = learning
+	return result, err
 }

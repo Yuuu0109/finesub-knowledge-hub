@@ -67,7 +67,7 @@ def test_source_owner_evidence_and_priority(monkeypatch):
         assert url == URL
         return PAGE
     monkeypatch.setattr(materials, 'fetch', simulated)
-    a, m, other = client(), client('member'), client('member')
+    a, m, other = client(), client('member'), client('peer')
     a.put('/api/settings', json={'name':'试用', 'profile':'finesub-0.10.0'})
     assert m.post('/api/materials/extract', json={**BODY, 'permitted':False}).status_code == 422
     pasted = m.post('/api/materials/extract', json={**BODY,'text':PAGE}).json()

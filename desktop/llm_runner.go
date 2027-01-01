@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18,7 +19,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -29,7 +29,8 @@ const mergeSystemInstructions = `你是 FineSub 知识库语义汇总助手。
 
 任务目标：
 1. 若存在疑似跨名同体候选，判断是否为同一实体（verdict: same_entity | distinct | uncertain），推荐规范主名与应收入别名的旧名。
-2. 对字段或术语分歧：若事实兼容可综合出简洁短句；若事实互斥（如生日、译名矛盾）禁止私自拍板，必须产出 conflict_choice 列出所有选项及各自证据编号供人工勾选。
+2. 逐项处理 conflicts 中的简介、字段和术语分歧。事实互补可综合，来源明确更正旧值时可采纳更正。用 set_intro 或 update_row 改写原字段，保持章节、标签或源词不变。evidence_ids 须覆盖该分歧的每个候选，conflict_note 写明依据。
+   证据不足或仍有矛盾时用 conflict_choice，照抄该分歧的 section、key 和全部原文选项及各自的证据编号。不得凭置信度、票数或来源顺序猜测。
 3. 对非标散文笔记：提炼为符合 FineSub schema 6 的结构化行（[标记] 正文 或 四列术语 源词 | 定名 | 别名 | 说明），绝不编造输入中不存在的事实或源词。
 4. 严禁输出 delete_entry；严禁删除总库基线已有事实；每条操作必须附带真实存在于 evidence_pool 中的 evidence_ids。
 
@@ -46,10 +47,10 @@ const mergeSystemInstructions = `你是 FineSub 知识库语义汇总助手。
       "op": "append_row | update_row | set_intro",
       "section": "章节名",
       "body": "[标签] 值 或 源词 | 定名 | 别名 | 说明",
-      "match_key": "update_row时可选的匹配关键字",
-      "evidence_ids": ["S1:L4"],
+      "match_key": "update_row 时填写原字段名或源词",
+      "evidence_ids": ["B:L4", "S1:L4"],
       "synthesis": "ai_merged",
-      "conflict_note": "可选简短说明"
+      "conflict_note": "解决分歧时必填，说明哪些事实互补或哪里明确更正了旧值"
     },
     {
       "op": "conflict_choice",
@@ -116,6 +117,8 @@ var (
 type MergeRunnerState struct {
 	Running     bool   `json:"running"`
 	SessionID   string `json:"sessionId"`
+	TeamID      string `json:"teamId"`
+	UserID      string `json:"userId"`
 	Provider    string `json:"provider"`
 	Model       string `json:"model"`
 	CurrentPath string `json:"currentPath"`
@@ -140,11 +143,32 @@ var mergeRunnerBroadcast = func(state MergeRunnerState) {
 	MergeProgress.Broadcast(state)
 }
 
-var (
-	mergeRunMu     sync.Mutex
-	mergeRunCancel context.CancelFunc
-	mergeRunState  MergeRunnerState
-)
+type mergeScope struct {
+	origin, teamID, userID string
+}
+
+type cloudMergeRun struct {
+	scope  mergeScope
+	state  MergeRunnerState
+	cancel context.CancelFunc
+}
+
+func (j *reviewJar) clearRunnerLocked(origin string) {
+	if run := j.runner; run != nil && run.scope.origin == origin {
+		j.runner = nil
+		run.cancel()
+	}
+}
+
+func (j *reviewJar) publishProgress(run *cloudMergeRun, state MergeRunnerState) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	// A cancelled model call may finish after a new login or a new run.
+	if j.runner == run {
+		run.state = state
+		mergeRunnerBroadcast(state)
+	}
+}
 
 type llmInvoker interface {
 	EngineName() string
@@ -430,6 +454,12 @@ type agyCLIInvoker struct {
 	timeout time.Duration
 }
 
+// Antigravity's updater can open a separate Windows console even when the
+// CLI is hidden. Disable it only for the app's model queries and merges.
+func agyCLIEnv() []string {
+	return sanitizedCLIEnv(map[string]string{"AGY_CLI_DISABLE_AUTO_UPDATE": "true"})
+}
+
 func (a *agyCLIInvoker) EngineName() string { return "agy-cli" }
 func (a *agyCLIInvoker) ModelName() string {
 	if a.model != "" {
@@ -503,7 +533,7 @@ func (a *agyCLIInvoker) Invoke(ctx context.Context, task map[string]any, repairE
 	}
 	runCtx, cancel := context.WithTimeout(ctx, a.timeout+15*time.Second)
 	defer cancel()
-	code, stdout, stderr, err := runCommandTree(runCtx, a.exe, args, capsule, sanitizedCLIEnv(nil), string(input)+"\n")
+	code, stdout, stderr, err := runCommandTree(runCtx, a.exe, args, capsule, agyCLIEnv(), string(input)+"\n")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -848,10 +878,27 @@ func reviewAPICall(ctx context.Context, client *http.Client, origin, csrf, metho
 	return out, nil
 }
 
-func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionID string, invoker llmInvoker, onProgress func(MergeRunnerState)) MergeRunnerState {
+func (scope mergeScope) csrf(ctx context.Context, client *http.Client) (string, error) {
+	me, err := reviewAPICall(ctx, client, scope.origin, "", http.MethodGet, "/auth/me", nil)
+	if err != nil {
+		return "", errors.New("无法验证当前登录会话，请检查网络和登录状态")
+	}
+	user, _ := me["user"].(map[string]any)
+	team, _ := me["team"].(map[string]any)
+	csrf, _ := me["csrf"].(string)
+	if me["account"] != true || csrf == "" || team["id"] != scope.teamID || user["id"] != scope.userID || user["role"] != "admin" {
+		return "", errors.New("当前团队、账号或管理员权限已变化，请重新进入汇总")
+	}
+	return csrf, nil
+}
+
+func executeMergeSync(ctx context.Context, client *http.Client, scope mergeScope, sessionID string, invoker llmInvoker, onProgress func(MergeRunnerState)) MergeRunnerState {
+	origin := scope.origin
 	state := MergeRunnerState{
 		Running:   true,
 		SessionID: sessionID,
+		TeamID:    scope.teamID,
+		UserID:    scope.userID,
 		Provider:  invoker.EngineName(),
 		Model:     invoker.ModelName(),
 		Message:   "正在连接审核服务…",
@@ -863,21 +910,17 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 	}
 	emit()
 
-	me, err := reviewAPICall(ctx, client, origin, "", http.MethodGet, "/auth/me", nil)
-	if err != nil {
+	stop := func(message string) MergeRunnerState {
 		state.Running = false
-		state.Error = "未能验证当前登录会话，请确认已使用管理员账号登录：" + err.Error()
+		state.CurrentPath = ""
+		state.Error = message
 		state.Message = "已停止"
 		emit()
 		return state
 	}
-	csrf, _ := me["csrf"].(string)
-	if csrf == "" {
-		state.Running = false
-		state.Error = "缺少 CSRF 令牌，请重新登录管理员账号"
-		state.Message = "已停止"
-		emit()
-		return state
+	csrf, err := scope.csrf(ctx, client)
+	if err != nil {
+		return stop(err.Error())
 	}
 
 	ridBytes := make([]byte, 4)
@@ -889,11 +932,7 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 	var exhausted []string
 	for {
 		if ctx.Err() != nil {
-			state.Running = false
-			state.Error = "已手动停止"
-			state.Message = "已停止"
-			emit()
-			return state
+			return stop("已手动停止")
 		}
 		state.Message = "正在获取待汇总内容…"
 		emit()
@@ -914,11 +953,7 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 		before := len(seen)
 		for _, item := range rawTasks {
 			if ctx.Err() != nil {
-				state.Running = false
-				state.Error = "已手动停止"
-				state.Message = "已停止"
-				emit()
-				return state
+				return stop("已手动停止")
 			}
 			task, ok := item.(map[string]any)
 			if !ok {
@@ -940,11 +975,22 @@ func executeMergeSync(ctx context.Context, client *http.Client, origin, sessionI
 			accepted := false
 			var lastErr string
 			for attempt := 0; attempt <= maxRepairs; attempt++ {
+				// A lease can contain several entries. Recheck remote revocation
+				// before sending each entry or repair request to an external model.
+				if current, err := scope.csrf(ctx, client); err != nil || current != csrf {
+					return stop("会话或权限校验失败，已暂停向模型发送资料")
+				}
 				if attempt > 0 {
 					state.Message = fmt.Sprintf("正在自动修正 %s（第 %d 次）", title, attempt)
 					emit()
 				}
+				if ctx.Err() != nil {
+					return stop("已手动停止")
+				}
 				proposal, meta, err := invoker.Invoke(ctx, task, repairErrors)
+				if ctx.Err() != nil {
+					return stop("已手动停止")
+				}
 				if err != nil {
 					lastErr = err.Error()
 					break
@@ -1011,13 +1057,14 @@ func (s *shellService) TestLLMConfig(input LocalConfigInput) (LLMTestResult, err
 	if err != nil {
 		return LLMTestResult{OK: false, Detail: err.Error()}, nil
 	}
+	if merged.LLM.Provider == "codex" {
+		return testCodexLogin(merged.LLM), nil
+	}
 	invoker, err := buildLLMInvoker(merged.LLM, input.ClearAPIKey)
 	if err != nil {
 		return LLMTestResult{OK: false, Detail: err.Error()}, nil
 	}
 	switch v := invoker.(type) {
-	case *codexCLIInvoker:
-		return LLMTestResult{OK: true, Detail: "已检测到 Codex CLI，汇总时将校验隔离配置", CLIPath: v.exe}, nil
 	case *agyCLIInvoker:
 		return LLMTestResult{OK: true, Detail: "已检测到 Antigravity CLI，可执行本地汇总", CLIPath: v.exe}, nil
 	case *httpAPIInvoker:
@@ -1033,13 +1080,36 @@ func (s *shellService) TestLLMConfig(input LocalConfigInput) (LLMTestResult, err
 	}
 }
 
-func (s *shellService) GetMergeRunnerState() MergeRunnerState {
-	mergeRunMu.Lock()
-	defer mergeRunMu.Unlock()
-	return mergeRunState
+func (s *shellService) runnerState(server, teamID, userID, stopSessionID string) MergeRunnerState {
+	origin, err := validateReviewServerOrigin(server)
+	if s.client == nil || err != nil {
+		return MergeRunnerState{}
+	}
+	j, ok := s.client.Jar.(*reviewJar)
+	if !ok {
+		return MergeRunnerState{}
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	run := j.runner
+	if run == nil || run.scope != (mergeScope{strings.ToLower(origin), teamID, userID}) {
+		return MergeRunnerState{}
+	}
+	if stopSessionID != "" && run.state.SessionID == stopSessionID {
+		run.cancel()
+	}
+	return run.state
 }
 
-func (s *shellService) StartMergeRunner(server, sessionID string) (MergeRunnerState, error) {
+func (s *shellService) GetMergeRunnerState(server, teamID, userID string) MergeRunnerState {
+	return s.runnerState(server, teamID, userID, "")
+}
+
+func (s *shellService) StopMergeRunner(server, sessionID, teamID, userID string) MergeRunnerState {
+	return s.runnerState(server, teamID, userID, sessionID)
+}
+
+func (s *shellService) StartMergeRunner(server, sessionID, teamID, userID string) (MergeRunnerState, error) {
 	if s.client == nil {
 		return MergeRunnerState{}, errors.New("内部网络客户端未初始化")
 	}
@@ -1050,6 +1120,9 @@ func (s *shellService) StartMergeRunner(server, sessionID string) (MergeRunnerSt
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" || strings.ContainsAny(sid, "/\\?# ") {
 		return MergeRunnerState{}, errors.New("无效的汇总会话标识")
+	}
+	if teamID == "" || userID == "" {
+		return MergeRunnerState{}, errors.New("请先选择团队并登录管理员账号")
 	}
 	localConfigMu.Lock()
 	cfg, err := loadLocalConfigLocked()
@@ -1062,49 +1135,55 @@ func (s *shellService) StartMergeRunner(server, sessionID string) (MergeRunnerSt
 		return MergeRunnerState{}, err
 	}
 
-	mergeRunMu.Lock()
-	if mergeRunState.Running {
-		mergeRunMu.Unlock()
-		return mergeRunState, errors.New("已有本机汇总任务正在运行")
+	return s.startCloudMerge(mergeScope{strings.ToLower(origin), teamID, userID}, sid, invoker)
+}
+
+func (s *shellService) startCloudMerge(scope mergeScope, sid string, invoker llmInvoker) (MergeRunnerState, error) {
+	j, ok := s.client.Jar.(*reviewJar)
+	if !ok {
+		return MergeRunnerState{}, errors.New("无法验证当前登录会话")
 	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.runner != nil && j.runner.state.Running {
+		return MergeRunnerState{}, errors.New("已有本机汇总任务正在运行")
+	}
+
+	// Pin this run to the credentials present at launch. Neither a late
+	// request nor its Set-Cookie response can use or replace a new login.
+	u, _ := url.Parse(scope.origin + "/api/auth/me")
+	jar, _ := cookiejar.New(nil)
+	hasAccess := false
+	if session := j.origins[scope.origin]; session != nil {
+		for _, c := range session.jar.Cookies(u) {
+			if c.Name == accessCookie || c.Name == adminCookie {
+				hasAccess = hasAccess || c.Name == accessCookie
+				c.Path = "/"
+				jar.SetCookies(u, []*http.Cookie{c})
+			}
+		}
+	}
+	if !hasAccess {
+		return MergeRunnerState{}, errors.New("请先登录团队知识库")
+	}
+	client := &http.Client{Jar: jar, Transport: s.client.Transport, Timeout: s.client.Timeout, CheckRedirect: s.client.CheckRedirect}
 	ctx, cancel := context.WithCancel(context.Background())
-	mergeRunCancel = cancel
-	mergeRunState = MergeRunnerState{
+	initial := MergeRunnerState{
 		Running:   true,
 		SessionID: sid,
+		TeamID:    scope.teamID,
+		UserID:    scope.userID,
 		Provider:  invoker.EngineName(),
 		Model:     invoker.ModelName(),
 		Message:   "正在启动本机汇总…",
 	}
-	initial := mergeRunState
-	mergeRunMu.Unlock()
-
+	run := &cloudMergeRun{scope: scope, state: initial, cancel: cancel}
+	j.runner = run
 	go func() {
-		defer func() {
-			mergeRunMu.Lock()
-			if mergeRunCancel != nil {
-				mergeRunCancel()
-				mergeRunCancel = nil
-			}
-			mergeRunMu.Unlock()
-		}()
-		executeMergeSync(ctx, s.client, origin, sid, invoker, func(st MergeRunnerState) {
-			mergeRunMu.Lock()
-			mergeRunState = st
-			mergeRunMu.Unlock()
-			mergeRunnerBroadcast(st)
+		defer cancel()
+		executeMergeSync(ctx, client, scope, sid, invoker, func(st MergeRunnerState) {
+			j.publishProgress(run, st)
 		})
 	}()
 	return initial, nil
-}
-
-func (s *shellService) StopMergeRunner() MergeRunnerState {
-	mergeRunMu.Lock()
-	cancel := mergeRunCancel
-	state := mergeRunState
-	mergeRunMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	return state
 }

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 import re
+import shutil
 import sqlite3
 import sys
 import zipfile
@@ -267,6 +268,162 @@ def extract(resources, info):
     Path('documents.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
 
 
+def editor_library_id(repo):
+    # No store UUID in schema 5/6. The first revision and its oldest node IDs
+    # are immutable, unlike the current revision, file timestamp and DB bytes.
+    conn = repo.store.conn
+    first = conn.execute('SELECT rev, created_at, kind, task_id, proposal_hash, base_rev, note '
+                         'FROM revisions ORDER BY rev LIMIT 1').fetchone()
+    nodes = conn.execute('SELECT local_id FROM nodes WHERE created_rev = '
+                         '(SELECT min(created_rev) FROM nodes) ORDER BY local_id')
+    seed = [tuple(first) if first else None, [row[0] for row in nodes]]
+    return hashlib.sha256(json.dumps(seed).encode()).hexdigest()
+
+
+def editor_summary(subject):
+    return {'id': subject.local_id, 'name': subject.payload['surface'],
+            'category': subject.payload['category'], 'intro': subject.payload.get('intro', '')}
+
+
+def editor_entry(repo, ident):
+    subject = repo.store.node(ident)
+    if not subject or subject.kind != 'subject':
+        raise ValueError('词条已不存在，请刷新列表')
+    # Keep the full, editable human projection (private lines, empty slots,
+    # guidance and previous human versions). Never use the sharing export here.
+    content = repo.entry_text(ident)
+    return {**editor_summary(subject), 'content': content,
+            'version': hashlib.sha256(content.encode()).hexdigest()}
+
+
+def check_rendered_edits(repo, source):
+    from finesub.llm.knowledge.node.presets import MATCHABLE_CATEGORIES, preset_for_category
+
+    rendered = source.parent / 'rendered'
+    if not rendered.exists():
+        return
+    # Preserve additional files as well as the manifest. A native refresh
+    # removes untracked Markdown files, even if they are someone's new work.
+    copy = repo.root / 'rendered'
+    shutil.copytree(rendered, copy)
+    tracked = set(repo.rendered_manifest().get('files', {}))
+    # The native manifest excludes generated indexes. A refresh rewrites
+    # those unconditionally, so compare them before applying the edit.
+    for category in MATCHABLE_CATEGORIES:
+        rel = f'{category}/index.md'
+        tracked.add(rel)
+        index = copy / rel
+        if index.is_file():
+            expected = repo.index_text(category) or preset_for_category(category).index_header + '\n'
+            if index.read_text(encoding='utf-8') != expected:
+                raise ValueError(f'rendered/{rel} 与知识库不一致，请先保留手动修改并在 Nonoka X 中刷新索引')
+    if repo.rendered_dirty_files() or any(
+            path.relative_to(copy).as_posix() not in tracked for path in copy.glob('*/*.md')):
+        raise ValueError('rendered 文件夹中有尚未收录的修改，请先在 Nonoka X 中处理后再保存')
+
+
+def editor_changes(before, content):
+    from finesub.llm.knowledge.node.importer import ImportFormatError, parse_entry_text, strip_comments
+    from finesub.llm.knowledge.node.model import METADATA_SECTION
+
+    path = Path('词条.md')
+    old = parse_entry_text(path, before)
+    try:
+        parsed = parse_entry_text(path, content)
+        lines = strip_comments(path, content.splitlines())
+    except ImportFormatError as exc:
+        raise ValueError('请检查词条格式。首行用「# 标题」，简介最多一行，章节用「## 章节名」。' + str(exc)) from exc
+    if not parsed.h1 or any(re.match(r'^#(?:\s|$)', line) for line in lines[1:]):
+        raise ValueError('词条只能有一个非空的一级标题，请检查「# 标题」')
+    names = {s.name for s in parsed.sections}
+    if ('' in names or len(names) != len(parsed.sections)
+            or sum(line[3:].strip() == METADATA_SECTION for line in lines if line.startswith('## ')) > 1):
+        raise ValueError('章节名称不能为空或重复')
+    if parsed.has_metadata and (parsed.updated_date, parsed.recategorized_reason) != (
+            old.updated_date, old.recategorized_reason):
+        raise ValueError('元数据由 Nonoka X 自动维护，请保留原来的日期和重分类理由')
+    changes = []
+    if old.h1 != parsed.h1:
+        changes.append(f'将「{old.h1}」改名为「{parsed.h1}」')
+    for section in old.sections:
+        if section.name not in names:
+            changes.append(f'删除「{section.name}」章节')
+    return changes
+
+
+def save_editor_entry(repo, info, current):
+    from finesub.llm.knowledge.node.edit import EditError, edit_subject
+
+    if info.get('version') != current['version']:
+        return {'state': 'conflict', 'entry': current}
+    content = info.get('content')
+    if not isinstance(content, str) or not content.strip() or len(content.encode()) > 1_000_000:
+        raise ValueError('词条内容不能为空，且不能超过 1 MB')
+    content = content.replace('\r\n', '\n').replace('\r', '\n')
+    if content == current['content']:
+        return {'state': 'saved', 'entry': current}
+    changes = editor_changes(current['content'], content)
+    check_rendered_edits(repo, Path(info['source']))
+
+    def apply(text):
+        try:
+            report = edit_subject(repo, repo.store.node(current['id']), text,
+                                  note='FineSub Knowledge Hub 本机编辑', refresh=False, on_invalid='reject')
+        except EditError as exc:
+            raise ValueError(f'词条未通过原生校验，请检查名称和正文格式。{exc}') from exc
+        if report.rejected or report.staged:
+            raise ValueError('原生知识库未接受全部修改，未保存。' + '、'.join(report.rejected or report.staged))
+        return report.changed
+
+    # The engine may partially apply an edit before reporting rejected lines.
+    # Run validation and confirmation exclusively on this disposable snapshot.
+    changed = apply(content)
+    if changes and info.get('confirmed') is not True:
+        return {'state': 'confirm', 'entry': current, 'changes': changes}
+    if not changed:
+        raise ValueError('没有可写入的正文改动。说明注释、空行和排版会自动生成')
+    saved = editor_entry(repo, current['id'])
+    if saved['version'] == current['version'] or apply(saved['content']) or repo.refresh_rendered().dirty:
+        raise ValueError('原生知识库回读不一致，未保存')
+    return {'state': 'saved', 'entry': saved}
+
+
+def editor(resources, info):
+    root = load_engine(resources)
+    schema = snapshot_database(Path(info['source']), root)
+    from finesub.llm.knowledge.node.repo import KnowledgeRepo
+    from finesub.llm.knowledge.node.schema import SCHEMA_VERSION
+
+    operation = info['operation']
+    read_only = '请先使用 Nonoka X 升级知识库，再编辑词条' if schema != SCHEMA_VERSION else ''
+    if operation == 'editor_save' and read_only:
+        raise ValueError(read_only)
+    repo = KnowledgeRepo.open(root, auto_import=False)
+    try:
+        library_id = editor_library_id(repo)
+        if operation == 'editor_list':
+            result = {'entries': [editor_summary(s) for s in repo.subjects()]}
+            if read_only:
+                result['readOnlyReason'] = read_only
+        else:
+            current = editor_entry(repo, info['id'])
+            result = current if operation == 'editor_read' else save_editor_entry(repo, info, current)
+    finally:
+        KnowledgeRepo.forget(root)
+    if result.get('state') == 'saved' and result['entry']['version'] != info['version']:
+        finish_database(root / 'knowledge.sqlite')
+    result['libraryId'] = library_id
+    Path('editor.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+
+
+def finish_database(db):
+    with closing(sqlite3.connect(db)) as conn:
+        if conn.execute('PRAGMA journal_mode=DELETE').fetchone() != ('delete',):
+            raise ValueError('知识库日志未写回')
+        if conn.execute('PRAGMA integrity_check').fetchone() != ('ok',):
+            raise ValueError('知识库完整性校验失败')
+
+
 def build(resources, info):
     root = load_engine(resources)
     if info.get('operation') == 'snapshot':
@@ -282,15 +439,12 @@ def build(resources, info):
             KnowledgeRepo.forget(root)
     else:
         rev = stage(root, info)
+    package_database(root, info, rev)
+
+
+def package_database(root, info, rev):
     db = root / 'knowledge.sqlite'
-    conn = sqlite3.connect(db)
-    try:
-        if conn.execute('PRAGMA journal_mode=DELETE').fetchone() != ('delete',):
-            raise ValueError('知识库日志未写回')
-        if conn.execute('PRAGMA integrity_check').fetchone() != ('ok',):
-            raise ValueError('知识库完整性校验失败')
-    finally:
-        conn.close()
+    finish_database(db)
     manifest = {'format': 'finesub-review-nonoka-bundle-1', 'profile': 'finesub-0.9.0',
                 'engine': 'nonoka/finesub-knowledge', 'commit': COMMIT, 'schema': 6,
                 'subjects': info['subjects'], 'native_rev': rev, 'files': {},
@@ -310,7 +464,18 @@ def build(resources, info):
 if __name__ == '__main__':
     try:
         request = json.load(sys.stdin)
-        if request.get('operation') == 'extract':
+        if request.get('operation') in ('editor_list', 'editor_read', 'editor_save'):
+            editor(Path(sys.argv[1]), request)
+        elif request.get('operation') in ('push_list', 'push_bind'):
+            sys.path.insert(0, str(Path.cwd()))
+            from share_bridge import run
+            run(Path(sys.argv[1]), request)
+        elif request.get('operation') in ('merge_snapshot', 'merge_plan', 'merge_apply'):
+            # Only the application's private staging directory contains executable modules.
+            sys.path.insert(0, str(Path.cwd()))
+            from local_merge import run
+            run(Path(sys.argv[1]), request)
+        elif request.get('operation') == 'extract':
             try:
                 extract(Path(sys.argv[1]), request)
             except sqlite3.DatabaseError as exc:

@@ -17,6 +17,11 @@ function click(label, scope = document) {
   el.click();
 }
 const navigate = label => click(label, $("#app-navigation"));
+async function openReview() {
+  navigate("团队知识库");
+  await waitFor(() => $('button[aria-label="刷新知识条目"]:enabled'), "library");
+  click("改动审核");
+}
 function upload(contents) {
   const input = $('.contribute input[type="file"]');
   const dt = new DataTransfer();
@@ -24,25 +29,27 @@ function upload(contents) {
   input.files = dt.files;
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
-async function checkDesktop({origin, gate, doc}) {
+async function checkDesktop({origin, username, password, doc}) {
   await waitFor(() => $(".desktop-connected .topbar"), "home");
   click("登录");
-  const access = await waitFor(() => $("#access-passphrase"), "access");
-  if (!$(".desktop-connected") || $(".server-switch").title !== origin)
-    throw Error("Not the local desktop client");
-  access.value = gate;
-  access.dispatchEvent(new Event("input", { bubbles: true }));
+  const login = await waitFor(() => $(".account-login"), "login");
+  if (!$(".desktop-connected") || localStorage.getItem("finesub-review.server") ||
+      $(".desktop-bar .server-switch, .entry-server") || document.body.innerHTML.includes(new URL(origin).host))
+    throw Error("Expected a clean desktop profile with the default address hidden");
+  for (const [selector, value] of [['input[placeholder="输入账号"]', username], ['input[type="password"]', password]]) {
+    const input = login.querySelector(selector);
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
   await Promise.resolve();
-  click("登录", $(".account-login"));
+  click("登录", login);
   await waitFor(() => $(".server-status"), "connected");
-  navigate("团队知识库");
-  await waitFor(() => $(".library-heading"), "library");
-  click("改动审核");
+  await openReview();
   await waitFor(() => $(".sheet h2")?.textContent === "海松", "card");
   if (!crypto?.subtle || document.documentElement.scrollWidth > innerWidth)
     throw Error("WebCrypto or layout");
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
-  await waitFor(() => $(".pace span")?.textContent.includes("已答 1"), "answer");
+  await waitFor(() => $(".pace span")?.textContent.includes("已答 1") && $(".pace button:enabled"), "answer");
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
   await waitFor(() => $(".pace span")?.textContent.includes("已答 0"), "undo");
   navigate("整理与合并");
@@ -62,7 +69,5 @@ async function checkDesktop({origin, gate, doc}) {
   navigate("共享与同步");
   await waitFor(() => $(".team-version a")?.textContent.includes("校验并下载独立包"), "release");
   // Last request is issued only after verifying that the release link rendered.
-  navigate("团队知识库");
-  await waitFor(() => $(".library-heading"), "library");
-  click("改动审核");
+  await openReview();
 }

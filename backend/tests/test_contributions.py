@@ -23,7 +23,7 @@ def stamps(preview):
 
 
 def test_member_submission_base_races_and_resubmit():
-    a, c, other = client(), client('member'), client('member')
+    a, c, other = client(), client('member'), client('peer')
     initial = stamps(send(c))
     competing = stamps(send(other, DOC.replace('车站', '学校')))
     assert send(c, stamps=initial).json()['created'] == 1

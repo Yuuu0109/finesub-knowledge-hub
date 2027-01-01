@@ -283,8 +283,87 @@ func TestNonokaRejectsUnresolvedLocalMerge(t *testing.T) {
 	}
 }
 
+func TestNonokaFolderDetection(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	oldConfig, oldSlots := localConfigDir, nonokaSlotsDirOv
+	localConfigDir, nonokaSlotsDirOv = t.TempDir(), t.TempDir()
+	t.Cleanup(func() { localConfigDir, nonokaSlotsDirOv = oldConfig, oldSlots })
+	svc := new(shellService)
+	standard, manual := defaultNonokaKnowledgeDir(), t.TempDir()
+	writeDB := func(dir, contents string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "knowledge.sqlite"), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string, found bool) {
+		t.Helper()
+		status, err := svc.NonokaStatus()
+		if err != nil || status.HasLiveDB != found || status.NonokaDir != want {
+			t.Fatalf("status: %+v, err: %v", status, err)
+		}
+		cfg, err := svc.GetLocalConfig()
+		if err != nil || cfg.EffectiveDir != want || effectiveNonokaDir() != want {
+			t.Fatalf("inconsistent config and working directory: %+v, err: %v", cfg, err)
+		}
+	}
+	check(standard, false)
+	writeDB(standard, "not a database")
+	check(standard, false)
+	if _, err := selectNonokaDir(manual); err == nil {
+		t.Fatal("empty directory accepted")
+	}
+	writeDB(manual, "broken")
+	if _, err := selectNonokaDir(manual); err == nil {
+		t.Fatal("invalid database accepted")
+	}
+	if _, err := os.Stat(filepath.Join(localConfigDir, "local-config.json")); !os.IsNotExist(err) {
+		t.Fatal("failed detection changed local configuration")
+	}
+	writeDB(manual, sqliteHeaderMagic+"manual")
+	if status, err := selectNonokaDir(manual); err != nil || !status.HasLiveDB || status.NonokaDir != manual {
+		t.Fatalf("valid selection: %+v, err: %v", status, err)
+	}
+	if _, err := svc.SaveLocalConfig(LocalConfigInput{Provider: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	check(manual, true)
+	writeDB(standard, sqliteHeaderMagic+"standard")
+	check(manual, true)
+	if err := os.Remove(filepath.Join(manual, "knowledge.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+	check(standard, true)
+	if got, err := svc.PickNonokaDir(); err != nil || got.NonokaDir != standard {
+		t.Fatalf("detected library should bypass dialog: %+v, err: %v", got, err)
+	}
+	if err := os.Remove(filepath.Join(standard, "knowledge.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+	check(standard, false)
+	if err := writeNonokaState(nonokaSlotsDirOv, NonokaSlotsState{
+		Format: nonokaStateFormat, Active: "personal", Previous: "old",
+		Slots: map[string]NonokaSlotRecord{"personal": {Label: "个人知识库"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := svc.NonokaStatus()
+	if err != nil || status.Active != "" || status.ActiveLabel != "" || status.Previous != "" ||
+		len(status.Slots) != 1 || status.Slots[0].Active {
+		t.Fatalf("missing database should leave saved entries inactive: %+v, err: %v", status, err)
+	}
+	saved, err := readNonokaState(nonokaSlotsDirOv)
+	if err != nil || saved.Active != "personal" || saved.Previous != "old" {
+		t.Fatalf("detection changed saved state: %+v, err: %v", saved, err)
+	}
+}
+
 func TestApplyNonokaReleaseOverHTTPWithSharedCookieClient(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("APPDATA", tmp)
 	origCfgDir := localConfigDir
 	origSlotsDir := nonokaSlotsDirOv
 	localConfigDir = filepath.Join(tmp, "cfg")
@@ -294,7 +373,7 @@ func TestApplyNonokaReleaseOverHTTPWithSharedCookieClient(t *testing.T) {
 		nonokaSlotsDirOv = origSlotsDir
 	}()
 
-	nonokaDir := filepath.Join(tmp, "nonoka")
+	nonokaDir := defaultNonokaKnowledgeDir()
 	if err := os.MkdirAll(nonokaDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -332,9 +411,6 @@ func TestApplyNonokaReleaseOverHTTPWithSharedCookieClient(t *testing.T) {
 	resp.Body.Close()
 
 	svc := &shellService{client: client}
-	if _, err := svc.SaveLocalConfig(LocalConfigInput{NonokaDir: nonokaDir, Provider: "codex"}); err != nil {
-		t.Fatal(err)
-	}
 	applied, err := svc.ApplyNonokaRelease(srv.URL, "rel-42", sha, "")
 	if err != nil {
 		t.Fatalf("ApplyNonokaRelease: %v", err)

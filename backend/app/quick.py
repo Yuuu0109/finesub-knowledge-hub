@@ -10,11 +10,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from . import compat, delta, native, node_markdown
-from .db import DEFAULT_TEAM_ID, Entry, QuickVote, Release, Review, Revision, User
+from . import compat, delta, native, node_markdown, structured_push
+from .db import DEFAULT_TEAM_ID, Entry, QuickVote, Release, Review, Revision
 from .security import admin, current_team_id, current_user, db_session
 from .services import (approve_together, audit, compatibility_baseline, current_revisions, decide, get_team, new_revision,
-                       prepare_release, publication_candidates, require, require_in_team, revision_view, snapshot,
+                       prepare_release, require, require_in_team, revision_view, snapshot,
                        workspace_lock)
 
 router = APIRouter(prefix='/api/quick')
@@ -106,40 +106,29 @@ def votes_for(db, ids):
     return grouped
 
 
-def identities(db):
-    return dict(db.execute(select(User.id, User.review_as_id).where(User.review_as_id.is_not(None))).all())
-
-
-def linked_ids(db, user):
-    key = user.review_as_id or user.id
-    return {key, user.id, *db.scalars(select(User.id).where(User.review_as_id == key))}
-
-
 def independent_counts(db, revisions):
     if not revisions:
         return {}
-    links = identities(db)
-    authors = {r.id: links.get(r.author_id, r.author_id) for r in revisions}
+    authors = {r.id: r.author_id for r in revisions}
     written = select(Review.revision_id, Review.author_id).where(
         Review.revision_id.in_(authors.keys()), Review.verdict != 'reply')
     short = select(QuickVote.revision_id, QuickVote.author_id).where(QuickVote.revision_id.in_(authors.keys()))
-    people = {(rid, links.get(uid, uid)) for rid, uid in db.execute(written.union(short))}
-    return Counter(rid for rid, uid in people if authors[rid] != uid)
+    # UNION counts the same account only once across reviews and quick votes.
+    return Counter(rid for rid, uid in db.execute(written.union(short)) if authors[rid] != uid)
 
 
 @router.get('/cards')
 def cards(request: Request, user=member, db=session):
     team_id = current_team_id(request)
-    same = linked_ids(db, user)
     pending_revs = db.scalars(select(Revision).join(Entry, Entry.current_revision == Revision.id)
-                              .where(Entry.team_id == team_id, Revision.status == 'pending', Revision.author_id.not_in(same))
+                              .where(Entry.team_id == team_id, Revision.status == 'pending', Revision.author_id != user.id)
                               .order_by(Revision.created_at, Revision.id)).all()
     ids = [r.id for r in pending_revs]
     completed = set(db.scalars(select(Review.revision_id).where(
-        Review.revision_id.in_(ids), Review.author_id.in_(same), Review.verdict != 'reply')))
-    voted = db.scalars(select(QuickVote).where(QuickVote.revision_id.in_(ids), QuickVote.author_id.in_(same))
+        Review.revision_id.in_(ids), Review.author_id == user.id, Review.verdict != 'reply')))
+    voted = db.scalars(select(QuickVote).where(QuickVote.revision_id.in_(ids), QuickVote.author_id == user.id)
                        .order_by(QuickVote.created_at.desc(), QuickVote.id.desc())).all()
-    last = next((v for v in voted if v.author_id == user.id and v.revision_id not in completed), None)
+    last = next((v for v in voted if v.revision_id not in completed), None)
     answered = {(v.revision_id, v.part) for v in voted}
     items, total, done, previous = [], 0, 0, None
     projections = _projections(db, get_team(db, team_id).profile, pending_revs)
@@ -185,16 +174,15 @@ def vote(body: Answer, request: Request, user=member, db=session):
     team_id = current_team_id(request)
     workspace_lock(db, team_id)
     r = pending(db, body.revision_id, team_id)
-    same = linked_ids(db, user)
-    if r.author_id in same:
+    if r.author_id == user.id:
         raise HTTPException(403, '提交人不能为自己的修订投票')
     views = _projections(db, get_team(db, team_id).profile, [r])
     if not any(p['part'] == body.part for p in parts(db, r, views)):
         raise HTTPException(409, '题目已变化')
     existing = db.scalar(select(QuickVote).where(QuickVote.revision_id == r.id,
-                         QuickVote.part == body.part, QuickVote.author_id.in_(same)))
+                         QuickVote.part == body.part, QuickVote.author_id == user.id))
     if existing or db.scalar(select(Review.id).where(Review.revision_id == r.id,
-                              Review.author_id.in_(same), Review.verdict != 'reply')):
+                              Review.author_id == user.id, Review.verdict != 'reply')):
         raise HTTPException(409, '已经回答过，请先撤回')
     v = QuickVote(author_id=user.id, **body.model_dump())
     db.add(v)
@@ -238,7 +226,6 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
     ids = [r.id for r in selected]
     if not ids:
         return []
-    links = identities(db)
     votes = votes_for(db, ids)
     records = defaultdict(list)
     for review in db.scalars(select(Review).where(Review.revision_id.in_(ids), Review.verdict != 'reply')):
@@ -259,6 +246,10 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
             risks.append('手工修订')
         if r.origin.get('format') == 'FineSub JSONL':
             risks.append('原生提案')
+        if r.origin.get('format') == structured_push.FORMAT and not r.origin.get('edited_from'):
+            summary = r.origin.get('summary', {})
+            if summary.get('misheard_count') or summary.get('links_count'):
+                risks.append('误听词或内部关系待核对')
         if r.group_id or len(rows) > (1 if r.base_published else 5):
             risks.append('关联或多处变更')
         if r.category == 'style':
@@ -296,20 +287,17 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
         # One person contributes at most one independent signal for a revision.
         # The most cautious answer wins. A single objection always blocks bulk.
         signals, comments, fingerprint = {}, [], []
-        owner = links.get(r.author_id, r.author_id)
         for v in votes[r.id]:
-            actor = links.get(v.author_id, v.author_id)
-            if actor != owner:
+            if v.author_id != r.author_id:
                 weight = {'ok': 1, 'unsure': 2, 'issue': 3}[v.choice]
-                signals[actor] = max(signals.get(actor, 0), weight)
+                signals[v.author_id] = max(signals.get(v.author_id, 0), weight)
                 if v.choice != 'ok' or v.reason:
                     comments.append({'choice': v.choice, 'part': v.part, 'reason': v.reason})
             fingerprint.append(v.id)
         for record in records[r.id]:
-            actor = links.get(record.author_id, record.author_id)
-            if actor != owner:
+            if record.author_id != r.author_id:
                 weight = {'approve': 1, 'evidence': 2}.get(record.verdict, 3)
-                signals[actor] = max(signals.get(actor, 0), weight)
+                signals[record.author_id] = max(signals.get(record.author_id, 0), weight)
             fingerprint.append(record.id)
         counts = Counter(signals.values())
         if counts[2] or counts[3]:
@@ -326,7 +314,12 @@ def queue(request: Request, scope: Literal['all', 'risk', 'normal'] = 'all', pag
     items = assess(db, team_id=current_team_id(request))
     risk = sum(bool(i['risks']) for i in items)
     selected = [i for i in items if scope == 'all' or bool(i['risks']) == (scope == 'risk')]
-    return {'total': len(items), 'risk': risk, 'count': len(selected), 'items': selected[(page - 1) * 20:page * 20]}
+    visible = selected[(page - 1) * 20:page * 20]
+    summaries = structured_push.review_summaries(db, current_team_id(request), [i['id'] for i in visible])
+    for item in visible:
+        if item['id'] in summaries:
+            item['push_summary'] = summaries[item['id']]
+    return {'total': len(items), 'risk': risk, 'count': len(selected), 'items': visible}
 
 
 def checked(db, targets, team_id=DEFAULT_TEAM_ID):
@@ -357,13 +350,11 @@ def bulk(body: Bulk, request: Request, user=manager, db=session):
                               user, require_native=not body.allow_risks)
     release_id = None
     if body.publish:
-        candidates = publication_candidates(db, team_id)
-        eligible_ids = [c['id'] for c in candidates if not c['blockers']]
-        if not eligible_ids:
-            raise HTTPException(409, '已通过但当前无可发布变更（请检查关联变更组或发布阻断项）')
+        # Keep the publication bound to the exact selection checked above.
+        # prepare_release rejects incomplete groups in the same transaction.
         default_name = f"知识库 · {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}"
         release = prepare_release(db, user, body.release_name.strip() or default_name, body.release_notes,
-                                  revision_ids=eligible_ids, team_id=team_id)
+                                  revision_ids=[i['id'] for i in items], team_id=team_id)
         release_id = release.id
     audit(db, user, 'quick.bulk', team_id=team_id, detail=report, ids=[i['id'] for i in items],
           allow_risks=body.allow_risks, release_id=release_id)

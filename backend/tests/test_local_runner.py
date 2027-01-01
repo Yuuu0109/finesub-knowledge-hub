@@ -11,6 +11,8 @@ from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / 'scripts') not in sys.path:
@@ -19,8 +21,10 @@ if str(ROOT / 'scripts') not in sys.path:
 import local_runner  # noqa: E402
 import nonoka_slots  # noqa: E402
 from app import compat, native  # noqa: E402
+from app.db import Session, Team, TeamAdmin, TeamMember, User  # noqa: E402
+from app.main import app  # noqa: E402
 from test_nonoka_slots import NONOKA_SRC, _has_nonoka_fixture, _nonoka_manage  # noqa: E402
-from test_workflow import approve, client, isolated_database, latest, publish, upload  # noqa: E402
+from test_workflow import PASSWORD, approve, client, isolated_database, latest, publish, upload  # noqa: E402
 
 
 def test_cli_env_sanitization_and_nonce_prompt_isolation(monkeypatch):
@@ -55,6 +59,20 @@ def test_cli_env_sanitization_and_nonce_prompt_isolation(monkeypatch):
     ])
     parsed = local_runner.extract_json_object(local_runner._parse_stream_json_text(agy_ndjson))
     assert parsed['operations'][0]['op'] == 'set_intro'
+
+
+def test_agy_merge_skips_updates_only_in_child(monkeypatch):
+    monkeypatch.setenv('AGY_CLI_DISABLE_AUTO_UPDATE', 'false')
+    monkeypatch.setenv('OPENAI_API_KEY', 'must-not-inherit')
+    runner = Mock(return_value=(0, json.dumps({'type': 'result', 'result': '{"operations":[]}'}), ''))
+    monkeypatch.setattr(local_runner, '_run_subprocess_tree', runner)
+    provider = local_runner.AgyCliProvider(cli_path=sys.executable)
+    for errors in (None, ['repair-me']):
+        provider.invoke({}, errors)
+        env = runner.call_args.kwargs['env']
+        assert env['AGY_CLI_DISABLE_AUTO_UPDATE'] == 'true'
+        assert 'OPENAI_API_KEY' not in env
+        assert os.environ['AGY_CLI_DISABLE_AUTO_UPDATE'] == 'false'
 
 
 def test_codex_merge_isolates_workspace_and_never_falls_back(tmp_path, monkeypatch):
@@ -326,6 +344,95 @@ def test_model_api_rejects_redirects(monkeypatch, kind, header, expected):
             target.shutdown()
             for thread in threads:
                 thread.join()
+
+
+class RunnerLoginBridge(local_runner.ReviewClient):
+    def __init__(self, *, legacy=False):
+        super().__init__('http://testserver')
+        self.browser = TestClient(app)
+        self.jar = self.browser.cookies.jar
+        self.paths = []
+        self.legacy = legacy
+
+    def call(self, method, path, payload=None):
+        self.paths.append(path)
+        headers = {'X-CSRF-Token': self.csrf} if self.csrf else {}
+        response = self.browser.request(method, '/api' + path, json=payload, headers=headers)
+        if not response.is_success:
+            raise RuntimeError(f'HTTP {response.status_code} {path}')
+        result = response.json()
+        if self.legacy:
+            result.pop('account_auth', None)
+            result.pop('account', None)
+            if path != '/bootstrap':
+                result.pop('teams', None)
+        return result
+
+
+@pytest.mark.parametrize('username,by_slug', [('member', True), ('admin', False)])
+def test_cloud_login_selects_personal_account_team(username, by_slug):
+    with Session.begin() as db:
+        user = db.scalar(select(User).where(User.username == username))
+        other = Team(slug='sakura', name='樱花', created_at='2099-01-01')
+        db.add(other)
+        db.flush()
+        target = other.id
+        if username == 'member':
+            db.add(TeamMember(team_id=target, user_id=user.id))
+        db.add(TeamAdmin(team_id=target, user_id=user.id))
+    runner = RunnerLoginBridge()
+    runner.login('sakura' if by_slug else target, username.upper(), PASSWORD)
+    # Switching from a regular membership requires confirming management
+    # rights in the destination team. An existing admin session carries over.
+    assert runner.paths == (['/bootstrap', '/auth/sign-in', '/auth/switch']
+                            + (['/auth/login'] if username == 'member' else []) + ['/auth/me'])
+    assert runner.call('POST', '/merge-sessions', {'name': '目标团队汇总'})['team_id'] == target
+
+
+def test_cloud_login_rejects_old_server_without_sending_credentials():
+    runner = RunnerLoginBridge(legacy=True)
+    with pytest.raises(RuntimeError, match='升级服务端'):
+        runner.login('default', 'admin', PASSWORD)
+    assert runner.paths == ['/bootstrap']
+    assert not runner.csrf and not list(runner.jar)
+
+
+def test_cloud_login_never_downgrades_or_uses_an_unrequested_team():
+    runner = RunnerLoginBridge()
+    with pytest.raises(RuntimeError, match='401'):
+        runner.login('default', 'admin', 'wrong')
+    with pytest.raises(RuntimeError, match='目标团队'):
+        runner.login('missing', 'admin', PASSWORD)
+    with pytest.raises(RuntimeError, match='无权管理'):
+        runner.login('default', 'member', PASSWORD)
+    assert runner.paths == ['/bootstrap', '/auth/sign-in'] * 3
+    assert not runner.csrf and not list(runner.jar)
+
+
+@pytest.mark.parametrize('mismatch', ['ambiguous', 'team', 'role', 'identity', 'csrf'])
+def test_cloud_login_rejects_ambiguous_or_changed_identity(mismatch):
+    runner = RunnerLoginBridge()
+    request = runner.call
+
+    def altered(method, path, payload=None):
+        result = request(method, path, payload)
+        if path == '/auth/sign-in' and mismatch == 'ambiguous':
+            result['teams'].append({'id': 'second', 'slug': 'default'})
+        if path == '/auth/me':
+            if mismatch == 'team':
+                result['team']['id'] = 'other'
+            elif mismatch == 'role':
+                result['user']['role'] = 'member'
+            elif mismatch == 'identity':
+                result['user']['id'] = 'other'
+            elif mismatch == 'csrf':
+                result['csrf'] = 'replaced'
+        return result
+
+    runner.call = altered
+    with pytest.raises(RuntimeError, match='目标团队'):
+        runner.login('default', 'admin', PASSWORD)
+    assert not runner.csrf and not list(runner.jar)
 
 
 def test_cloud_sync_with_automatic_schema_repair_loop():

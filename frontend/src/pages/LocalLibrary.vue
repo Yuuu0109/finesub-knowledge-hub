@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import ActionMenu from "../components/ActionMenu.vue";
 import Icon from "../components/Icon.vue";
+import LearningArchive from "../components/LearningArchive.vue";
 import LocalKnowledgeDialog from "../components/LocalKnowledgeDialog.vue";
 import NonokaExtract from "../components/NonokaExtract.vue";
+import NonokaFolderPicker from "../components/NonokaFolderPicker.vue";
 import NonokaSlots from "../components/NonokaSlots.vue";
-import { getNonokaStatus, openDesktopTools, type NonokaStatusView } from "../desktopLocal";
+import { getNonokaStatus, type NonokaStatusView } from "../desktopLocal";
 
 const status = ref<NonokaStatusView | null>(null);
 const operation = ref<"merge" | "replace" | "">("");
@@ -12,6 +15,8 @@ const switching = ref("");
 const loading = ref(false);
 const error = ref("");
 const notice = ref("");
+const archiveOpen = ref(false);
+const showArchiveLink = ref(false);
 const current = computed(() => status.value?.slots.find((s) => s.active));
 const busy = computed(() => loading.value || !!switching.value);
 
@@ -42,11 +47,9 @@ onUnmounted(() => window.removeEventListener("desktop-local-changed", load));
         <h1>知识库配置</h1>
         <p class="muted small-text">在本机管理 Nonoka 知识库，合并结果可先另存为 ZIP。</p>
       </div>
-      <button class="button small" :disabled="busy" @click="openDesktopTools('nonoka')">
-        <Icon name="settings" :size="16" />存放位置
-      </button>
+      <NonokaFolderPicker v-model="status" :busy="busy" @error="error = $event" />
     </div>
-    <div class="panel">
+    <div class="panel current-panel">
       <div class="library-current">
         <span class="library-icon"><Icon name="book" :size="26" /></span>
         <div class="library-name">
@@ -57,32 +60,41 @@ onUnmounted(() => window.removeEventListener("desktop-local-changed", load));
             <span v-if="status?.hasUnsavedEdits" class="badge pending">有本地改动</span>
             <span v-else-if="status?.hasLiveDb && current?.subjects" class="muted small-text">{{ current.subjects }} 个词条</span>
           </div>
-          <code class="muted small-text">{{ status?.nonokaDir }}</code>
+          <code v-if="status?.hasLiveDb" class="muted small-text">{{ status.nonokaDir }}</code>
+          <span v-else-if="status && !loading" class="muted small-text">请选择包含 knowledge.sqlite 的文件夹</span>
         </div>
-        <button class="icon-button" aria-label="刷新本地知识库" :disabled="busy" @click="load">
-          <Icon name="refresh" :size="17" />
-        </button>
-      </div>
-      <div class="library-actions">
-        <NonokaExtract :current="status?.hasLiveDb" :disabled="busy" />
-        <button class="button" :disabled="busy" @click="operation = 'replace'">
-          <Icon name="swap" :size="16" />替换知识库
-        </button>
-        <button class="button primary" :disabled="busy" @click="operation = 'merge'">
-          <Icon name="merge" :size="16" />合并知识库
-        </button>
+        <div class="library-actions">
+          <button class="icon-button" aria-label="刷新本地知识库" title="刷新本地知识库" :disabled="busy" @click="load">
+            <Icon name="refresh" :size="17" />
+          </button>
+          <button class="button primary" :disabled="busy" @click="operation = 'merge'">
+            <Icon name="merge" :size="16" />合并知识库
+          </button>
+          <ActionMenu label="更多知识库操作" :disabled="busy">
+            <NonokaExtract :current="status?.hasLiveDb" :disabled="busy" />
+            <button class="button" :disabled="busy" @click="operation = 'replace'">
+              <Icon name="swap" :size="16" />替换知识库
+            </button>
+            <button class="button" :disabled="busy" @click="archiveOpen = true">
+              <Icon name="clock" :size="16" />学习归档
+            </button>
+          </ActionMenu>
+        </div>
       </div>
     </div>
     <p v-if="error" role="alert" class="form-error">{{ error }}</p>
-    <p v-else-if="notice" role="status" class="green-text">{{ notice }}</p>
+    <p v-else-if="notice" role="status" class="green-text">
+      {{ notice }}
+      <button v-if="showArchiveLink" class="text-button" @click="archiveOpen = true">查看学习归档</button>
+    </p>
+    <LearningArchive v-if="archiveOpen" @close="archiveOpen = false" />
     <NonokaSlots
-      v-if="status"
       v-model="status"
       v-model:switching="switching"
       class="panel saved-libraries"
       :busy="loading"
       @error="error = $event"
-      @notice="notice = $event"
+      @notice="notice = $event; showArchiveLink = false"
     />
     <LocalKnowledgeDialog
       v-if="operation"
@@ -90,6 +102,7 @@ onUnmounted(() => window.removeEventListener("desktop-local-changed", load));
       :current="!!status?.hasLiveDb"
       @close="operation = ''"
       @applied="notice = $event"
+      @archived="showArchiveLink = $event"
     />
   </div>
 </template>
@@ -130,12 +143,8 @@ onUnmounted(() => window.removeEventListener("desktop-local-changed", load));
 .library-name code {
   font-family: var(--font-mono);
 }
-.library-actions {
-  flex-wrap: wrap;
-  padding: 16px 24px;
-  border-top: 1px solid var(--line-1);
-  background: var(--surface-2);
-}
+.current-panel { overflow: visible; }
+.library-actions { gap: 8px; }
 .library-home > p {
   margin-top: 16px;
   overflow-wrap: anywhere;

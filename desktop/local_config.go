@@ -59,7 +59,6 @@ type LocalConfigView struct {
 // LocalConfigInput is accepted from the page when updating settings. Leaving
 // APIKey empty preserves any existing saved key unless ClearAPIKey is true.
 type LocalConfigInput struct {
-	NonokaDir   string `json:"nonokaDir"`
 	Provider    string `json:"provider"`
 	Model       string `json:"model"`
 	BaseURL     string `json:"baseUrl"`
@@ -202,15 +201,10 @@ func writePrivateFile(path string, data []byte) error {
 }
 
 func toLocalConfigView(cfg LocalConfig) LocalConfigView {
-	defDir := defaultNonokaKnowledgeDir()
-	eff := cfg.NonokaDir
-	if eff == "" {
-		eff = defDir
-	}
 	return LocalConfigView{
 		NonokaDir:        cfg.NonokaDir,
-		DefaultNonokaDir: defDir,
-		EffectiveDir:     eff,
+		DefaultNonokaDir: defaultNonokaKnowledgeDir(),
+		EffectiveDir:     resolveNonokaDir(cfg.NonokaDir),
 		LLM: LocalLLMConfigView{
 			Provider:       cfg.LLM.Provider,
 			Model:          cfg.LLM.Model,
@@ -228,7 +222,6 @@ func toLocalConfigView(cfg LocalConfig) LocalConfigView {
 
 func mergeConfigInput(existing LocalConfig, input LocalConfigInput) (LocalConfig, error) {
 	next := normalizeLocalConfig(existing)
-	next.NonokaDir = strings.TrimSpace(input.NonokaDir)
 	provider := strings.ToLower(strings.TrimSpace(input.Provider))
 	switch provider {
 	case "":

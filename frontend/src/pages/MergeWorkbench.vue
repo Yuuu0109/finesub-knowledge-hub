@@ -4,7 +4,7 @@ import { api, post, labels, type MergeSession, type MergeUnit } from "../api";
 import { useApp } from "../context";
 import FormValidation from "../components/FormValidation.vue";
 import NonokaExtract from "../components/NonokaExtract.vue";
-import { desktop } from "../transport";
+import { redactDefaultServer } from "../server";
 import {
   formatLLMSummary,
   getLocalConfig,
@@ -19,11 +19,15 @@ import {
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
 
-const { settings, go, toast } = useApp();
+const { go, toast, settings, user } = useApp();
+// Older team servers predate these two eligibility flags.
+type WorkUnit = MergeUnit & { needs_manual_review?: boolean; can_auto_approve?: boolean };
+type UnitFilter = "manual" | "model" | "ready" | "all";
 const sessions = ref<MergeSession[]>([]);
 const active = ref<MergeSession | null>(null);
-const units = ref<MergeUnit[]>([]);
+const units = ref<WorkUnit[]>([]);
 const bucketFilter = ref("all");
+const unitFilter = ref<UnitFilter>("all");
 const busy = ref(false);
 const error = ref("");
 
@@ -46,7 +50,6 @@ const titleHint = computed(() => {
   if (new Set(titles).size !== titles.length) return "各来源的词条名须不同，可以保留一个原名";
   return "";
 });
-const runnerProvider = ref<"codex" | "agy" | "openai_compat" | "gemini">("codex");
 const localConfig = ref<LocalConfigView | null>(null);
 const runnerState = ref<MergeRunnerState | null>(null);
 const runnerBusy = ref(false);
@@ -60,26 +63,65 @@ const showRunStatus = computed(
   () => !!runnerState.value && runnerState.value.sessionId === active.value?.id && (runnerState.value.running || !!runnerState.value.message || !!runnerState.value.error),
 );
 
-const filteredUnits = computed(() =>
-  bucketFilter.value === "all"
-    ? units.value
-    : units.value.filter((u) => u.bucket === bucketFilter.value),
-);
-const readyUnits = computed(() => units.value.filter((u) => u.status === "ready"));
-const openUnits = computed(() => units.value.filter((u) => u.status === "open"));
+function stage(unit: WorkUnit) {
+  if (unit.status === "committed" || unit.status === "skipped") return "done";
+  if (unit.status === "open" && ["pending", "leased"].includes(unit.ai_status)) return "model";
+  const proposal = unit.ai_proposal;
+  const needsReview = unit.needs_manual_review ?? (
+    unit.conflicts.some((c) => c.kind === "entity" || c.kind === "absorption") ||
+    (!proposal?.reviewed_by && (proposal?.unresolved_choices?.length ||
+      (unit.bucket === "entity_ambiguity" && proposal?.entity_decision?.verdict !== "same_entity")))
+  );
+  return unit.status === "ready" && !needsReview ? "ready" : "manual";
+}
+function canApprove(unit: WorkUnit) {
+  return stage(unit) === "ready" && (unit.can_auto_approve ??
+    (unit.ai_status === "not_needed" || unit.ai_status === "completed"));
+}
+function stateLabel(unit: WorkUnit) {
+  switch (stage(unit)) {
+    case "model": return unit.ai_status === "leased" ? "模型处理中" : "待模型处理";
+    case "manual": return unit.ai_status === "failed" ? "模型处理失败，待确认" : "待人工确认";
+    case "ready": return canApprove(unit) ? "已就绪" : "需提交审核";
+    case "done": return unit.status === "committed" ? "已提交" : "已跳过";
+  }
+}
+function conflictsFor(unit: WorkUnit): MergeUnit["conflicts"] {
+  const choices = unit.ai_proposal?.unresolved_choices;
+  return stage(unit) === "manual" && Array.isArray(choices) && choices.length ? choices : unit.conflicts;
+}
+function sessionLabel(session: MergeSession) {
+  if (session.status === "committed") return "已提交";
+  if (session.status === "partially_committed") return "部分已提交";
+  if (session.stats.unit_status?.open) return "待处理";
+  if (session.stats.unit_status?.ready || session.status === "ready") return "待提交";
+  return labels[session.status] || "处理中";
+}
+const groups = computed(() => {
+  const result: Record<ReturnType<typeof stage>, WorkUnit[]> = { manual: [], model: [], ready: [], done: [] };
+  for (const unit of units.value) {
+    if (bucketFilter.value === "all" || unit.bucket === bucketFilter.value) result[stage(unit)].push(unit);
+  }
+  return result;
+});
+const filters = computed(() => [
+  { id: "all", label: "全部", count: Object.values(groups.value).reduce((n, group) => n + group.length, 0) },
+  { id: "manual", label: "待确认", count: groups.value.manual.length },
+  { id: "model", label: "待模型处理", count: groups.value.model.length },
+  { id: "ready", label: "已就绪", count: groups.value.ready.length },
+] as const);
+const filteredUnits = computed(() => unitFilter.value === "all"
+  ? Object.values(groups.value).flat()
+  : groups.value[unitFilter.value]);
+const readyUnits = computed(() => filteredUnits.value.filter((u) => stage(u) === "ready"));
+const directUnits = computed(() => readyUnits.value.filter(canApprove));
 const categories = computed(() =>
   ["pure_new", "additive_clean", "field_conflict", "entity_ambiguity", "unstructured_note"]
     .filter((key) => active.value?.stats.buckets[key]),
 );
 const pendingAiCount = computed(() =>
-  units.value.filter((u) => ["pending", "leased", "failed"].includes(u.ai_status)).length,
+  units.value.filter((u) => u.status === "open" && ["pending", "leased", "failed"].includes(u.ai_status)).length,
 );
-const runnerCommand = computed(() => {
-  if (!active.value) return "";
-  const origin = location.origin.startsWith("http") ? location.origin : "http://127.0.0.1:8765";
-  const team = settings.value.slug || "default";
-  return `python scripts/local_runner.py cloud-sync --server ${origin} --team ${team} --session ${active.value.id} --provider ${runnerProvider.value}`;
-});
 
 async function loadSessions() {
   busy.value = true;
@@ -103,14 +145,16 @@ async function openSession(id: string) {
   busy.value = true;
   error.value = "";
   try {
-    const res = await api<{ session: MergeSession; items: MergeUnit[] }>(`/merge-sessions/${id}/units`);
+    const res = await api<{ session: MergeSession; items: WorkUnit[] }>(`/merge-sessions/${id}/units`);
     if (active.value?.id !== id || res.session.status === "committed") {
       clearSource();
       bucketFilter.value = "all";
+      unitFilter.value = "all";
     }
     active.value = res.session;
     units.value = res.items;
     if (!categories.value.includes(bucketFilter.value)) bucketFilter.value = "all";
+    if (!filteredUnits.value.length) unitFilter.value = "all";
     const index = sessions.value.findIndex((s) => s.id === id);
     if (index !== -1) sessions.value[index] = res.session;
   } catch (e) {
@@ -220,7 +264,7 @@ function openSplit(unit: MergeUnit) {
   splitting.value = unit;
 }
 
-async function saveUnit(action: "ready" | "skip" | "edit" | "split", unit?: MergeUnit) {
+async function saveUnit(action: "skip" | "edit" | "split", unit?: MergeUnit) {
   const target = action === "split" ? splitting.value : unit || editing.value;
   if (!active.value || !target || busy.value || (action === "split" && titleHint.value)) return;
   busy.value = true;
@@ -250,42 +294,19 @@ async function saveUnit(action: "ready" | "skip" | "edit" | "split", unit?: Merg
   }
 }
 
-async function markAllReady() {
-  if (!active.value || !openUnits.value.length) return;
-  busy.value = true;
-  let ok = 0;
-  let failed = 0;
-  try {
-    for (const unit of openUnits.value) {
-      try {
-        await api(`/merge-sessions/${active.value.id}/units/${unit.id}/resolve`, {
-          method: "PATCH",
-          body: JSON.stringify({ action: "ready" }),
-        });
-        ok++;
-      } catch {
-        failed++;
-      }
-    }
-    await openSession(active.value.id);
-    toast(failed ? `已确认 ${ok} 项，另有 ${failed} 项需要修改` : `已确认 ${ok} 项`, failed > 0 && ok === 0);
-  } finally {
-    busy.value = false;
-  }
-}
-
 async function commitReady(autoApprove: boolean) {
-  if (!active.value || !readyUnits.value.length) return;
+  const targets = autoApprove ? directUnits.value : readyUnits.value;
+  if (!active.value || busy.value || !targets.length) return;
   busy.value = true;
   try {
     const res = await post<{ created: number; approved?: number }>(
       `/merge-sessions/${active.value.id}/commit`,
       {
-        unit_ids: readyUnits.value.map((u) => u.id),
+        unit_ids: targets.map((u) => u.id),
         auto_approve: autoApprove,
       },
     );
-    toast(autoApprove ? `已直接通过 ${res.approved ?? res.created} 项，可直接发布` : `已提交 ${res.created} 项至待审核`);
+    toast(autoApprove ? `已通过 ${res.approved ?? res.created} 项，待发布` : `已提交 ${res.created} 项至待审核`);
     await openSession(active.value.id);
   } catch (e) {
     toast((e as Error).message, true);
@@ -294,29 +315,31 @@ async function commitReady(autoApprove: boolean) {
   }
 }
 
-async function copyRunnerCmd() {
-  try {
-    await navigator.clipboard.writeText(runnerCommand.value);
-    toast("已复制本机执行命令");
-  } catch {
-    toast("复制失败，请手动选中复制", true);
-  }
-}
-
 async function loadDesktopLocal() {
-  if (!desktop) return;
   try {
-    const [cfg, st] = await Promise.all([getLocalConfig(), getMergeRunnerState()]);
+    const [cfg, st] = await Promise.all([
+      getLocalConfig(),
+      getMergeRunnerState(settings.value.team_id, user.value?.id || ""),
+    ]);
     localConfig.value = cfg;
-    runnerState.value = st;
+    if (ownsRunner(st)) runnerState.value = st;
   } catch {}
 }
 
+function ownsRunner(st: MergeRunnerState) {
+  return st.teamId === settings.value.team_id && st.userId === user.value?.id;
+}
+
 async function startLocalMerge() {
-  if (!desktop || !active.value || runnerBusy.value) return;
+  if (!active.value || runnerBusy.value) return;
+  if (!user.value || !settings.value.team_id || active.value.team_id !== settings.value.team_id) {
+    toast("团队已变化，请重新打开汇总", true);
+    return;
+  }
   runnerBusy.value = true;
   try {
-    runnerState.value = await startMergeRunner(active.value.id);
+    const st = await startMergeRunner(active.value.id, settings.value.team_id, user.value.id);
+    if (ownsRunner(st)) runnerState.value = st;
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), true);
   } finally {
@@ -325,9 +348,10 @@ async function startLocalMerge() {
 }
 
 async function stopLocalMerge() {
-  if (!desktop) return;
+  if (!active.value || !user.value || !runnerState.value || !ownsRunner(runnerState.value)) return;
   try {
-    runnerState.value = await stopMergeRunner();
+    const st = await stopMergeRunner(active.value.id, settings.value.team_id, user.value.id);
+    if (ownsRunner(st)) runnerState.value = st;
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), true);
   }
@@ -335,22 +359,21 @@ async function stopLocalMerge() {
 
 onMounted(() => {
   loadSessions();
-  if (desktop) {
-    loadDesktopLocal();
-    window.addEventListener("desktop-local-changed", loadDesktopLocal);
-    unsubscribeProgress = subscribeMergeProgress((st) => {
-      const wasRunning = !!runnerState.value?.running;
-      runnerState.value = st;
-      if (wasRunning && !st.running && active.value && st.sessionId === active.value.id) {
-        void openSession(active.value.id);
-      }
-    });
-  }
+  loadDesktopLocal();
+  window.addEventListener("desktop-model-changed", loadDesktopLocal);
+  unsubscribeProgress = subscribeMergeProgress((st) => {
+    if (!ownsRunner(st)) return;
+    const wasRunning = !!runnerState.value?.running;
+    runnerState.value = st;
+    if (wasRunning && !st.running && active.value && st.sessionId === active.value.id) {
+      void openSession(active.value.id);
+    }
+  });
 });
 
 onUnmounted(() => {
   unsubscribeProgress?.();
-  if (desktop) window.removeEventListener("desktop-local-changed", loadDesktopLocal);
+  window.removeEventListener("desktop-model-changed", loadDesktopLocal);
 });
 </script>
 
@@ -360,7 +383,6 @@ onUnmounted(() => {
       <h1>多源汇总</h1>
       <div class="tools">
         <NonokaExtract
-          v-if="desktop"
           :disabled="busy"
           :allow-merge="!!active && active.status !== 'committed'"
           @use="useExtractedSource"
@@ -393,7 +415,7 @@ onUnmounted(() => {
             @click="openSession(s.id)"
           >
             <strong>{{ s.name }}</strong>
-            <small class="muted">{{ s.status === "ready" ? "待提交" : labels[s.status] || "处理中" }} · {{ s.sources.length }} 份资料</small>
+            <small class="muted">{{ sessionLabel(s) }} · {{ s.sources.length }} 份资料</small>
           </button>
           <p v-if="!sessions.length" class="empty-small">暂无汇总任务</p>
         </div>
@@ -406,31 +428,6 @@ onUnmounted(() => {
             <div v-if="active.sources.length && active.status !== 'committed'" class="tools">
               <button class="button small" :disabled="busy" @click="runIndex">
                 重新整理
-              </button>
-              <button
-                v-if="openUnits.length"
-                class="button small"
-                :disabled="busy"
-                @click="markAllReady"
-              >
-                全部确认（{{ openUnits.length }}）
-              </button>
-              <button
-                v-if="readyUnits.length"
-                class="button"
-                :disabled="busy"
-                @click="commitReady(false)"
-              >
-                提交审核（{{ readyUnits.length }}）
-              </button>
-              <button
-                v-if="readyUnits.length"
-                class="button"
-                :class="{ primary: !(desktop && pendingAiCount > 0) }"
-                :disabled="busy"
-                @click="commitReady(true)"
-              >
-                直接入库（{{ readyUnits.length }}）
               </button>
             </div>
           </div>
@@ -488,77 +485,70 @@ onUnmounted(() => {
         </section>
 
         <section v-if="pendingAiCount || showRunStatus" class="panel block runner-box">
-          <template v-if="desktop">
-            <div class="runner-head">
-              <div class="runner-title">
-                <strong>本机模型汇总 · 待处理 {{ pendingAiCount }} 项</strong>
-                <span class="muted small-text mono-inline">{{ llmSummary }}</span>
-              </div>
-              <div class="tools">
-                <button type="button" class="button small" :disabled="activeRunHere" @click="openDesktopTools('llm')">
-                  模型设置
-                </button>
-                <button
-                  v-if="activeRunHere"
-                  type="button"
-                  class="button small"
-                  @click="stopLocalMerge"
-                >
-                  停止汇总
-                </button>
-                <button
-                  v-else
-                  type="button"
-                  class="button primary small"
-                  :disabled="busy || runnerBusy || !pendingAiCount || !!runnerState?.running"
-                  @click="startLocalMerge"
-                >
-                  {{ runnerBusy ? "启动中…" : "开始本机汇总" }}
-                </button>
-              </div>
+          <div class="runner-head">
+            <div class="runner-title">
+              <strong>本机模型汇总 · 待处理 {{ pendingAiCount }} 项</strong>
+              <span class="muted small-text mono-inline">{{ llmSummary }}</span>
             </div>
+            <div class="tools">
+              <button type="button" class="button small" :disabled="activeRunHere" @click="openDesktopTools">
+                模型设置
+              </button>
+              <button
+                v-if="activeRunHere"
+                type="button"
+                class="button small"
+                @click="stopLocalMerge"
+              >
+                停止汇总
+              </button>
+              <button
+                v-else
+                type="button"
+                class="button primary small"
+                :disabled="busy || runnerBusy || !pendingAiCount || !!runnerState?.running"
+                @click="startLocalMerge"
+              >
+                {{ runnerBusy ? "启动中…" : "开始本机汇总" }}
+              </button>
+            </div>
+          </div>
 
-            <div v-if="showRunStatus && runnerState" class="runner-status" role="status">
-              <div class="runner-progress-row">
-                <span v-if="runnerState.running" class="spinner"></span>
-                <span>{{ runnerState.message }}</span>
-                <span v-if="runnerState.completed || runnerState.failed || runnerState.repaired" class="runner-counts muted small-text">
-                  完成 {{ runnerState.completed }} 项
-                  <template v-if="runnerState.repaired"> · 自动修正 {{ runnerState.repaired }} 项</template>
-                  <template v-if="runnerState.failed"> · 失败 {{ runnerState.failed }} 项</template>
-                </span>
-              </div>
-              <p v-if="runnerState.error" class="form-error" role="alert">{{ runnerState.error }}</p>
+          <div v-if="showRunStatus && runnerState" class="runner-status" role="status">
+            <div class="runner-progress-row">
+              <span v-if="runnerState.running" class="spinner"></span>
+              <span>{{ runnerState.message }}</span>
+              <span v-if="runnerState.completed || runnerState.failed || runnerState.repaired" class="runner-counts muted small-text">
+                完成 {{ runnerState.completed }} 项
+                <template v-if="runnerState.repaired"> · 自动修正 {{ runnerState.repaired }} 项</template>
+                <template v-if="runnerState.failed"> · 失败 {{ runnerState.failed }} 项</template>
+              </span>
             </div>
-
-          </template>
-          <details class="cli-fallback">
-            <summary>{{ desktop ? "高级选项" : `使用本机模型汇总（${pendingAiCount} 项）` }}</summary>
-            <div class="runner-head cli-row">
-              <select v-model="runnerProvider" aria-label="模型提供方">
-                <option value="codex">Codex CLI（订阅额度）</option>
-                <option value="agy">Antigravity CLI（订阅额度）</option>
-                <option value="openai_compat">本地 API Key（OpenAI 兼容）</option>
-                <option value="gemini">本地 API Key（Gemini）</option>
-              </select>
-              <button class="button small" @click="copyRunnerCmd">复制命令</button>
-            </div>
-            <code class="runner-cmd">{{ runnerCommand }}</code>
-          </details>
+            <p v-if="runnerState.error" class="form-error" role="alert">{{ redactDefaultServer(runnerState.error) }}</p>
+          </div>
         </section>
 
         <section v-if="units.length" class="panel block">
-          <div v-if="categories.length > 1" class="queue-tabs">
-            <button :class="{ active: bucketFilter === 'all' }" @click="bucketFilter = 'all'">
-              全部 {{ units.length }}
+          <div class="unit-filters">
+            <div role="group" aria-label="汇总状态" class="queue-tabs">
+              <button v-for="f in filters" :key="f.id"
+                :aria-pressed="unitFilter === f.id" :disabled="busy || !f.count" @click="unitFilter = f.id">
+                {{ f.label }} <b>{{ f.count }}</b>
+              </button>
+            </div>
+            <select v-if="categories.length > 1" v-model="bucketFilter" aria-label="汇总分类"
+              :disabled="busy" @change="unitFilter = 'all'">
+              <option value="all">全部分类</option>
+              <option v-for="b in categories" :key="b" :value="b">{{ labels[b] }}（{{ active.stats.buckets[b] }}）</option>
+            </select>
+          </div>
+          <div v-if="active.status !== 'committed' && readyUnits.length" class="tools unit-actions">
+            <button class="text-button" :disabled="busy" @click="commitReady(false)">
+              提交审核（{{ readyUnits.length }}）
             </button>
-            <button
-              v-for="b in categories"
-              :key="b"
-              :class="{ active: bucketFilter === b }"
-              @click="bucketFilter = b"
+            <button v-if="directUnits.length" class="button primary" :disabled="busy" @click="commitReady(true)"
             >
-              {{ labels[b] }} {{ active.stats.buckets[b] || 0 }}
+              直接入库（{{ directUnits.length }}）
             </button>
           </div>
 
@@ -568,20 +558,20 @@ onUnmounted(() => {
               <div>
                 <strong :title="u.target_path">{{ u.target_path.split("/").pop()?.replace(/\.md$/i, "") }}</strong>
                 <span class="badge">{{ labels[u.bucket] || "其他" }}</span>
-                <span v-if="u.ai_status !== 'not_needed' && u.status === 'open'" class="tag">{{ u.ai_status === "pending" ? "等待模型处理" : labels[u.ai_status] || "处理中" }}</span>
-                <span v-else class="tag">{{ u.status === "ready" ? "待提交" : labels[u.status] || "未处理" }}</span>
+                <span :class="stage(u) === 'manual' ? 'badge needs_changes' : 'tag'">{{ stateLabel(u) }}</span>
               </div>
-              <div class="tools" v-if="u.status !== 'committed'">
-                <button class="button small" :disabled="busy" @click="openEditor(u)">查看 / 编辑</button>
-                <button v-if="active.status !== 'committed' && splitSources(u).length" class="button small" :disabled="busy" @click="openSplit(u)">
+              <div class="tools" v-if="active.status !== 'committed' && u.status !== 'committed'">
+                <button class="button small" :disabled="busy" @click="openEditor(u)">
+                  {{ stage(u) === "manual" || stage(u) === "model" ? "人工核对" : "查看 / 编辑" }}
+                </button>
+                <button v-if="splitSources(u).length" class="button small" :disabled="busy" @click="openSplit(u)">
                   按来源拆分
                 </button>
-                <button v-if="u.status !== 'ready'" class="button small" :disabled="busy" @click="saveUnit('ready', u)">确认</button>
                 <button v-if="u.status !== 'skipped'" class="text-button" :disabled="busy" @click="saveUnit('skip', u)">跳过</button>
               </div>
             </div>
-            <ul v-if="u.conflicts.length" class="conflict-list">
-              <li v-for="(c, idx) in u.conflicts" :key="idx">
+            <ul v-if="(stage(u) === 'manual' || stage(u) === 'model') && conflictsFor(u).length" class="conflict-list">
+              <li v-for="(c, idx) in conflictsFor(u)" :key="idx">
                 <strong>{{ c.section }} · {{ c.key }}</strong>
                 <span v-if="c.errors?.length">：{{ c.errors.join("；") }}</span>
                 <span v-else-if="c.options?.length">：{{ c.options.map((o) => o.body).join(" / ") }}</span>
@@ -611,11 +601,18 @@ onUnmounted(() => {
         </div>
       </form>
     </Modal>
-    <Modal v-if="editing" :title="editing.target_path" @close="editing = null">
-      <textarea v-model="draftText" rows="16" class="mono-editor"></textarea>
+    <Modal v-if="editing" :title="editing.target_path" :busy="busy" @close="editing = null">
+      <ul v-if="conflictsFor(editing).length" class="conflict-list">
+        <li v-for="(conflict, idx) in conflictsFor(editing)" :key="idx">
+          <strong>{{ conflict.section }} · {{ conflict.key }}</strong>
+          <p v-for="err in conflict.errors" :key="err">{{ err }}</p>
+          <p v-for="(option, i) in conflict.options" :key="i">{{ option.body }}</p>
+        </li>
+      </ul>
+      <textarea v-model="draftText" rows="16" class="mono-editor" aria-label="汇总正文"></textarea>
       <div class="modal-actions">
-        <button class="button" @click="editing = null">取消</button>
-        <button class="button primary" :disabled="busy" @click="saveUnit('edit')">保存并确认</button>
+        <button class="button" :disabled="busy" @click="editing = null">取消</button>
+        <button class="button primary" :disabled="busy || !draftText.trim()" @click="saveUnit('edit')">保存并确认</button>
       </div>
     </Modal>
   </section>
@@ -639,9 +636,7 @@ onUnmounted(() => {
 .source-file .file-picker { flex: 1; }
 .source-options { grid-column: 1 / -1; }
 .source-options .tools { margin-top: 8px; }
-.source-options summary, .unit-reasons summary { cursor: pointer; font-size: var(--text-xs); color: var(--ink-3); }
 .unit-reasons { margin-top: 8px; }
-@media (max-width: 640px) { .source-file { grid-column: span 1; } }
 .source-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .runner-box { background: var(--surface-2); display: grid; gap: 12px; }
 .runner-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
@@ -650,25 +645,16 @@ onUnmounted(() => {
 .runner-status { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line-1); font-size: var(--text-xs); color: var(--ink-2); }
 .runner-progress-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .runner-counts { margin-left: auto; }
-.cli-fallback { border-top: 1px solid var(--line-1); padding-top: 8px; }
-.cli-fallback:only-child { border-top: 0; padding-top: 0; }
-.cli-fallback summary { cursor: pointer; font-size: var(--text-xs); color: var(--ink-3); padding: 2px 0; }
-.cli-row { margin: 8px 0; justify-content: flex-start; }
-.runner-cmd { display: block; padding: 10px 12px; background: var(--surface-1); border: 1px solid var(--line-1); border-radius: var(--r-sm); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
-.unit-card { padding: 12px 0; border-top: 1px solid var(--line-1); }
+.unit-filters { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.unit-filters .queue-tabs { margin: 0; }
+.unit-filters select { width: auto; max-width: 100%; }
+.unit-actions { justify-content: flex-end; margin-bottom: 12px; }
+.unit-card { padding: 12px 0; border-top: 1px solid var(--line-1); overflow-wrap: anywhere; }
 .unit-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
 .unit-head > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.conflict-list { margin: 8px 0 0 18px; padding: 0; font-size: 13px; color: var(--ink-2); }
+.conflict-list { margin: 8px 0 12px 18px; padding: 0; font-size: var(--text-sm); color: var(--ink-2); overflow-wrap: anywhere; }
 .split-form { display: grid; gap: 12px; overflow-wrap: anywhere; }
-.split-form label { display: grid; gap: 6px; }
-.mono-editor { width: 100%; font-family: var(--font-mono); font-size: 13px; line-height: 1.55; }
+.split-form label { display: grid; }
+.mono-editor { width: 100%; font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.55; }
 @media (max-width: 900px) { .merge-grid { grid-template-columns: 1fr; } }
-@media (max-width: 720px) {
-  .merge-workbench :deep(.page-heading),
-  .merge-workbench .panel-heading { flex-direction: column; align-items: flex-start; gap: 12px; }
-}
-@media (max-width: 640px) {
-  .source-form { grid-template-columns: 1fr; }
-  .source-file { grid-column: span 1; }
-}
 </style>

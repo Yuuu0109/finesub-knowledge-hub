@@ -41,10 +41,14 @@ def default_nonoka_knowledge_dir() -> Path:
 
 
 def default_slots_dir() -> Path:
-    # The desktop updater retains this directory across the Knowledge Hub rename.
     appdata = os.getenv('APPDATA')
     if appdata:
-        return Path(appdata) / 'FineSub Review' / 'nonoka-slots'
+        profile = Path(appdata) / 'FineSub Knowledge Hub'
+        legacy = Path(appdata) / 'FineSub Review'
+        # Let the desktop move the whole profile before creating a second one.
+        if legacy.is_dir() and not profile.exists():
+            return legacy / 'nonoka-slots'
+        return profile / 'nonoka-slots'
     return Path.home() / '.local' / 'share' / 'finesub-review' / 'nonoka-slots'
 
 
@@ -436,9 +440,11 @@ def cmd_apply_bundle(nonoka_dir: Path, slots_dir: Path, bundle_path: Path, expec
         copy_knowledge_payload(base_dir, live_dir)
         copy_knowledge_payload(live_dir, nonoka_dir)
         inv = inventory_knowledge(nonoka_dir)
+        local_label = state['slots'].get(chosen_slot, {}).get('local_label')
         state.setdefault('slots', {})[chosen_slot] = {
             'kind': 'merged' if chosen_slot.startswith('merged-') else 'team',
             'label': (manifest.get('team') or {}).get('name') or chosen_slot,
+            **({'local_label': local_label} if local_label else {}),
             'path': str(live_dir),
             'base_path': str(base_dir),
             'bundle_sha256': manifest['bundle_sha256'],
@@ -508,7 +514,8 @@ def _strip_private_lines(content: str, include_local: bool) -> tuple[str, int]:
     return '\n'.join(kept).strip() + '\n', len(lines) - len(kept)
 
 
-def _extract_via_native(source: Path, finesub_src: Path, include_local: bool, check_shareable: bool) -> dict:
+def _extract_via_native(source: Path, finesub_src: Path, include_local: bool, check_shareable: bool,
+                        personal_snapshot: dict | None = None) -> dict:
     """Use the desktop extractor in an isolated interpreter, with an operator-selected engine."""
     probe = """
 import json, runpy, sys
@@ -516,12 +523,39 @@ from pathlib import Path
 project, engine, source = map(Path, sys.argv[1:])
 sys.path.insert(0, str(project / 'backend'))
 from app.native import identify
-identify(engine)
-extract = runpy.run_path(str(project / 'desktop/nonoka_import.py'))['extract_documents']
+profile = identify(engine)['profile']
+bridge = runpy.run_path(str(project / 'desktop/nonoka_import.py'))
 sys.path.insert(0, str(engine))
-result = extract(Path.cwd() / 'knowledge', source, **json.load(sys.stdin))
+root = Path.cwd() / 'knowledge'
+options = json.load(sys.stdin)
+capture = options.pop('capture')
+result = bridge['extract_documents'](root, source, **options)
+if capture:
+    from finesub.llm.knowledge.node.repo import KnowledgeRepo
+    repo = KnowledgeRepo.open(root, auto_import=False)
+    try:
+        bridge['check_rendered_edits'](repo, source)
+        result.update(profile=profile, rev=repo.rev)
+    finally:
+        KnowledgeRepo.forget(root)
+    bridge['finish_database'](root / 'knowledge.sqlite')
 print(json.dumps(result, ensure_ascii=False))
 """
+    if personal_snapshot is not None:
+        # check_rendered_edits copies the projection to the private staging
+        # area. Do not follow links or copy unbounded auxiliary files there.
+        rendered = ensure_regular(source.parent / 'rendered')
+        size = 0
+        if rendered.is_dir():
+            for parent, dirs, names in os.walk(rendered):
+                for name in dirs + names:
+                    item = ensure_regular(Path(parent) / name)
+                    if not item.is_dir():
+                        if not item.is_file():
+                            raise ValueError('rendered 中存在特殊文件，无法安全检查手动修改')
+                        size += item.stat().st_size
+                        if size > MAX_BUNDLE_BYTES:
+                            raise ValueError('rendered 文件夹超过大小上限')
     with tempfile.TemporaryDirectory(prefix='extract-probe-') as tmp:
         env = {k: v for k, v in os.environ.items() if k.upper() in ('PATH', 'SYSTEMROOT', 'WINDIR', 'LANG')}
         env.update({k: tmp for k in ('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP')})
@@ -530,12 +564,20 @@ print(json.dumps(result, ensure_ascii=False))
             [sys.executable, '-B', '-I', '-X', 'utf8', '-c', probe,
              str(Path(__file__).resolve().parents[1]), str(finesub_src.resolve()), str(source.resolve())],
             cwd=tmp, env=env, capture_output=True, text=True, encoding='utf-8', timeout=60,
-            input=json.dumps({'include_local': include_local, 'check_shareable': check_shareable}),
+            input=json.dumps({'include_local': include_local, 'check_shareable': check_shareable,
+                              'capture': personal_snapshot is not None}),
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         )
         if proc.returncode != 0:
-            raise ValueError('原生只读提取失败，请检查引擎版本与知识库完整性')
-        return json.loads(proc.stdout)
+            raise ValueError('原生只读提取失败，请检查引擎版本、知识库完整性及 rendered 中尚未收录的修改')
+        result = json.loads(proc.stdout)
+        if personal_snapshot is not None:
+            db = Path(tmp) / 'knowledge/knowledge.sqlite'
+            if db.stat().st_size > MAX_BUNDLE_BYTES:
+                raise ValueError('个人知识库超过大小上限')
+            # Never put these bytes in an upload, model task or JSON response.
+            personal_snapshot.update(store=db.read_bytes(), rev=result['rev'], profile=result['profile'])
+        return result
 
 
 def _load_bundle_docs(bundle_zip: Path | io.BytesIO) -> dict[str, str]:
@@ -553,9 +595,12 @@ def _load_bundle_docs(bundle_zip: Path | io.BytesIO) -> dict[str, str]:
 
 def cmd_extract_source(source: Path, out_zip: Path, *, finesub_src: Path | None = None,
                        include_local: bool = False, diff_against: Path | None = None,
-                       label: str = '', model_paths: set[str] | None = None) -> dict:
+                       label: str = '', model_paths: set[str] | None = None,
+                       personal_snapshot: dict | None = None) -> dict:
     """Safely extract read-only sanitized Markdown source bundle from a Nonoka/FineSub knowledge store."""
     ensure_regular(source)
+    if personal_snapshot is not None and (not include_local or diff_against is not None):
+        raise ValueError('仅本机完整合并可保留个人知识库快照')
     if source.is_file() and source.name == 'knowledge.sqlite':
         source_dir = source.parent
         sqlite_path = source
@@ -583,13 +628,19 @@ def cmd_extract_source(source: Path, out_zip: Path, *, finesub_src: Path | None 
             if len(configured) != 1:
                 raise ValueError('请用 --finesub-src 指定已验证的原生引擎，不能用 Markdown 代替数据库的可见性检查')
             finesub_src = Path(configured[0])
-        extracted = _extract_via_native(sqlite_path, finesub_src, include_local, model_paths is not None)
+        extracted = _extract_via_native(sqlite_path, finesub_src, include_local, model_paths is not None,
+                                        personal_snapshot)
         schema_version = extracted['schema']
         skipped_local_subjects = extracted['skippedSubjects']
         skipped_local_nodes = extracted['skippedNodes']
         method = 'native-sqlite-backup'
         for doc in extracted['documents']:
             path = doc['path']
+            if personal_snapshot is not None:
+                # The rendered filename may be a node ID for long titles.
+                heading = doc['body'].partition('\n')[0]
+                if heading.startswith('# '):
+                    path = path.partition('/')[0] + '/' + heading[2:].strip() + '.md'
             if path in docs or not re.fullmatch(r'(common|streamer|style)/[^/\\:\x00-\x1f]+\.md', path):
                 raise ValueError('知识库包含重名或无效的条目文件名')
             docs[path] = doc['body']
@@ -618,6 +669,9 @@ def cmd_extract_source(source: Path, out_zip: Path, *, finesub_src: Path | None 
         cleaned, removed = _strip_private_lines(text, include_local)
         skipped_private_lines += removed
         sanitized[path] = cleaned
+    if personal_snapshot:
+        # Hidden entries remain in the database. They are not merge input.
+        personal_snapshot['has_sources'] = any(not Path(p).name.startswith('.') for p in sanitized)
 
     skipped_unchanged = 0
     if diff_against is not None:

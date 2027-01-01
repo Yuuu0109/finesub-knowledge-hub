@@ -3,40 +3,30 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import Modal from "./Modal.vue";
 import Icon from "./Icon.vue";
 import LLMModelInput from "./LLMModelInput.vue";
-import NonokaExtract from "./NonokaExtract.vue";
-import NonokaSlots from "./NonokaSlots.vue";
 import FormValidation from "./FormValidation.vue";
 import {
   getLocalConfig,
   saveLocalConfig,
   testLLMConfig,
-  getNonokaStatus,
-  pickNonokaDir,
-  notifyDesktopLocalChanged,
   isCLIProvider,
   providerNames,
   type LLMProviderId,
   type LLMModelQuery,
   type LLMTestResult,
   type LocalConfigView,
-  type NonokaStatusView,
 } from "../desktopLocal";
 
+const emit = defineEmits<{ checkUpdate: [] }>();
 const open = ref(false);
-const tab = ref<"llm" | "nonoka">("llm");
-const showLocation = ref(false);
 const busy = ref(false);
 const testing = ref(false);
-const switchingSlot = ref("");
 const error = ref("");
 const notice = ref("");
 const testResult = ref<LLMTestResult | null>(null);
 const llmForm = ref<HTMLFormElement>();
 
 const cfg = ref<LocalConfigView | null>(null);
-const nonoka = ref<NonokaStatusView | null>(null);
 
-const nonokaDir = ref("");
 const provider = ref<LLMProviderId>("codex");
 const model = ref("");
 const baseUrl = ref("");
@@ -72,7 +62,7 @@ const savedKeyMatches = computed(() => {
     (savedBase || basePlaceholder.value) === (cleanBase(baseUrl.value) || basePlaceholder.value);
 });
 
-// Editing a model, timeout or knowledge directory must not restart discovery.
+// Editing a model or timeout must not restart discovery.
 const modelQuery = computed<LLMModelQuery>(() => ({
   provider: provider.value,
   baseUrl: cliMode.value ? "" : cleanBase(baseUrl.value),
@@ -111,7 +101,6 @@ function editBaseUrl(event: Event) {
 
 function syncForm(view: LocalConfigView) {
   cfg.value = view;
-  nonokaDir.value = view.nonokaDir;
   provider.value = view.llm.provider;
   model.value = view.llm.model;
   baseUrl.value = view.llm.baseUrl;
@@ -124,7 +113,6 @@ function syncForm(view: LocalConfigView) {
 
 function buildInput() {
   return {
-    nonokaDir: nonokaDir.value.trim(),
     provider: provider.value,
     model: model.value.trim(),
     baseUrl: baseUrl.value.trim(),
@@ -136,29 +124,21 @@ function buildInput() {
   };
 }
 
-async function loadAll() {
+async function openDialog() {
+  drafts.clear();
+  cfg.value = null;
+  notice.value = "";
+  testResult.value = null;
+  open.value = true;
   busy.value = true;
   error.value = "";
   try {
     syncForm(await getLocalConfig());
-    nonoka.value = await getNonokaStatus();
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
     busy.value = false;
   }
-}
-
-async function openDialog(initialTab: "llm" | "nonoka" = "llm") {
-  drafts.clear();
-  cfg.value = null;
-  tab.value = initialTab;
-  showLocation.value = initialTab === "nonoka";
-  error.value = "";
-  notice.value = "";
-  testResult.value = null;
-  open.value = true;
-  await loadAll();
 }
 
 function closeDialog() {
@@ -174,9 +154,8 @@ async function save() {
   try {
     const updated = await saveLocalConfig(buildInput());
     syncForm(updated);
-    nonoka.value = await getNonokaStatus();
     notice.value = "已保存到本机";
-    notifyDesktopLocalChanged();
+    window.dispatchEvent(new Event("desktop-model-changed"));
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -199,81 +178,40 @@ async function runTest() {
   }
 }
 
-async function chooseNonokaDir() {
-  busy.value = true;
-  error.value = "";
-  notice.value = "";
-  try {
-    const updated = await pickNonokaDir();
-    syncForm(updated);
-    nonoka.value = await getNonokaStatus();
-    notice.value = "已更换知识库文件夹";
-    notifyDesktopLocalChanged();
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function restoreDefaultDir() {
-  nonokaDir.value = "";
-  await save();
-}
-
-function handleOpenEvent(event: Event) {
-  const detail = (event as CustomEvent<{ tab?: "llm" | "nonoka" }>).detail;
-  void openDialog(detail?.tab === "nonoka" ? "nonoka" : "llm");
-}
-
-onMounted(() => window.addEventListener("open-desktop-tools", handleOpenEvent));
-onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEvent));
+onMounted(() => window.addEventListener("open-desktop-tools", openDialog));
+onUnmounted(() => window.removeEventListener("open-desktop-tools", openDialog));
 </script>
 
 <template>
   <button
     type="button"
     class="desktop-tool-button"
-    title="模型和知识库设置"
-    @click="openDialog('llm')"
+    aria-label="本机配置"
+    title="本机配置"
+    @click="openDialog"
   >
-    <Icon name="settings" :size="14" />
+    <Icon name="settings" :size="16" />
     <span>本机配置</span>
   </button>
 
   <Teleport to="body">
-    <Modal v-if="open" title="本机配置" :busy="busy || testing || !!switchingSlot" @close="closeDialog">
+    <Modal v-if="open" title="本机配置" :busy="busy || testing" @close="closeDialog">
       <div class="local-tools">
-        <div class="tabs local-tabs" role="tablist" aria-label="本机配置分类">
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="tab === 'llm'"
-            :class="{ active: tab === 'llm' }"
-            @click="tab = 'llm'; error = ''; notice = ''"
-          >
-            本机模型
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="tab === 'nonoka'"
-            :class="{ active: tab === 'nonoka' }"
-            @click="tab = 'nonoka'; error = ''; notice = ''"
-          >
-            Nonoka 知识库
+        <div class="local-toolbar">
+          <h3>本机模型</h3>
+          <button type="button" class="text-button" :disabled="busy || testing" @click="emit('checkUpdate')">
+            <Icon name="download" :size="16" />检查更新
           </button>
         </div>
 
-        <p v-if="error && tab === 'nonoka'" class="form-error" role="alert">{{ error }}</p>
         <p v-if="notice" class="local-notice" role="status">
           <span class="badge approved">{{ notice }}</span>
         </p>
 
-        <form v-if="tab === 'llm'" ref="llmForm" class="local-form" @input="markEdited" @submit.prevent="save">
+        <form ref="llmForm" class="local-form" @input="markEdited" @submit.prevent="save">
           <label>
             模型提供方
-            <select :value="provider" :disabled="busy || testing" @change="selectProvider">
+            <select :value="provider" :disabled="busy || testing" @input.stop @change="selectProvider">
               <option v-for="(label, id) in providerNames" :key="id" :value="id">
                 {{ label }}
               </option>
@@ -353,7 +291,6 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
                 单次超时（秒）
                 <input
                   v-model.number="timeout"
-                  class="mono-input"
                   type="number"
                   min="15"
                   max="900"
@@ -389,91 +326,28 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
             </button>
           </div>
         </form>
-
-        <div v-else class="nonoka-panel">
-          <div class="path-row">
-            <div v-if="nonoka" class="status-strip">
-              <span class="badge" :class="nonoka.hasLiveDb ? 'approved' : 'needs_changes'">
-                {{ nonoka.hasLiveDb ? (nonoka.activeLabel ? `正在使用 ${nonoka.activeLabel}` : "已找到本机知识库") : "未找到本机知识库" }}
-              </span>
-              <span v-if="nonoka.hasUnsavedEdits" class="badge pending">有未同步改动</span>
-            </div>
-            <NonokaExtract small :current="nonoka?.hasLiveDb" :disabled="busy || !!switchingSlot" />
-          </div>
-          <details class="location" :open="showLocation">
-            <summary>存放位置</summary>
-            <code class="mono-path">{{ nonoka?.nonokaDir || cfg?.effectiveNonokaDir || "—" }}</code>
-            <div class="tools">
-              <button type="button" class="button small" :disabled="busy || !!switchingSlot" @click="chooseNonokaDir">
-                更换文件夹
-              </button>
-              <button
-                v-if="cfg?.nonokaDir"
-                type="button"
-                class="text-button"
-                :disabled="busy || !!switchingSlot"
-                @click="restoreDefaultDir"
-              >
-                恢复默认
-              </button>
-            </div>
-          </details>
-
-          <NonokaSlots
-            v-model="nonoka"
-            v-model:switching="switchingSlot"
-            :busy="busy"
-            @error="error = $event"
-            @notice="notice = $event"
-          />
-        </div>
       </div>
     </Modal>
   </Teleport>
 </template>
 
 <style scoped>
-.desktop-tool-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  background: transparent;
-  color: var(--ink-2);
-  padding: 0 8px;
-  border-radius: var(--r-sm);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.desktop-tool-button:hover {
-  background: var(--surface-1);
-  color: var(--ink-1);
-}
 .local-tools {
   display: grid;
   gap: 16px;
 }
-.local-tabs {
-  border-bottom: 1px solid var(--line-1);
-  margin: -4px 0 0;
-}
-.local-tabs button {
-  padding: 10px 0;
-  transition: none;
-}
-.local-tabs button.active {
-  color: var(--brand-600);
-  border-bottom-color: var(--brand-500);
+.local-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 .advanced-opts {
   border-top: 1px solid var(--line-1);
   padding-top: 8px;
 }
 .advanced-opts summary {
-  cursor: pointer;
-  font-size: var(--text-xs);
-  color: var(--ink-3);
   padding: 2px 0;
 }
 .advanced-fields {
@@ -506,7 +380,7 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
 }
 .mono-path {
   display: block;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--ink-2);
   overflow-wrap: anywhere;
   line-height: 1.5;
@@ -527,33 +401,10 @@ onUnmounted(() => window.removeEventListener("open-desktop-tools", handleOpenEve
   border-color: var(--red-100);
   background: var(--red-50);
 }
-.nonoka-panel {
-  display: grid;
-  gap: 16px;
-}
-.path-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
 .location {
   min-width: 0;
 }
-.location summary {
-  cursor: pointer;
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--ink-3);
-}
 .location .mono-path {
   margin: 8px 0;
-}
-.status-strip {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
 }
 </style>

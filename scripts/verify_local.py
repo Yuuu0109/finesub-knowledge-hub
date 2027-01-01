@@ -18,16 +18,13 @@ base_url = sys.argv[1] if len(sys.argv) > 1 else os.getenv('REVIEW_BASE_URL', 'h
 with httpx.Client(base_url=base_url, trust_env=False) as client:
     assert client.get('/api/health').json()['status'] == 'ok'
     assert client.get('/api/entries').status_code == 401
-    passphrase = os.getenv('REVIEW_PASSPHRASE') or (root / 'data' / 'access-passphrase.txt').read_text(encoding='utf-8').rstrip('\r\n')
-    response = client.post('/api/auth/enter', json={'passphrase': passphrase})
+    assert client.get('/api/bootstrap').json() == {'account_auth': True, 'initialized': True}
+    response = client.post('/api/auth/sign-in', json={'username': username, 'password': password})
     response.raise_for_status()
-    member_id = response.json()['user']['id']
-    assert response.json()['user']['role'] == 'member'
-    client.headers['X-CSRF-Token'] = response.json()['csrf']
-    assert client.get('/api/audit').status_code == 403
-    response = client.post('/api/auth/login', json={'username': username, 'password': password})
-    response.raise_for_status()
-    client.headers['X-CSRF-Token'] = response.json()['csrf']
+    identity = response.json()
+    assert identity['account'] is True and identity['user']['role'] == 'admin'
+    assert identity['user']['username'] == username.lower() and identity['team']['can_manage']
+    client.headers['X-CSRF-Token'] = identity['csrf']
     stats = client.get('/api/dashboard').json()
     entries = client.get('/api/entries?limit=100').json()['items']
     for path in ('/api/settings', '/api/users', '/api/notices', '/api/imports', '/api/releases', '/api/audit'):
@@ -35,22 +32,14 @@ with httpx.Client(base_url=base_url, trust_env=False) as client:
     assert all(e['status'] == 'pending' for e in entries)
     first = client.get('/api/entries/' + entries[0]['entry_id']).json()
     assert first['entry']['content']
-    homepage = client.get('/')
-    assert homepage.status_code == 200, homepage.text
-    assert 'text/html' in homepage.headers.get('content-type', '')
-    assert 'id="app"' in homepage.text
-    assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', homepage.text)
-    assert any(asset.endswith('.js') for asset in assets), '首页缺少 JavaScript 入口'
-    assert any(asset.endswith('.css') for asset in assets), '首页缺少样式入口'
-    for asset in assets:
-        resource = client.get(asset)
-        assert resource.status_code == 200, asset
-        expected = 'text/javascript' if asset.endswith('.js') else 'text/css'
-        assert resource.headers.get('content-type', '').split(';')[0] == expected, asset
+    for path in ('/', '/index.html', '/entries', '/favicon.png', '/assets/index.js'):
+        assert client.get(path).status_code == 404, path
     response = client.post('/api/auth/logout', json={})
     response.raise_for_status()
-    assert response.json()['user']['id'] == member_id
-    client.headers['X-CSRF-Token'] = response.json()['csrf']
+    member = response.json()
+    assert member['account'] is True and member['user']['role'] == 'member'
+    assert member['user']['id'] == identity['user']['id'] and member['team']['id'] == identity['team']['id']
+    client.headers['X-CSRF-Token'] = member['csrf']
     assert client.get('/api/audit').status_code == 403
     assert client.get('/api/entries').status_code == 200
     client.post('/api/auth/leave', json={}).raise_for_status()

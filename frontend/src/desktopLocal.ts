@@ -1,6 +1,6 @@
 import { call, on } from "mygo-runtime";
 import type { Release } from "./api";
-import { desktop, savedServer } from "./transport";
+import { confirmedTeamServer } from "./server";
 
 export type LLMProviderId = "codex" | "agy" | "openai_compat" | "gemini" | "anthropic";
 
@@ -25,7 +25,6 @@ export type LocalConfigView = {
 };
 
 export type LocalConfigInput = {
-  nonokaDir: string;
   provider: LLMProviderId;
   model: string;
   baseUrl: string;
@@ -77,6 +76,7 @@ export type NonokaApplyResult = {
   previous: string;
   savedPreviousEdits: boolean;
   backedUpPersonal: boolean;
+  learning?: { events: number; evidence: number; skipped: number; archived?: number; duplicates?: number };
   bundleSha256?: string;
   subjects?: number;
   status: NonokaStatusView;
@@ -85,6 +85,8 @@ export type NonokaApplyResult = {
 export type MergeRunnerState = {
   running: boolean;
   sessionId: string;
+  teamId: string;
+  userId: string;
   provider: string;
   model: string;
   currentPath: string;
@@ -114,9 +116,8 @@ export function formatLLMSummary(llm?: LocalLLMConfigView | null): string {
   return `${label} · ${model}`;
 }
 
-export function openDesktopTools(tab: "llm" | "nonoka" = "llm"): void {
-  if (!desktop) return;
-  window.dispatchEvent(new CustomEvent("open-desktop-tools", { detail: { tab } }));
+export function openDesktopTools(): void {
+  window.dispatchEvent(new Event("open-desktop-tools"));
 }
 
 export function notifyDesktopLocalChanged(): void {
@@ -148,8 +149,38 @@ export function getNonokaStatus(): Promise<NonokaStatusView> {
   return call<NonokaStatusView>("shell.NonokaStatus");
 }
 
-export function pickNonokaDir(): Promise<LocalConfigView> {
-  return call<LocalConfigView>("shell.PickNonokaDir");
+export type LocalEntrySummary = { id: string; name: string; category: string; intro: string };
+export type LocalEntry = LocalEntrySummary & { content: string; version: string };
+export type LocalEntryList = {
+  libraryKey: string;
+  label: string;
+  entries: LocalEntrySummary[];
+  readOnlyReason?: string;
+};
+export type LocalEntrySave = {
+  state: "saved" | "conflict" | "confirm";
+  entry: LocalEntry;
+  changes?: string[];
+};
+
+export function listLocalEntries(slotName: string) {
+  return call<LocalEntryList>("shell.ListLocalEntries", slotName);
+}
+
+export function readLocalEntry(slotName: string, libraryKey: string, id: string) {
+  return call<LocalEntry>("shell.ReadLocalEntry", slotName, libraryKey, id);
+}
+
+export function saveLocalEntry(input: Pick<LocalEntry, "id" | "version" | "content"> & {
+  slotName: string;
+  libraryKey: string;
+  confirmed: boolean;
+}) {
+  return call<LocalEntrySave>("shell.SaveLocalEntry", input);
+}
+
+export function pickNonokaDir(): Promise<NonokaStatusView | null> {
+  return call<NonokaStatusView | null>("shell.PickNonokaDir");
 }
 
 export type NonokaSourceOrigin = "current" | "file" | "folder";
@@ -161,11 +192,23 @@ export type LocalKnowledgePreview = {
   subjects: number;
   added: number;
   identical: number;
+  merged: number;
+  modelResolved: number;
+  modelEligible: number;
+  preservesHistory: boolean;
+  history?: { revisions: number; events: number; evidence: number; acks: number };
+  warnings?: string[];
   conflicts: string[];
   skippedPrivate: number;
 };
-export type LocalChoices = Record<string, "base" | "incoming">;
-export type LocalConflict = Record<"base" | "incoming", { path: string; body: string; kind: string }>;
+type LocalDocument = { path: string; body: string; kind: string };
+export type LocalChoices = Record<string, "base" | "incoming" | "suggested">;
+export type LocalConflict = {
+  base: LocalDocument;
+  incoming: LocalDocument;
+  suggested?: LocalDocument;
+  reason?: string;
+};
 
 export function previewLocalKnowledge(base: NonokaSourceOrigin | "", incoming: NonokaSourceOrigin, includeLocal: boolean) {
   return call<LocalKnowledgePreview | null>("shell.PreviewLocalKnowledge", base, incoming, includeLocal);
@@ -179,8 +222,20 @@ export function localKnowledgeConflict(id: string, path: string) {
   return call<LocalConflict>("shell.LocalKnowledgeConflict", id, path);
 }
 
+export function resolveLocalMerge(id: string) {
+  return call<LocalKnowledgePreview>("shell.ResolveLocalMerge", id);
+}
+
+export function appendLocalMerge(id: string, choices: LocalChoices, incoming: "file" | "folder") {
+  return call<LocalKnowledgePreview | null>("shell.AppendLocalMerge", id, choices, incoming);
+}
+
 export function saveLocalMerge(id: string, choices: LocalChoices) {
   return call<string>("shell.SaveLocalMerge", id, choices);
+}
+
+export function saveLocalMergeBackup(id: string, choices: LocalChoices) {
+  return call<string>("shell.SaveLocalMergeBackup", id, choices);
 }
 
 export function applyLocalKnowledge(id: string, choices: LocalChoices) {
@@ -221,17 +276,27 @@ export async function readNonokaSource(summary: NonokaSourceSummary): Promise<Fi
 }
 
 export function applyNonokaRelease(releaseId: string, expectedSha256: string, slotName = ""): Promise<NonokaApplyResult> {
-  return call<NonokaApplyResult>("shell.ApplyNonokaRelease", savedServer(), releaseId, expectedSha256, slotName);
+  return call<NonokaApplyResult>("shell.ApplyNonokaRelease", confirmedTeamServer(), releaseId, expectedSha256, slotName);
 }
 
-export function applyNonokaPackage(row: Release, team: { slug?: string; name?: string }): Promise<NonokaApplyResult> {
-  return call<NonokaApplyResult>("shell.ApplyNonokaPackage", savedServer(), {
+function nonokaPackageInput(row: Release) {
+  return {
     releaseId: row.id,
     releaseName: row.name,
     profile: row.profile || "",
     sha256: row.report.sha256,
     subjects: row.count,
     independent: row.report.distribution === "independent-package",
+  };
+}
+
+export function previewTeamMerge(row: Release, includeLocal: boolean) {
+  return call<LocalKnowledgePreview>("shell.PreviewTeamMerge", confirmedTeamServer(), nonokaPackageInput(row), includeLocal);
+}
+
+export function applyNonokaPackage(row: Release, team: { slug?: string; name?: string }): Promise<NonokaApplyResult> {
+  return call<NonokaApplyResult>("shell.ApplyNonokaPackage", confirmedTeamServer(), {
+    ...nonokaPackageInput(row),
     teamSlug: team.slug || "default",
     teamName: team.name || "团队知识库",
   });
@@ -241,20 +306,43 @@ export function switchNonokaSlot(slotName: string): Promise<NonokaApplyResult> {
   return call<NonokaApplyResult>("shell.SwitchNonokaSlot", slotName);
 }
 
-export function rollbackNonokaSlot(): Promise<NonokaApplyResult> {
-  return call<NonokaApplyResult>("shell.RollbackNonokaSlot");
+export type NonokaStorageItem = Pick<NonokaSlotItem, "name" | "kind" | "label" | "releaseName" | "updatedAt" | "active"> & {
+  previous: boolean;
+  modified: boolean;
+  canDelete: boolean;
+  canClean: boolean;
+  reason: string;
+  revision: string;
+  bytes: number;
+  baseBytes: number;
+  liveBytes: number;
+  files: number;
+  incomplete: boolean;
+};
+
+export function getNonokaStorage() {
+  return call<{ slotsDir: string; totalBytes: number; slots: NonokaStorageItem[] }>("shell.NonokaStorage");
 }
 
-export function getMergeRunnerState(): Promise<MergeRunnerState> {
-  return call<MergeRunnerState>("shell.GetMergeRunnerState");
+export function renameNonokaCopy(slot: NonokaStorageItem, label: string) {
+  return call<void>("shell.RenameNonokaCopy", slot.name, slot.label, label);
 }
 
-export function startMergeRunner(sessionId: string): Promise<MergeRunnerState> {
-  return call<MergeRunnerState>("shell.StartMergeRunner", savedServer(), sessionId);
+export function removeNonokaCopies(slots: NonokaStorageItem[], quick: boolean) {
+  const items = slots.map(({ name, revision }) => ({ name, revision }));
+  return call<{ removed: number; freedBytes: number; warning: string }>("shell.RemoveNonokaCopies", { items, quick });
 }
 
-export function stopMergeRunner(): Promise<MergeRunnerState> {
-  return call<MergeRunnerState>("shell.StopMergeRunner");
+export function getMergeRunnerState(teamId: string, userId: string): Promise<MergeRunnerState> {
+  return call<MergeRunnerState>("shell.GetMergeRunnerState", confirmedTeamServer(), teamId, userId);
+}
+
+export function startMergeRunner(sessionId: string, teamId: string, userId: string): Promise<MergeRunnerState> {
+  return call<MergeRunnerState>("shell.StartMergeRunner", confirmedTeamServer(), sessionId, teamId, userId);
+}
+
+export function stopMergeRunner(sessionId: string, teamId: string, userId: string): Promise<MergeRunnerState> {
+  return call<MergeRunnerState>("shell.StopMergeRunner", confirmedTeamServer(), sessionId, teamId, userId);
 }
 
 export function subscribeMergeProgress(handler: (state: MergeRunnerState) => void): () => void {

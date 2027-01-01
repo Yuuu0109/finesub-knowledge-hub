@@ -4,13 +4,15 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { api, post, date, labels, type Detail } from "../api";
 import { useApp } from "../context";
 import Icon from "../components/Icon.vue";
+import MessageDialog from "../components/MessageDialog.vue";
 import FormValidation from "../components/FormValidation.vue";
 import Markdown from "../components/Markdown.vue";
 import Diff from "../components/Diff.vue";
+import StructuredPushSummary from "../components/StructuredPushSummary.vue";
 import { nextParams, queueParams, readDraft, writeDraft, removeDraft } from "../workflow";
 
 const props = defineProps<{ entryId: string; queueQuery?: string }>();
-const { user, go, toast, refresh } = useApp();
+const { user, team, go, toast, refresh } = useApp();
 
 const detail = ref<Detail | null>(null),
   loading = ref(true),
@@ -32,6 +34,7 @@ const decisionReason = ref(""),
   editSource = ref(""),
   deleteEntry = ref(false);
 
+const confirmDiscard = ref(false);
 const admin = computed(() => user.value?.role === "admin");
 const isCurrent = computed(
   () => detail.value?.entry.id === detail.value?.entry.current_revision,
@@ -43,9 +46,14 @@ const currentNotes = computed(
 const latestDecision = computed(() =>
   detail.value?.decisions.find((d) => d.revision_id === detail.value?.entry.id),
 );
-const editDraftKey = computed(() =>
-  scopedDraftKey(`finesub-edit:${user.value?.id}:${props.entryId}`),
-);
+// This view is keyed by session and entry. Pending writes belong to that
+// original session even if the parent is switching teams when we unmount.
+const draftSuffix = `${user.value?.id}:${props.entryId}`;
+const legacyDraftKey = scopedDraftKey(`finesub-edit:${draftSuffix}`);
+const editDraftKey = team.value
+  ? scopedDraftKey(`finesub-edit:${team.value.id}:${draftSuffix}`)
+  : legacyDraftKey;
+type EditDraft = { content: string; baseRevision: string; source: string; deleteEntry: boolean };
 const editStale = computed(() => editBaseRevision.value !== detail.value?.entry.id);
 const editDirty = computed(
   () =>
@@ -86,11 +94,7 @@ function flushDrafts() {
   pendingDrafts.clear();
   for (const [key, value] of queued) if (!writeNow(key, value)) draftWarning.value = true;
 }
-function persist(key: string, value: unknown, immediate = false) {
-  if (immediate) {
-    if (!writeNow(key, value)) draftWarning.value = true;
-    return;
-  }
+function persist(key: string, value: unknown) {
   pendingDrafts.set(key, value);
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(flushDrafts, 400);
@@ -102,18 +106,21 @@ function dropDraft(key: string) {
 }
 
 function backToQueue() {
-  if (props.queueQuery) go("entries", "", queue.toString());
-  else go("quick");
+  if (!props.queueQuery) return go("quick");
+  const list = new URLSearchParams(queue);
+  list.set("selected", props.entryId);
+  go("entries", "", list.toString());
 }
 
 function discardEdit() {
-  if (!detail.value || !window.confirm("丢弃未保存的正文修改？")) return;
+  confirmDiscard.value = false;
+  if (!detail.value) return;
   restoring = true;
   editContent.value = detail.value.entry.content;
   editSource.value = detail.value.entry.source;
   editBaseRevision.value = detail.value.entry.id;
   deleteEntry.value = detail.value.entry.operation === "delete";
-  dropDraft(editDraftKey.value);
+  dropDraft(editDraftKey);
   setTimeout(() => (restoring = false), 0);
 }
 
@@ -140,16 +147,19 @@ async function load(version = "") {
     editBaseRevision.value = d.entry.id;
     editSource.value = d.entry.source;
     deleteEntry.value = d.entry.operation === "delete";
-    const saved =
-      d.entry.id === d.entry.current_revision
-        ? readDraft<{ content: string; baseRevision: string; source: string; deleteEntry: boolean }>(editDraftKey.value)
-        : null;
+    // A remembered member may have been an administrator. Only restore
+    // their draft once they can edit this globally unique entry again.
+    const canRestore = admin.value && d.entry.id === d.entry.current_revision;
+    const current = canRestore ? readDraft<EditDraft>(editDraftKey) : null;
+    const saved = current ?? (canRestore && editDraftKey !== legacyDraftKey
+      ? readDraft<EditDraft>(legacyDraftKey) : null);
     if (saved && typeof saved.content === "string" && typeof saved.source === "string") {
       editContent.value = saved.content;
       editBaseRevision.value = saved.baseRevision || d.entry.id;
       editSource.value = saved.source;
       deleteEntry.value = !!saved.deleteEntry;
-      persist(editDraftKey.value, saved, true);
+      if (!writeNow(editDraftKey, saved)) draftWarning.value = true;
+      else if (!current) removeDraft(legacyDraftKey);
     }
     decisionReason.value = "";
     commentBody.value = "";
@@ -163,7 +173,7 @@ async function load(version = "") {
 
 watch([editContent, editSource, deleteEntry, editBaseRevision], () => {
   if (!restoring && detail.value && isCurrent.value) {
-    persist(editDraftKey.value, {
+    persist(editDraftKey, {
       content: editContent.value,
       baseRevision: editBaseRevision.value,
       source: editSource.value,
@@ -209,7 +219,7 @@ function saveRevision() {
       source: editSource.value,
       operation: deleteEntry.value ? "delete" : "upsert",
     });
-    dropDraft(editDraftKey.value);
+    dropDraft(editDraftKey);
     tab.value = "diff";
     await load();
     toast("新版本已保存");
@@ -269,7 +279,7 @@ function beforeUpdate(event: Event) {
     return;
   }
   if (!detail.value || !editDirty.value) return;
-  const editOk = writeNow(editDraftKey.value, {
+  const editOk = writeNow(editDraftKey, {
     content: editContent.value,
     source: editSource.value,
     baseRevision: editBaseRevision.value,
@@ -372,7 +382,7 @@ onUnmounted(() => {
           </span>
         </div>
 
-        <div v-if="editDirty && tab !== 'edit'" class="draft-banner">
+        <div v-if="admin && editDirty && tab !== 'edit'" class="draft-banner">
           <span>修改未保存</span>
           <button class="text-button" @click="tab = 'edit'">继续编辑</button>
         </div>
@@ -385,10 +395,15 @@ onUnmounted(() => {
           <p v-for="item in detail.warnings" :key="item">{{ item }}</p>
         </details>
 
+        <StructuredPushSummary v-if="admin && detail.entry.push_summary"
+          :key="detail.entry.id" :summary="detail.entry.push_summary" class="validation-box" />
         <Markdown v-if="tab === 'read'" :text="detail.entry.content" />
         <Diff v-else-if="tab === 'diff'" :lines="detail.diff" />
         <pre v-else-if="tab === 'raw'" class="raw-document">{{ detail.entry.content }}</pre>
         <form v-else class="edit-form" @submit.prevent="saveRevision">
+          <p v-if="detail.entry.push_summary" class="callout">
+            新修订不继承原投稿的误听词、内部关系和发布回执。
+          </p>
           <div v-if="editStale" class="callout">
             草稿已过期
             <button type="button" class="text-button" @click="editBaseRevision = detail.entry.id">
@@ -409,7 +424,7 @@ onUnmounted(() => {
           <FormValidation />
           <div class="heading-actions">
             <button class="button primary" :disabled="busy || editStale || !editDirty">保存新版本</button>
-            <button type="button" class="button" :disabled="busy" @click="discardEdit">丢弃</button>
+            <button type="button" class="button" :disabled="busy" @click="confirmDiscard = true">丢弃</button>
           </div>
         </form>
       </section>
@@ -523,6 +538,15 @@ onUnmounted(() => {
         </section>
       </aside>
     </div>
+    <MessageDialog
+      v-if="confirmDiscard"
+      icon="edit"
+      title="丢弃未保存的修改？"
+      message="正文和来源将恢复到当前版本，草稿将被清除。"
+      confirm-label="确认丢弃"
+      @close="confirmDiscard = false"
+      @confirm="discardEdit"
+    />
   </template>
   <div v-else-if="!loading" class="empty-state">
     <Icon name="file" :size="36" />

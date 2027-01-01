@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select
 
-from . import compat, delta, merge_engine, node_markdown
+from . import compat, delta, merge_engine, native, node_markdown
 from .db import (DEFAULT_TEAM_ID, Entry, Material, MergeSession, MergeSource, MergeSourceDoc,
                  MergeUnit, Release, Revision, now, uid)
 from .security import admin, current_team_id, current_user, db_session
@@ -76,7 +76,33 @@ def _session_view(db, ms: MergeSession) -> dict:
     }
 
 
-def _unit_view(u: MergeUnit, include_draft: bool = True) -> dict:
+def _needs_manual_review(unit: MergeUnit) -> bool:
+    if unit.ai_status not in ('not_needed', 'completed'):
+        return True
+    if any(c.get('kind') in ('entity', 'absorption') for c in unit.conflicts_json):
+        return True
+    proposal = unit.ai_proposal_json
+    if proposal.get('reviewed_by'):
+        return False
+    if proposal.get('unresolved_choices'):
+        return True
+    # Legacy models could leave a default field in place without covering
+    # its alternatives. Only the server can record that check or a human edit.
+    if unit.conflicts_json and not proposal.get('conflicts_checked'):
+        return True
+    decision = proposal.get('entity_decision') or {}
+    return unit.bucket == 'entity_ambiguity' and decision.get('verdict') != 'same_entity'
+
+
+def _has_current_projection(unit: MergeUnit, profile: str) -> bool:
+    if profile not in node_markdown.MODERN:
+        return True
+    return (native.configured(profile) and bool(unit.candidates_json) and
+            all(c.get('parser_commit') == node_markdown.MODERN[profile] for c in unit.candidates_json))
+
+
+def _unit_view(u: MergeUnit, profile: str, include_draft: bool = True) -> dict:
+    needs_review = _needs_manual_review(u)
     data = {
         'id': u.id, 'session_id': u.session_id, 'cluster_key': u.cluster_key,
         'category': u.category, 'target_entry_id': u.target_entry_id, 'target_path': u.target_path,
@@ -85,6 +111,8 @@ def _unit_view(u: MergeUnit, include_draft: bool = True) -> dict:
         'line_provenance': u.line_provenance_json, 'ai_status': u.ai_status,
         'ai_proposal': u.ai_proposal_json, 'ai_provider_meta': u.ai_provider_meta_json,
         'absorb_paths': u.absorb_paths_json, 'status': u.status,
+        'needs_manual_review': needs_review,
+        'can_auto_approve': u.status == 'ready' and not needs_review and _has_current_projection(u, profile),
         'committed_revision_id': u.committed_revision_id,
     }
     if include_draft:
@@ -261,7 +289,7 @@ def list_units(
     if ai_status:
         q = q.where(MergeUnit.ai_status == ai_status)
     rows = db.scalars(q.order_by(MergeUnit.bucket, MergeUnit.target_path)).all()
-    return {'session': _session_view(db, ms), 'items': [_unit_view(u) for u in rows]}
+    return {'session': _session_view(db, ms), 'items': [_unit_view(u, ms.profile) for u in rows]}
 
 
 @router.post('/{session_id}/tasks/lease')
@@ -317,12 +345,13 @@ def submit_proposal(session_id: str, unit_id: str, body: ProposalPayload, reques
         raise HTTPException(404, '合并单元不存在')
     if unit.unit_stamp != body.unit_stamp:
         raise HTTPException(409, '合并单元输入已变化，请重新拉取任务')
-    if unit.status in ('committed', 'skipped') or unit.ai_status == 'completed':
+    if (unit.status in ('committed', 'skipped') or unit.ai_status == 'completed'
+            or unit.ai_status == 'not_needed' and unit.ai_proposal_json.get('reviewed_by')):
         raise HTTPException(409, '该词条已处理，请刷新后查看')
 
     baseline_map = _baseline_docs(db, team_id, ms.base_release_id)
     base_content = baseline_map.get(unit.target_path, {}).get('content')
-    view = _unit_view(unit)
+    view = _unit_view(unit, ms.profile)
     try:
         applied = merge_engine.apply_ai_proposal(view, body.proposal, ms.profile, baseline_content=base_content,
                                                   baseline_docs=baseline_map)
@@ -343,15 +372,18 @@ def submit_proposal(session_id: str, unit_id: str, body: ProposalPayload, reques
                 ms.updated_at = now()
                 audit(db, user, 'merge.proposal', unit.id, team_id=team_id, session_id=ms.id,
                       split_into=[part.id for part in separated])
-                return {'accepted': True, 'repairable_errors': [], 'unit': _unit_view(separated[0])}
+                return {'accepted': True, 'repairable_errors': [], 'unit': _unit_view(separated[0], ms.profile)}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
     if applied['validation_errors']:
         unit.ai_status = 'failed'
-        unit.ai_proposal_json = body.proposal
+        unit.status = 'open'
+        unit.ai_proposal_json = {**body.proposal, 'reviewed_by': None, 'conflicts_checked': False,
+                                 'unresolved_choices': []}
         unit.ai_provider_meta_json = body.provider_meta
-        return {'accepted': False, 'repairable_errors': applied['validation_errors'], 'unit': _unit_view(unit)}
+        return {'accepted': False, 'repairable_errors': applied['validation_errors'],
+                'unit': _unit_view(unit, ms.profile)}
 
     unit.target_path = applied['target_path']
     target = baseline_map.get(unit.target_path, {})
@@ -362,7 +394,7 @@ def submit_proposal(session_id: str, unit_id: str, body: ProposalPayload, reques
     unit.line_provenance_json = applied['line_provenance']
     unit.absorb_paths_json = applied['absorb_paths']
     unit.ai_proposal_json = {**body.proposal, 'unresolved_choices': applied['unresolved_choices'],
-                             'reviewed_by': None}
+                             'reviewed_by': None, 'conflicts_checked': True}
     unit.ai_provider_meta_json = body.provider_meta
     unit.ai_status = 'completed'
     unit.status = 'open' if applied['unresolved_choices'] else 'ready'
@@ -371,17 +403,7 @@ def submit_proposal(session_id: str, unit_id: str, body: ProposalPayload, reques
     ms.updated_at = now()
     audit(db, user, 'merge.proposal', unit.id, team_id=team_id, session_id=ms.id,
           provider=body.provider_meta.get('engine', ''), unresolved=len(applied['unresolved_choices']))
-    return {'accepted': True, 'repairable_errors': [], 'unit': _unit_view(unit)}
-
-
-def _needs_manual_review(unit):
-    if any(c.get('kind') in ('entity', 'absorption') for c in unit.conflicts_json):
-        return True
-    # Older sessions could mark a mixed draft ready without recording a choice.
-    proposal = unit.ai_proposal_json
-    decision = proposal.get('entity_decision') or {}
-    return (unit.bucket == 'entity_ambiguity' and unit.ai_status == 'completed'
-            and decision.get('verdict') != 'same_entity' and not proposal.get('reviewed_by'))
+    return {'accepted': True, 'repairable_errors': [], 'unit': _unit_view(unit, ms.profile)}
 
 
 @router.patch('/{session_id}/units/{unit_id}/resolve')
@@ -400,7 +422,7 @@ def resolve_unit(session_id: str, unit_id: str, body: ResolveUnitPayload, reques
         baseline = _baseline_docs(db, team_id, ms.base_release_id)
         paths = {s['raw_path'] for c in unit.candidates_json for s in c['sources']}
         try:
-            parts = merge_engine.split_distinct(_unit_view(unit), baseline, _source_docs(db, ms, paths),
+            parts = merge_engine.split_distinct(_unit_view(unit, ms.profile), baseline, _source_docs(db, ms, paths),
                                                 ms.profile, split_titles=body.split_titles)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -417,7 +439,7 @@ def resolve_unit(session_id: str, unit_id: str, body: ResolveUnitPayload, reques
         ms.updated_at = now()
         audit(db, user, 'merge.split', unit_id, team_id=team_id, session_id=ms.id,
               split_into=[part.id for part in separated], titles=body.split_titles)
-        return {'units': [_unit_view(part) for part in separated]}
+        return {'units': [_unit_view(part, ms.profile) for part in separated]}
     if body.action == 'skip':
         unit.status = 'skipped'
     elif body.action == 'edit':
@@ -431,12 +453,21 @@ def resolve_unit(session_id: str, unit_id: str, body: ResolveUnitPayload, reques
         unit.final_content = body.content
         if unit.ai_status == 'completed':
             unit.ai_proposal_json = {**unit.ai_proposal_json, 'reviewed_by': user.id}
-            try:
-                unit.line_provenance_json = merge_engine.reviewed_provenance(
-                    body.content, unit.line_provenance_json, unit.ai_proposal_json.get('unresolved_choices', []),
-                    category=unit.category, profile=ms.profile)
-            except ValueError as exc:
-                raise HTTPException(422, str(exc)) from exc
+        else:
+            # An explicit edit supersedes a pending, in-flight or failed attempt.
+            unit.ai_status = 'not_needed'
+            unit.ai_lease_owner, unit.ai_lease_expires = '', 0
+            unit.ai_proposal_json = {'reviewed_by': user.id}
+        choices = unit.ai_proposal_json.get('unresolved_choices', [])
+        if not unit.ai_proposal_json.get('conflicts_checked'):
+            # Manual edits before model completion and older drafts have no
+            # server-validated choice list. Retain their original sources.
+            choices = [*choices, *unit.conflicts_json]
+        try:
+            unit.line_provenance_json = merge_engine.reviewed_provenance(
+                body.content, unit.line_provenance_json, choices, category=unit.category, profile=ms.profile)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         unit.conflicts_json = [c for c in unit.conflicts_json if c.get('kind') not in ('entity', 'absorption')]
         unit.status = 'ready'
     else:
@@ -449,7 +480,7 @@ def resolve_unit(session_id: str, unit_id: str, body: ResolveUnitPayload, reques
             raise HTTPException(422, '内容尚未通过当前规则校验：' + '；'.join(errors))
         unit.status = 'ready'
     ms.updated_at = now()
-    return _unit_view(unit)
+    return _unit_view(unit, ms.profile)
 
 
 def _check_merge_heads(db, team_id, units, baseline):
@@ -483,6 +514,8 @@ def commit_session(session_id: str, body: CommitSessionPayload, request: Request
     if body.unit_ids:
         q = q.where(MergeUnit.id.in_(body.unit_ids))
     units = db.scalars(q.order_by(MergeUnit.target_path)).all()
+    if body.unit_ids and len(units) != len(body.unit_ids):
+        raise HTTPException(409, '所选词条已变化或仍需确认，请刷新后重新选择')
     if not units:
         raise HTTPException(422, '没有可提交的已就绪合并单元')
 
@@ -495,9 +528,7 @@ def commit_session(session_id: str, body: CommitSessionPayload, request: Request
     for unit in units:
         if _needs_manual_review(unit):
             raise HTTPException(409, f'请先查看并编辑「{unit.target_path}」，核对后再保存')
-        if body.auto_approve and ws.profile in node_markdown.MODERN and (
-                not unit.candidates_json or
-                any(c.get('parser_commit') != node_markdown.MODERN[ws.profile] for c in unit.candidates_json)):
+        if body.auto_approve and not _has_current_projection(unit, ws.profile):
             raise HTTPException(409, '旧草稿或离线预览不能自动通过，请先配置对应版本的原生引擎并重新索引')
         content = unit.final_content or unit.deterministic_draft
         _, errors = compat.validate(unit.target_path, content, ws.profile,

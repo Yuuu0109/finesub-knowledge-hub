@@ -1,20 +1,25 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeServer, apiUrl, downloadFilename } from "../src/server.ts";
+import { DEFAULT_SERVER, apiUrl, downloadFilename, redactDefaultServer } from "../src/server.ts";
 
-test("server origins: HTTPS and loopback-only HTTP", () => {
-  assert.equal(normalizeServer(" https://review.example.com/ "), "https://review.example.com");
-  assert.equal(normalizeServer("http://127.0.0.1:8765"), "http://127.0.0.1:8765");
-  assert.equal(normalizeServer("http://localhost:8765"), "http://localhost:8765");
-  for (const value of ["http://example.com", "file:///tmp", "javascript:alert(1)", "https://u:p@example.com", "https://example.com/api", "https://example.com?token=secret", "https://example.com/#x", "example.com"]) {
-    assert.throws(() => normalizeServer(value), value);
-  }
+test("desktop errors hide the built-in URL and host without changing unrelated URLs", () => {
+  const host = new URL(DEFAULT_SERVER).hostname;
+  const message = redactDefaultServer(`Get "${DEFAULT_SERVER}/api/bootstrap": dial tcp ${host}:443: timeout`);
+  assert.ok(!message.includes(host));
+  assert.match(message, /timeout/);
+  assert.equal(redactDefaultServer("https://team.example.com"), "https://team.example.com");
+});
+
+test("the built-in team server is an HTTPS origin without credentials or a path", () => {
+  const url = new URL(DEFAULT_SERVER);
+  assert.equal(url.protocol, "https:");
+  assert.equal(DEFAULT_SERVER, url.origin);
 });
 
 test("API paths cannot escape the configured server API", () => {
-  assert.equal(apiUrl("https://example.com", "/entries?page=2"), "https://example.com/api/entries?page=2");
+  assert.equal(apiUrl("/entries?page=2"), DEFAULT_SERVER + "/api/entries?page=2");
   for (const path of ["//evil.test", "/../admin", "/%2e%2e/admin", "/\\evil.test", "https://evil.test", "/entries#x"]) {
-    assert.throws(() => apiUrl("https://example.com", path), path);
+    assert.throws(() => apiUrl(path), path);
   }
 });
 

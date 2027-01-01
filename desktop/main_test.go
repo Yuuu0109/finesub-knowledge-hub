@@ -17,13 +17,13 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// The session cookie the access gate sets must come back on the next request,
+// The session cookie set at account sign-in must come back on the next request,
 // which is what the page asks for with `credentials: "include"`; the whole
 // login flow depends on it.
 func TestReviewClientKeepsSessionCookie(t *testing.T) {
 	var gotCookie string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/auth/enter" {
+		if r.URL.Path == "/api/auth/sign-in" {
 			http.SetCookie(w, &http.Cookie{Name: "review_access", Value: "session-token", Path: "/", HttpOnly: true})
 			w.WriteHeader(http.StatusOK)
 			return
@@ -42,9 +42,9 @@ func TestReviewClientKeepsSessionCookie(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newReviewClient: %v", err)
 	}
-	post, err := client.Post(server.URL+"/api/auth/enter", "application/json", strings.NewReader("{}"))
+	post, err := client.Post(server.URL+"/api/auth/sign-in", "application/json", strings.NewReader("{}"))
 	if err != nil {
-		t.Fatalf("enter: %v", err)
+		t.Fatalf("sign-in: %v", err)
 	}
 	post.Body.Close()
 
@@ -65,7 +65,7 @@ func TestReviewClientKeepsSessionCookie(t *testing.T) {
 // followed redirect would turn a rejected request into a 200.
 func TestReviewClientRefusesRedirects(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/auth/enter" {
+		if r.URL.Path == "/api/auth/sign-in" {
 			http.Redirect(w, r, "/elsewhere", http.StatusFound)
 			return
 		}
@@ -77,7 +77,7 @@ func TestReviewClientRefusesRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newReviewClient: %v", err)
 	}
-	response, err := client.Post(server.URL+"/api/auth/enter", "application/json", strings.NewReader("{}"))
+	response, err := client.Post(server.URL+"/api/auth/sign-in", "application/json", strings.NewReader("{}"))
 	if err != nil {
 		t.Fatalf("post: %v", err)
 	}

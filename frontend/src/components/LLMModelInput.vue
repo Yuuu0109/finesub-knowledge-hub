@@ -21,6 +21,7 @@ const refresh = ref(0);
 const open = ref(false);
 const active = ref(-1);
 const filter = ref("");
+const hasList = computed(() => models.value.length > 0 || isCLIProvider(props.query.provider));
 const options = computed(() => {
   const search = filter.value.trim().toLowerCase();
   if (search) {
@@ -42,14 +43,22 @@ watch(expanded, (visible, _, onCleanup) => {
   const position = () => {
     const field = control.getBoundingClientRect();
     const area = body.getBoundingClientRect();
-    const below = area.bottom - field.bottom;
-    above.value = below < popup.offsetHeight + 4 && field.top - area.top > below;
+    // Keep a gap from both the field and the edge of the dialog.
+    const below = area.bottom - field.bottom - 8;
+    const upper = field.top - area.top - 8;
+    // Prefer opening below when there is enough space for four options.
+    above.value = below < Math.min(popup.scrollHeight, 4 * 32) && upper > below;
+    popup.style.setProperty("--available-height", `${Math.floor(above.value ? upper : below)}px`);
   };
   const observer = new ResizeObserver(position);
   observer.observe(body);
   observer.observe(popup);
+  body.addEventListener("scroll", position);
   position();
-  onCleanup(() => observer.disconnect());
+  onCleanup(() => {
+    observer.disconnect();
+    body.removeEventListener("scroll", position);
+  });
 }, { flush: "post" });
 
 function close() {
@@ -151,11 +160,12 @@ function keydown(event: KeyboardEvent) {
         <Icon name="refresh" :size="14" />刷新
       </button>
     </div>
-    <div class="model-control">
+    <div class="select-control">
       <input
         :id="id"
         ref="input"
         v-model="model"
+        :class="{ 'select-input': hasList }"
         role="combobox"
         aria-autocomplete="list"
         :aria-controls="id + '-list'"
@@ -172,21 +182,20 @@ function keydown(event: KeyboardEvent) {
         @keydown="keydown"
       />
       <button
-        v-if="models.length || isCLIProvider(query.provider)"
+        v-if="hasList"
         type="button"
-        class="icon-button"
+        class="select-toggle"
         tabindex="-1"
         :aria-label="expanded ? '收起模型列表' : '展开模型列表'"
         :disabled="disabled"
         @mousedown.prevent
         @click="toggle"
-      >
-        <Icon name="chevron" :size="16" />
-      </button>
+      ></button>
       <ul
         v-show="expanded"
         :id="id + '-list'"
         ref="list"
+        class="select-menu"
         :class="{ above }"
         role="listbox"
         aria-label="可选模型"
@@ -203,7 +212,6 @@ function keydown(event: KeyboardEvent) {
         >
           <span>{{ option.id || option.name }}</span>
           <small v-if="option.id && option.name" class="muted">{{ option.name }}</small>
-          <Icon v-if="option.id === model" name="check" :size="15" />
         </li>
       </ul>
     </div>
@@ -217,64 +225,12 @@ function keydown(event: KeyboardEvent) {
   gap: 8px;
   min-width: 0;
 }
-.model-head,
-li {
+.model-head {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 .model-head label {
   margin-right: auto;
-}
-.model-control {
-  position: relative;
-  min-width: 0;
-}
-input {
-  width: 100%;
-  padding-right: 38px;
-}
-.icon-button {
-  position: absolute;
-  right: 4px;
-  top: 50%;
-  transform: translateY(-50%) rotate(90deg);
-}
-ul {
-  position: absolute;
-  z-index: 2;
-  top: calc(100% + 4px);
-  width: 100%;
-  max-height: min(130px, 28vh);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  margin: 0;
-  padding: 4px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r-md);
-  background: var(--surface-1);
-  box-shadow: var(--shadow-lg);
-}
-ul.above {
-  top: auto;
-  bottom: calc(100% + 4px);
-}
-li {
-  padding: 6px 8px;
-  font-size: var(--text-sm);
-  line-height: 18px;
-  border-radius: var(--r-xs);
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-li:hover,
-li.active {
-  background: var(--brand-50);
-}
-li[aria-selected="true"] {
-  color: var(--brand-600);
-}
-li svg {
-  margin-left: auto;
 }
 </style>

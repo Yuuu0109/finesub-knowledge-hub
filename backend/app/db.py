@@ -8,7 +8,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, create_engine, event, inspect, select, text
+from sqlalchemy import (JSON, BigInteger, Boolean, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint,
+                        create_engine, event, inspect, select, text, union)
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -48,8 +49,6 @@ class Base(DeclarativeBase):
 
 class User(Base):
     __tablename__ = 'users'
-    # Advisory signal deduplication only. Never used for access or authorization.
-    review_as_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     username: Mapped[str] = mapped_column(String(80), unique=True)
     name: Mapped[str] = mapped_column(String(80))
@@ -64,23 +63,21 @@ class LoginSession(Base):
     __tablename__ = 'login_sessions'
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    # Pre-upgrade admin logins have no reliable device/team binding. The
+    # member stays signed in, but must confirm admin access again.
+    team_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    access_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     csrf: Mapped[str] = mapped_column(String(64))
     expires: Mapped[int] = mapped_column(Integer)
 
 
-class AccessGate(Base):
-    __tablename__ = 'access_gate'
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    passphrase_hash: Mapped[str] = mapped_column(Text)
-
-
-class AccessSession(Base):
-    __tablename__ = 'access_sessions'
+class AccountSession(Base):
+    __tablename__ = 'account_sessions'
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
-    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
+    team_id: Mapped[str | None] = mapped_column(ForeignKey('teams.id'), nullable=True, index=True)
     csrf: Mapped[str] = mapped_column(String(64))
-    expires: Mapped[int] = mapped_column(Integer)
+    expires: Mapped[int] = mapped_column(BigInteger)
 
 
 class Team(Base):
@@ -91,7 +88,6 @@ class Team(Base):
     serial: Mapped[int] = mapped_column(Integer, default=0)
     profile: Mapped[str] = mapped_column(String(40), default='legacy-preserve')
     latest_release: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    passphrase_hash: Mapped[str] = mapped_column(Text, default='')
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
@@ -103,6 +99,31 @@ class TeamAdmin(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
     created_at: Mapped[str] = mapped_column(String(40), default=now)
     __table_args__ = (UniqueConstraint('team_id', 'user_id', name='uq_team_admins_team_user'),)
+
+
+class TeamInvite(Base):
+    __tablename__ = 'team_invites'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(ForeignKey('teams.id'), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    hint: Mapped[str] = mapped_column(String(4))
+    created_by: Mapped[str] = mapped_column(ForeignKey('users.id'))
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+    expires_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    max_uses: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    uses: Mapped[int] = mapped_column(Integer, default=0)
+    revoked_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class TeamMember(Base):
+    __tablename__ = 'team_members'
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(ForeignKey('teams.id'), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    joined_at: Mapped[str] = mapped_column(String(40), default=now)
+    invite_id: Mapped[str | None] = mapped_column(ForeignKey('team_invites.id'), nullable=True, index=True)
+    __table_args__ = (UniqueConstraint('team_id', 'user_id', name='uq_team_members_team_user'),)
 
 
 class Workspace(Base):
@@ -675,12 +696,35 @@ def _migrate_entries_unique_constraint():
             conn.exec_driver_sql('PRAGMA foreign_keys=ON')
 
 
-def init_db():
-    with _schema_lock(timeout=_schema_lock_timeout()):
-        _create_missing_tables()
-        with engine.begin() as connection:
-            _sync_schema(connection)
-        _migrate_entries_unique_constraint()
+def team_author_ids():
+    """Direct (team_id, user_id) contributions, independent of membership and permissions."""
+    from .structured_push import StructuredPush
+
+    # Names, assignees, recipients and audit strings do not prove
+    # that a particular user contributed to a team.
+    return union(
+        *(select(model.team_id, model.author_id.label('user_id'))
+          for model in (Revision, Batch, StructuredPush, Material, Release, MergeSession)),
+        *(select(Revision.team_id, model.author_id.label('user_id')).join(
+            Revision, Revision.id == model.revision_id) for model in (Review, QuickVote, Decision)))
+
+
+def _archive_orphan_grants(db):
+    # Legacy global demotion left a dormant TeamAdmin row behind. Such a
+    # grant must not spring back to life when the account later joins by code.
+    # New team-only appointments always have a matching TeamMember.
+    stale = (select(TeamAdmin).join(User, User.id == TeamAdmin.user_id)
+             .outerjoin(TeamMember, (TeamMember.team_id == TeamAdmin.team_id) &
+                        (TeamMember.user_id == TeamAdmin.user_id))
+             .where(User.role != 'admin', TeamMember.id.is_(None))
+             .order_by(TeamAdmin.id).with_for_update(of=TeamAdmin))
+    for grant in db.scalars(stale):
+        db.add(Audit(team_id=grant.team_id, action='team.legacy_grant.archive', target_id=grant.user_id,
+                     detail={'grant_id': grant.id, 'created_at': grant.created_at}))
+        db.delete(grant)
+
+
+def _seed_workspace():
     for attempt in range(1, 4):
         try:
             with Session.begin() as db:
@@ -691,10 +735,8 @@ def init_db():
                     db.flush()
                 team = db.get(Team, DEFAULT_TEAM_ID)
                 if not team:
-                    gate = db.get(AccessGate, 1)
                     db.add(Team(id=DEFAULT_TEAM_ID, slug=DEFAULT_TEAM_ID, name=ws.name,
-                                serial=ws.serial, profile=ws.profile, latest_release=ws.latest_release,
-                                passphrase_hash=gate.passphrase_hash if gate else '', active=True))
+                                serial=ws.serial, profile=ws.profile, latest_release=ws.latest_release))
                     db.flush()
                     # Migrate single-team admins once, in the transaction that seeds the default team.
                     # After that, an empty grant set can be an intentional revocation.
@@ -704,4 +746,20 @@ def init_db():
             return
         except IntegrityError as exc:
             # Another process seeded the singleton workspace row first.
+            if attempt == 3:
+                raise
             log.warning('workspace seeding raced (%s), retrying: %s', attempt, exc)
+
+
+def init_db():
+    # Command-line upgrades can enter here without loading the API or worker.
+    from . import share_receipts, structured_push  # noqa: F401
+
+    with _schema_lock(timeout=_schema_lock_timeout()):
+        _create_missing_tables()
+        with engine.begin() as connection:
+            _sync_schema(connection)
+        _migrate_entries_unique_constraint()
+        _seed_workspace()
+        with Session.begin() as db:
+            _archive_orphan_grants(db)

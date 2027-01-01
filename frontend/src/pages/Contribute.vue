@@ -1,15 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
-import { api, labels, type Release } from "../api";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { api, labels, type PushSummary, type Release } from "../api";
 import { useApp } from "../context";
+import { readStructuredPush, type PushSelection } from "../structuredPush";
 import Materials from "../components/Materials.vue";
 import Comparison from "../components/Comparison.vue";
+import StructuredPushPicker from "../components/StructuredPushPicker.vue";
+import StructuredPushSummary from "../components/StructuredPushSummary.vue";
+import StructuredReceipts from "../components/StructuredReceipts.vue";
 type Item = {
   path: string;
   action: string;
   warnings: string[];
   errors: string[];
   stamp: string;
+  push_summary?: PushSummary;
   rows: { before: string; after: string; section: string }[];
 };
 type Preview = {
@@ -26,6 +31,15 @@ const versions = ref<Release[]>([]),
   base = ref(""),
   category = ref("common");
 const selection = ref<{ material: string; title: string; facts: number[] }>();
+const supportsPush = computed(() =>
+  ["finesub-0.9.0", "finesub-0.10.0"].includes(settings.value.profile),
+);
+const localSelection = ref<PushSelection>();
+const receiptsOpen = ref(false);
+const replayed = ref(false);
+let pushFile: File | undefined;
+let disposed = false;
+onBeforeUnmount(() => { disposed = true; });
 const mode = ref("file"),
   source = ref(""),
   path = ref(""),
@@ -83,16 +97,15 @@ const grouped = computed(
     preview.value?.origin.format === "FineSub JSONL" &&
     preview.value.items.length > 1,
 );
-const canPreview = computed(() =>
-  mode.value === "file"
-    ? pickingFolder.value
-      ? !!folder.value.length
-      : !!file.value
-    : mode.value === "material"
-      ? !!selection.value
-      : !!path.value.trim(),
-);
+const canPreview = computed(() => {
+  if (mode.value === "file") return pickingFolder.value ? !!folder.value.length : !!file.value;
+  if (mode.value === "local") return supportsPush.value && !!localSelection.value?.keys.length;
+  if (mode.value === "material") return !!selection.value;
+  return !!path.value.trim();
+});
 function reset() {
+  pushFile = undefined;
+  replayed.value = false;
   baseline.value = false;
   checksum.value = "";
   preview.value = undefined;
@@ -101,17 +114,24 @@ function reset() {
   error.value = "";
 }
 function startOver() {
+  localSelection.value = undefined;
   file.value = undefined;
   folder.value = [];
   source.value = path.value = "";
   selection.value = undefined;
   reset();
 }
-watch([base, mode, category, source, path, file, selection], reset);
+watch([base, mode, category, source, path, file, selection, localSelection], reset);
 watch([mode, pickingFolder], () => {
+  if (mode.value === "local") base.value = versions.value.find((r) => r.current)?.id || "";
+  localSelection.value = undefined;
   file.value = undefined;
   folder.value = [];
   reset();
+});
+watch([() => settings.value.team_id, () => settings.value.profile], () => {
+  receiptsOpen.value = false;
+  if (mode.value === "local") mode.value = "file";
 });
 onMounted(async () => {
   try {
@@ -128,9 +148,22 @@ async function send(submit: boolean) {
   error.value = "";
   try {
     const form = new FormData();
+    const snapshot = mode.value === "local" ? localSelection.value : undefined;
     form.append("base", base.value);
     form.append("source", source.value);
-    if (mode.value === "file" && pickingFolder.value) {
+    if (mode.value === "local") {
+      if (!snapshot || !user.value || !supportsPush.value)
+        throw new Error("请重新选择要分享的本机词条");
+      // Reuse the exact preview bytes and idempotency keys. Only selection_json
+      // decides which reviewed changes are committed.
+      if (!submit) {
+        const prepared = await readStructuredPush(snapshot, settings.value.team_id, user.value.id);
+        if (disposed || snapshot !== localSelection.value || base.value !== form.get("base")) return;
+        pushFile = prepared;
+      }
+      if (!pushFile) throw new Error("本机选择已变化，请重新预览");
+      form.append("file", pushFile);
+    } else if (mode.value === "file" && pickingFolder.value) {
       form.append(
         "relative_json",
         JSON.stringify(folder.value.map((f) => f.webkitRelativePath)),
@@ -153,10 +186,13 @@ async function send(submit: boolean) {
         (submit ? (baseline.value ? "baseline" : "submit") : "preview"),
       { method: "POST", body: form },
     );
+    if (disposed || (snapshot && snapshot !== localSelection.value)) return;
     if (submit) {
+      pushFile = undefined;
       preview.value = undefined;
       selected.value = [];
-      submitted.value = result.created;
+      replayed.value = !!result.replayed;
+      submitted.value = replayed.value ? result.pushes.length : result.created;
       await refresh();
     } else {
       preview.value = result;
@@ -181,19 +217,24 @@ async function send(submit: boolean) {
   <section class="contribute">
     <div class="page-heading">
       <h1>提交改动</h1>
-      <button
-        v-if="user?.role === 'admin'"
-        class="button"
-        @click="go('imports')"
-      >
-        兼容导入
-      </button>
+      <div class="line">
+        <button v-if="supportsPush && !preview" class="button" :disabled="busy"
+          @click="receiptsOpen = true">发布回执</button>
+        <button v-if="user?.role === 'admin'" class="button" @click="go('imports')">
+          兼容导入
+        </button>
+      </div>
     </div>
+    <StructuredReceipts v-if="receiptsOpen" @close="receiptsOpen = false" />
     <section v-if="submitted" class="panel block" role="status">
       <h2 v-if="baseline">已接入 {{ submitted }} 条已确认记录</h2>
+      <h2 v-else-if="replayed">团队已收到 {{ submitted }} 项改动，无需重复提交</h2>
       <h2 v-else>已提交 {{ submitted }} 项改动</h2>
       <p v-if="baseline">
         原生校验通过。请在「共享与同步」中核对并发布首个团队版本。
+      </p>
+      <p v-else-if="mode === 'local'">
+        团队正式发布后，可在「发布回执」中绑定到本机词条。
       </p>
       <p v-else>等待管理员确认。你可在「团队知识库」中查看处理结果。</p>
       <div class="line">
@@ -227,7 +268,7 @@ async function send(submit: boolean) {
             >当前知识库<strong>{{ settings.name }}</strong></label
           >
           <label
-            >基准版本<select v-model="base">
+            >基准版本<select v-model="base" :disabled="mode === 'local'">
               <option v-if="!versions.length" value="">首次提交 · 空库</option>
               <option v-for="v in versions" :key="v.id" :value="v.id">
                 {{ v.name }} · {{ v.id.slice(0, 8)
@@ -237,18 +278,20 @@ async function send(submit: boolean) {
           >
         </div>
         <p>团队规则 · {{ settings.profiles?.[settings.profile]?.name }}</p>
-        <div class="line">
+        <div class="queue-tabs" role="group" aria-label="提交方式">
           <button
             type="button"
-            class="button"
             :aria-pressed="mode === 'file'"
             @click="mode = 'file'"
           >
             文件与提案
           </button>
+          <button v-if="supportsPush" type="button"
+            :aria-pressed="mode === 'local'" @click="mode = 'local'">
+            本机词条
+          </button>
           <button
             type="button"
-            class="button"
             :aria-pressed="mode === 'material'"
             @click="mode = 'material'"
           >
@@ -256,7 +299,6 @@ async function send(submit: boolean) {
           </button>
           <button
             type="button"
-            class="button"
             :aria-pressed="mode === 'delete'"
             @click="mode = 'delete'"
           >
@@ -326,6 +368,7 @@ async function send(submit: boolean) {
             JSONL。只选要分享的导出文件，不要上传数据库。缺失文件不会被删除。
           </p>
         </template>
+        <StructuredPushPicker v-else-if="mode === 'local'" v-model="localSelection" />
         <Materials v-else-if="mode === 'material'" v-model="selection" />
         <label v-else
           >已发布的条目路径<input
@@ -344,7 +387,7 @@ async function send(submit: boolean) {
           :disabled="!canPreview || busy"
           @click="send(false)"
         >
-          {{ busy ? "处理中…" : "预览差异" }}
+          {{ busy ? "处理中…" : mode === "local" ? "发送至团队预览 · " + (localSelection?.keys.length || 0) : "预览差异" }}
         </button>
       </fieldset>
       <p v-if="error" role="alert" class="form-error">{{ error }}</p>
@@ -360,7 +403,7 @@ async function send(submit: boolean) {
           {{ base ? "基准 " + base.slice(0, 8) : "首次提交" }}
         </p>
         <p>
-          {{ preview.origin.format }} ·
+          {{ mode === "local" ? "本机词条" : preview.origin.format }} ·
           {{ preview.origin.profile || "版本未声明" }}
           {{ file && mode === "file" ? " · " + file.name : "" }}
         </p>
@@ -395,6 +438,11 @@ async function send(submit: boolean) {
               labels[item.action]
             }}</span>
           </label>
+          <p v-if="item.push_summary">
+            {{ item.push_summary.nodes }} 个节点 · {{ item.push_summary.items }} 项内容 ·
+            {{ item.push_summary.claims }} 条证据摘要
+          </p>
+          <StructuredPushSummary v-if="item.push_summary" :summary="item.push_summary" />
           <p v-for="e in item.errors" :key="e" class="form-error">{{ e }}</p>
           <p v-for="w in item.warnings" :key="w" class="callout">{{ w }}</p>
           <details :open="preview.items.length <= 3">
@@ -456,7 +504,7 @@ async function send(submit: boolean) {
           >
           <button
             class="button primary"
-            :disabled="busy || !selected.length || !!error || !readyToSeed"
+            :disabled="busy || !selected.length || (!!error && mode !== 'local') || !readyToSeed"
             @click="send(true)"
           >
             {{ baseline ? "校验并接入历史基准" : "提交审核" }} ·
@@ -492,7 +540,7 @@ async function send(submit: boolean) {
   min-width: 0;
 }
 .field-grid strong {
-  font-size: 19px;
+  font-size: var(--text-xl);
   line-height: 2;
 }
 .line,
@@ -501,11 +549,6 @@ footer {
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
-}
-.line button[aria-pressed="true"] {
-  background: var(--brand-50);
-  border-color: var(--brand-300);
-  color: var(--brand-800);
 }
 p {
   line-height: 1.7;
@@ -517,7 +560,6 @@ p.form-error {
 }
 fieldset label {
   display: grid;
-  gap: 6px;
   margin: 15px 0;
 }
 fieldset input,
@@ -529,11 +571,6 @@ select {
 article {
   border-top: 1px solid var(--line-1);
   padding: 14px 0;
-}
-summary {
-  color: var(--brand-700);
-  cursor: pointer;
-  padding: 9px 0;
 }
 .seed {
   margin: 10px 0 18px;
@@ -556,20 +593,5 @@ footer {
   background: var(--surface-1);
   justify-content: space-between;
   border-top: 1px solid var(--line-1);
-}
-@media (max-width: 620px) {
-  .block {
-    padding: 14px;
-  }
-  .field-grid {
-    display: block;
-  }
-  .line .button,
-  footer .button {
-    min-height: 44px;
-  }
-  footer {
-    padding-bottom: calc(12px + env(safe-area-inset-bottom));
-  }
 }
 </style>

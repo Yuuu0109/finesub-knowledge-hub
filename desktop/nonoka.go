@@ -61,6 +61,7 @@ type NonokaBundleManifest struct {
 type NonokaSlotRecord struct {
 	Kind             string         `json:"kind"`
 	Label            string         `json:"label"`
+	LocalLabel       string         `json:"local_label,omitempty"`
 	Path             string         `json:"path"`
 	BasePath         string         `json:"base_path,omitempty"`
 	BundleSHA256     string         `json:"bundle_sha256,omitempty"`
@@ -72,6 +73,28 @@ type NonokaSlotRecord struct {
 	InventoryVersion int            `json:"inventory_version,omitempty"`
 	UpdatedAt        string         `json:"updated_at"`
 	DirtySavedAt     string         `json:"dirty_saved_at,omitempty"`
+}
+
+func (rec NonokaSlotRecord) displayLabel(name string) string {
+	if rec.LocalLabel != "" {
+		return rec.LocalLabel
+	}
+	// Older imports used the internal directory name as a missing label.
+	if label := strings.TrimSpace(rec.Label); label != "" && label != name {
+		return rec.Label
+	}
+	switch rec.Kind {
+	case "personal":
+		return "个人知识库"
+	case "team":
+		return "团队知识库"
+	case "local":
+		return "本机导入库"
+	case "merged":
+		return "合并结果"
+	default:
+		return "未命名知识库"
+	}
 }
 
 // NonokaSlotsState matches scripts/nonoka_slots.py slots-state.json.
@@ -111,6 +134,7 @@ type NonokaStatusView struct {
 
 // NonokaApplyResult reports the outcome of applying a release bundle or switching slots.
 type NonokaApplyResult struct {
+	Learning           *LearningSummary `json:"learning,omitempty"`
 	Active             string           `json:"active"`
 	Previous           string           `json:"previous"`
 	SavedPreviousEdits bool             `json:"savedPreviousEdits"`
@@ -133,20 +157,39 @@ func defaultNonokaSlotsDir() string {
 		return nonokaSlotsDirOv
 	}
 	if appdata := os.Getenv("APPDATA"); appdata != "" {
-		return filepath.Join(appdata, "FineSub Review", "nonoka-slots")
+		return filepath.Join(appdata, profileName, "nonoka-slots")
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".local", "share", "finesub-review", "nonoka-slots")
+}
+
+// Use the same local-path and SQLite header checks as extraction. A rendered
+// export or an arbitrary SQLite file is not a live knowledge directory.
+func hasNonokaDatabase(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	db, _, err := locateNonokaSource(dir)
+	return err == nil && db == filepath.Join(dir, "knowledge.sqlite")
+}
+
+func resolveNonokaDir(saved string) string {
+	// Keep a working selection across restarts. The standard location is
+	// also the target for a first import when no database exists yet.
+	if hasNonokaDatabase(saved) {
+		return saved
+	}
+	return defaultNonokaKnowledgeDir()
 }
 
 func effectiveNonokaDir() string {
 	localConfigMu.Lock()
 	cfg, err := loadLocalConfigLocked()
 	localConfigMu.Unlock()
-	if err == nil && cfg.NonokaDir != "" {
-		return cfg.NonokaDir
+	if err != nil {
+		return defaultNonokaKnowledgeDir()
 	}
-	return defaultNonokaKnowledgeDir()
+	return resolveNonokaDir(cfg.NonokaDir)
 }
 
 func sha256Hex(data []byte) string {
@@ -470,6 +513,10 @@ func readNonokaState(slotsDir string) (NonokaSlotsState, error) {
 		}
 		return NonokaSlotsState{}, err
 	}
+	return decodeNonokaState(raw)
+}
+
+func decodeNonokaState(raw []byte) (NonokaSlotsState, error) {
 	var st NonokaSlotsState
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return NonokaSlotsState{}, fmt.Errorf("已保存的知识库列表损坏：%w", err)
@@ -748,12 +795,13 @@ func buildNonokaStatus(nonokaDir, slotsDir string) (NonokaStatusView, error) {
 	if info, err := os.Stat(nonokaDir); err == nil && info.IsDir() {
 		dirExists = true
 	}
-	hasLiveDB := false
-	if info, err := os.Stat(filepath.Join(nonokaDir, "knowledge.sqlite")); err == nil && !info.IsDir() {
-		hasLiveDB = true
+	hasLiveDB := hasNonokaDatabase(nonokaDir)
+	if !hasLiveDB {
+		// Hide stale selection labels in the view without changing saved slots.
+		st.Active, st.Previous = "", ""
 	}
 	hasUnsaved := false
-	if hasLiveDB && st.Active != "" {
+	if st.Active != "" {
 		if slot, ok := st.Slots[st.Active]; ok {
 			liveInv, err := checkInventory(nonokaDir, &slot)
 			if err != nil {
@@ -786,10 +834,7 @@ func buildNonokaStatus(nonokaDir, slotsDir string) (NonokaStatusView, error) {
 	for _, name := range names {
 		rec := st.Slots[name]
 		relName, _ := rec.Release["name"].(string)
-		label := rec.Label
-		if label == "" {
-			label = name
-		}
+		label := rec.displayLabel(name)
 		if name == st.Active {
 			activeLabel = label
 		}
@@ -904,6 +949,7 @@ func applyNonokaBundle(nonokaDir, slotsDir string, raw []byte, expectedSHA256, s
 	st.Slots[chosenSlot] = NonokaSlotRecord{
 		Kind:         kind,
 		Label:        label,
+		LocalLabel:   st.Slots[chosenSlot].LocalLabel,
 		Path:         liveDir,
 		BasePath:     baseDir,
 		BundleSHA256: manifest.BundleSHA256,
@@ -1005,30 +1051,58 @@ func (s *shellService) NonokaStatus() (NonokaStatusView, error) {
 	return buildNonokaStatus(effectiveNonokaDir(), defaultNonokaSlotsDir())
 }
 
-func (s *shellService) PickNonokaDir() (LocalConfigView, error) {
-	current := effectiveNonokaDir()
+func (s *shellService) PickNonokaDir() (*NonokaStatusView, error) {
+	current, err := s.NonokaStatus()
+	if err != nil {
+		return nil, err
+	}
+	if current.HasLiveDB {
+		return &current, nil
+	}
+	start := ""
+	if current.DirExists {
+		start = current.NonokaDir
+	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Title:       "选择 Nonoka 知识库文件夹（knowledge）",
-		DefaultPath: current,
+		Title:       "选择包含 knowledge.sqlite 的知识库文件夹",
+		DefaultPath: start,
 		Directory:   true,
 	})
-	if err != nil {
-		return LocalConfigView{}, err
+	if err != nil || len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
+		return nil, err
 	}
-	if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
-		return s.GetLocalConfig()
-	}
+	return selectNonokaDir(filepath.Clean(paths[0]))
+}
+
+func selectNonokaDir(dir string) (*NonokaStatusView, error) {
+	nonokaMu.Lock()
+	defer nonokaMu.Unlock()
 	localConfigMu.Lock()
 	defer localConfigMu.Unlock()
 	cfg, err := loadLocalConfigLocked()
 	if err != nil {
-		cfg = defaultLocalConfig()
+		return nil, err
 	}
-	cfg.NonokaDir = strings.TrimSpace(paths[0])
+	// The standard library may have appeared while the chooser was open.
+	current := resolveNonokaDir(cfg.NonokaDir)
+	if hasNonokaDatabase(current) {
+		dir = current
+	}
+	status, err := buildNonokaStatus(dir, defaultNonokaSlotsDir())
+	if err != nil {
+		return nil, err
+	}
+	if !status.HasLiveDB {
+		return nil, errors.New("未找到有效的 knowledge.sqlite，请选择包含该文件的知识库文件夹")
+	}
+	if dir == current {
+		return &status, nil
+	}
+	cfg.NonokaDir = dir
 	if err := saveLocalConfigLocked(cfg); err != nil {
-		return LocalConfigView{}, fmt.Errorf("保存 Nonoka 路径失败：%w", err)
+		return nil, fmt.Errorf("保存 Nonoka 路径失败：%w", err)
 	}
-	return toLocalConfigView(cfg), nil
+	return &status, nil
 }
 
 // ApplyNonokaRelease downloads the verified Nonoka bundle from the active review

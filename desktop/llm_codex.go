@@ -1,14 +1,17 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 //go:embed codex_merge.toml
@@ -39,7 +42,7 @@ func codexMergeArgs(model string) []string {
 	return append(args, "-")
 }
 
-func codexLoginHome(login string) (string, error) {
+func codexHomePath(login string) (string, error) {
 	// Only the trusted CLI needs its existing login. Keep it outside the
 	// readable workspace and never copy credentials into the task.
 	if login == "" {
@@ -52,7 +55,46 @@ func codexLoginHome(login string) (string, error) {
 		}
 		login = filepath.Join(user, ".codex")
 	}
-	login, err := filepath.Abs(login)
+	return filepath.Abs(login)
+}
+
+// Login status sends no prompt and never starts a merge. Discard both output
+// streams because the CLI can print account details even on success.
+func testCodexLogin(cfg LocalLLMConfig) LLMTestResult {
+	exe, err := findCLIExecutable("codex", cfg.CLIPath)
+	if err != nil {
+		return LLMTestResult{Detail: err.Error()}
+	}
+	login, err := codexHomePath(cfg.CodexHome)
+	if err != nil {
+		return LLMTestResult{Detail: "无法确定 Codex 登录目录", CLIPath: exe}
+	}
+	dir, err := os.MkdirTemp("", "finesub-codex-check-*")
+	if err != nil {
+		return LLMTestResult{Detail: "无法创建检测临时目录", CLIPath: exe}
+	}
+	defer os.RemoveAll(dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := newCLICommand(exe, []string{"login", "status"})
+	cmd.Dir = dir
+	cmd.Env = sanitizedCLIEnv(map[string]string{"CODEX_HOME": login})
+	if err := runCLICommand(ctx, cmd, nil); err != nil {
+		var exitErr *exec.ExitError
+		switch {
+		case ctx.Err() != nil:
+			return LLMTestResult{Detail: "检测 Codex 登录状态超时，请重试", CLIPath: exe}
+		case errors.As(err, &exitErr):
+			return LLMTestResult{Detail: "未能确认 Codex 登录状态，请检查登录目录或运行 codex login", CLIPath: exe}
+		default:
+			return LLMTestResult{Detail: "无法启动 Codex，请检查 CLI 路径", CLIPath: exe}
+		}
+	}
+	return LLMTestResult{OK: true, Detail: "已检测到 Codex 登录信息，汇总时会另行检查隔离配置", CLIPath: exe}
+}
+
+func codexLoginHome(login string) (string, error) {
+	login, err := codexHomePath(login)
 	if err != nil {
 		return "", err
 	}

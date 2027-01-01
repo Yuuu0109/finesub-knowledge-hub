@@ -109,7 +109,13 @@ func runNonokaAdapter(appDir, tmp, operation string, input any) error {
 	if err != nil {
 		return err
 	}
-	args := []string{"-B", "-I", "-X", "utf8", "-c", nonokaImportScript, filepath.Join(appDir, "app-resources")}
+	// An inline script with Windows argument quoting can exceed CreateProcess's
+	// command line limit. Each operation owns a fresh, private working folder.
+	script := filepath.Join(tmp, "nonoka_import.py")
+	if err := os.WriteFile(script, []byte(nonokaImportScript), 0o600); err != nil {
+		return err
+	}
+	args := []string{"-B", "-I", "-X", "utf8", script, filepath.Join(appDir, "app-resources")}
 	code, stdout, _, err := runCommandTree(ctx, python, args, tmp, env, string(data))
 	if err != nil {
 		return fmt.Errorf("启动 Nonoka %s失败：%w", operation, err)

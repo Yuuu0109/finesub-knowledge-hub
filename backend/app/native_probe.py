@@ -1,4 +1,5 @@
 """Run in an isolated interpreter with one pre-checked, operator-installed engine."""
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -107,14 +108,61 @@ def verify_indexes(repo, package_indexes):
             raise ValueError(f'{category} 团队包与原生索引不匹配，请核对名称、别名与类型')
 
 
-def stage(root, documents, proposals, compact_store=False, package_indexes=None):
+def _check_parent(db_path, parent_rev, *, personal=False):
+    # KnowledgeRepo.open can initialize a missing store and migrate old schemas.
+    # Check the supplied copy read-only before either behaviour is possible.
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+        if personal:
+            conn.execute('PRAGMA trusted_schema=OFF')
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+            if (not {'meta', 'nodes', 'node_versions', 'revisions', 'membership_versions'} <= tables
+                    or conn.execute("SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') "
+                                    "OR upper(sql) LIKE 'CREATE VIRTUAL TABLE%'").fetchone()):
+                raise ValueError('个人知识库结构不完整或含有不支持的数据库对象')
+        if (conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone() != ('6',)
+                or conn.execute('SELECT coalesce(max(rev),0) FROM revisions').fetchone() != (parent_rev,)
+                or conn.execute('PRAGMA integrity_check').fetchone() != ('ok',)
+                or conn.execute('PRAGMA foreign_key_check').fetchone()):
+            raise ValueError('上一版原生知识库版本或完整性校验失败')
+
+
+def _check_paths(repo, documents):
+    paths = [s.payload['category'] + '/' + s.payload['surface'] + '.md' for s in repo.subjects()]
+    if len(paths) != len(documents) or set(paths) != set(documents):
+        raise ValueError('原生知识库与发布快照的条目不一致')
+
+
+def _personal_delta(repo, documents, local_sources):
+    from finesub.llm.knowledge.base import _match_normalize
+
+    originals = {s.payload['category'] + '/' + s.payload['surface'] + '.md': s for s in repo.subjects()}
+    if not local_sources.keys() <= originals.keys() or (originals.keys() - local_sources.keys()) & documents.keys():
+        raise ValueError('个人知识库存在未能完整解析的同名条目，请先核对')
+    # The ZIP parser skips hidden files and oversized rows. Missing paths
+    # never imply deletion. Only fold parsed names matching a team title.
+    targets = {(p.split('/')[0], _match_normalize(Path(p).stem)) for p in documents}
+    folded = {}
+    for path in local_sources.keys() - documents.keys():
+        subject = originals[path]
+        if (subject.payload['category'], _match_normalize(subject.payload['surface'])) in targets:
+            folded[path] = {'content': repo.entry_text(subject.local_id), 'kind': subject.payload.get('entry_type')}
+    # Each source path maps to whether the CLI marked it as purely personal.
+    delta = {p: d for p, d in documents.items() if not local_sources.get(p)}
+    expected = (originals.keys() - folded.keys()) | documents.keys()
+    return delta, folded, expected
+
+
+def stage(root, documents, proposals, compact_store=False, package_indexes=None, previous=None, parent_rev=None,
+          local_sources=None):
     from finesub.llm.knowledge.base import _match_normalize, _parse_entry_for_index
     from finesub.text import t2s_converter
-    from finesub.llm.knowledge.node.edit import edit_subject
-    from finesub.llm.knowledge.node.importer import parse_entry_text
     from finesub.llm.knowledge.node.repo import KnowledgeRepo
     from finesub.llm.knowledge.node.schema import SCHEMA_VERSION
     from finesub.llm.knowledge.node.style_migrations import waiting
+    if __package__:
+        from .native_history import apply_documents
+    else:
+        from native_history import apply_documents
 
     if SCHEMA_VERSION != 6:
         raise ValueError('原生 schema 不匹配')
@@ -128,34 +176,24 @@ def stage(root, documents, proposals, compact_store=False, package_indexes=None)
                 token = _match_normalize(value)
                 if token and owners.setdefault(token, path) != path:
                     raise ValueError(f'名称或别名冲突：{owners[token]} 与 {path}，请人工核对')
-    root.mkdir(exist_ok=False)
+    if previous is None and local_sources is None:
+        root.mkdir(exist_ok=False)
+    else:
+        _check_parent(root / 'knowledge.sqlite', parent_rev, personal=local_sources is not None)
     repo = KnowledgeRepo.open(root, auto_import=False)
-    migrations = []
     try:
-        for path, item in sorted(documents.items()):
-            category, filename = path.split('/')
-            content = item['content']
-            parsed = parse_entry_text(Path(filename), content)
-            if filename != parsed.h1 + '.md' or category not in ('common', 'streamer', 'style'):
-                raise ValueError('条目标题或类别不符')
-            if parsed.recategorized_reason:
-                raise ValueError('原生重分类历史不能通过新建条目还原，请单独迁移')
-            apply_proposals(repo, [{'op': 'create_entry', 'category': category, 'entry': parsed.h1,
-                                    'entry_type': (item.get('kind') or '其他') if category == 'common' else '',
-                                    'intro': parsed.intro, 'reason': '团队审核隔离校验'}])
-            subject_id = repo.resolve_in(parsed.h1, category).subject_id
-            for step in range(3):
-                text = content if step < 2 else repo.entry_text(subject_id)
-                subject = repo.store.node(subject_id)
-                edit = edit_subject(repo, subject, text,
-                                    refresh=False, on_invalid='reject')
-                if edit.rejected or edit.staged:
-                    raise ValueError(f'{path}：{edit.rejected or edit.staged}')
-                if step and edit.changed:
-                    raise ValueError(f'{path} 原生回读不一致')
-            if category == 'style' and waiting(repo, subject_id):
-                migrations.append(path)
-        output = {}
+        if local_sources is not None:
+            delta, folded, expected = _personal_delta(repo, documents, local_sources)
+            changes = apply_documents(repo, delta, previous=folded or None, allow_delete=bool(folded))
+            _check_paths(repo, expected)
+        else:
+            if previous is not None:
+                _check_paths(repo, previous)
+            changes = apply_documents(repo, documents, previous=previous, allow_delete=previous is not None)
+            _check_paths(repo, documents)
+        migrations = sorted('style/' + s.payload['surface'] + '.md' for s in repo.subjects('style')
+                            if waiting(repo, s.local_id))
+        output = {'native_changes': changes}
         if proposals is not None:
             from finesub.llm.knowledge.node.proposals import parse_model_proposals
 
@@ -192,6 +230,8 @@ def stage(root, documents, proposals, compact_store=False, package_indexes=None)
 
 if __name__ == '__main__':
     sys.path.insert(0, sys.argv[1])
+    # -I omits the trusted application directory as well as the working directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         payload = json.load(sys.stdin)
         if 'entries' in payload:

@@ -1,4 +1,5 @@
 import { request } from "./transport";
+import { redactDefaultServer } from "./server";
 export type User = {
   id: string;
   username: string;
@@ -6,7 +7,6 @@ export type User = {
   role: "admin" | "member";
   is_super_admin?: boolean;
   active: boolean;
-  passcode_member?: boolean;
 };
 export type TeamInfo = {
   id: string;
@@ -15,10 +15,22 @@ export type TeamInfo = {
   profile?: string;
   latest_release?: string | null;
   active?: boolean;
-  access_configured?: boolean;
+  can_manage?: boolean;
   admin_ids?: string[];
   current?: boolean;
 };
+export type Identity = {
+  user: User;
+  csrf: string;
+  account: true;
+  team: TeamInfo | null;
+  teams: TeamInfo[];
+};
+export type AccountInput = { username: string; password: string; name: string };
+type Credentials = Pick<AccountInput, "username" | "password">;
+export type LoginInput =
+  | { mode: "account" | "admin"; credentials: Credentials }
+  | { mode: "register"; credentials: Credentials & { invite: string } };
 export type MergeSession = {
   id: string;
   team_id: string;
@@ -68,6 +80,16 @@ export type MergeUnit = {
   status: string;
   committed_revision_id?: string | null;
 };
+export type PushSummary = {
+  nodes: number;
+  items: number;
+  claims: number;
+  misheard_count: number;
+  links_count: number;
+  labels: Record<number, string>;
+  misheard: { node: number; value: string }[];
+  links: { source: number; rel: "see_also" | "supersedes" | "part_of"; target: number }[];
+};
 export type Entry = {
   id: string;
   entry_id: string;
@@ -90,6 +112,7 @@ export type Entry = {
   current_revision?: string;
   batch_id?: string;
   group_id?: string;
+  push_summary?: PushSummary;
 };
 export type RecordItem = {
   id: string;
@@ -125,7 +148,7 @@ export type Detail = {
   comparison: { kind: "previous" | "published"; number: number | null; id: string | null };
   related: Entry[];
 };
-export type ReleaseCandidate = Entry & { blockers: string[]; related: Entry[] };
+export type ReleaseCandidate = Entry & { blockers: string[]; related: Entry[]; structured_push?: boolean };
 export type Batch = {
   id: string;
   name: string;
@@ -181,6 +204,11 @@ export type Notice = {
   created_at: string;
 };
 export let csrf = "";
+let sessionRequests = new AbortController();
+export function cancelSessionRequests() {
+  sessionRequests.abort(new DOMException("", "AbortError"));
+  sessionRequests = new AbortController();
+}
 export const setCsrf = (token: string) => {
   csrf = token;
 };
@@ -194,12 +222,12 @@ export async function apiResponse(
   if (options.body && !(options.body instanceof FormData))
     headers["Content-Type"] = "application/json";
   if (csrf) headers["X-CSRF-Token"] = csrf;
-  const result = await request(path, {
-    ...options,
-    headers,
-  });
+  const session = sessionRequests.signal;
+  const signal = AbortSignal.any([session, options.signal ?? AbortSignal.timeout(120_000)]);
+  const result = await request(path, { ...options, headers, signal }).finally(() => session.throwIfAborted());
   if (!result.ok) {
     const body = await result.json().catch(() => ({}));
+    session.throwIfAborted();
     const detail =
       typeof body.detail === "string"
         ? body.detail
@@ -208,25 +236,34 @@ export async function apiResponse(
               .map((x: any) => `${x.loc?.slice(1).join(".")}: ${x.msg}`)
               .join("；")
           : "请求失败，请稍后重试";
-    if (
-      (result.status === 401 &&
-        !["/auth/login", "/auth/enter"].includes(path)) ||
-      (result.status === 403 &&
-        typeof detail === "string" &&
-        detail.startsWith("会话校验失败"))
-    )
-      window.dispatchEvent(new Event("session-expired"));
-    const error = new Error(detail) as Error & { status?: number };
+    if (!["/auth/login", "/auth/register", "/auth/sign-in"].includes(path)) {
+      if (result.status === 401 || (result.status === 403 && detail.startsWith("会话校验失败")))
+        window.dispatchEvent(new Event("session-expired"));
+      else if (result.status === 403 || result.status === 409)
+        window.dispatchEvent(new Event("session-check"));
+    }
+    // Keep the same wording when a previously deployed server reports an invite error.
+    const message = path === "/auth/register" || path === "/auth/join"
+      ? detail.replace(/^邀请码/, "团队口令")
+      : detail;
+    const error = new Error(redactDefaultServer(message)) as Error & { status?: number };
     error.status = result.status;
     throw error;
   }
   return result;
 }
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
-  return (await apiResponse(path, options)).json();
+  // MyGo can complete a request after an abort, including while decoding its body.
+  const session = sessionRequests.signal;
+  const response = await apiResponse(path, options);
+  return response.json().finally(() => session.throwIfAborted());
 }
 export const post = <T = any>(path: string, data: unknown = {}) =>
   api<T>(path, { method: "POST", body: JSON.stringify(data) });
+export function roleLabel(user: User) {
+  if (user.role !== "admin") return "普通成员";
+  return user.is_super_admin ? "超级管理员" : "团队管理员";
+}
 export const labels: Record<string, string> = {
   pending: "待确认",
   approved: "已通过",

@@ -32,7 +32,7 @@ const tabs = computed(() => [
 
 <template>
   <section class="ingest-hub">
-    <nav v-if="tabs.length > 1" class="hub-tabs" aria-label="整理与合并方式">
+    <nav v-if="tabs.length > 1" class="queue-tabs hub-tabs" aria-label="整理与合并方式">
       <button
         v-for="t in tabs"
         :key="t.id"
@@ -51,27 +51,8 @@ const tabs = computed(() => [
 
 <style scoped>
 .hub-tabs {
-  display: flex;
-  gap: 6px;
   margin-bottom: 18px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--line-1);
-}
-.hub-tabs button {
-  padding: 8px 16px;
-  border: 1px solid transparent;
-  border-radius: var(--r-md);
-  background: transparent;
-  color: var(--ink-2);
-  font-weight: 500;
-}
-.hub-tabs button:hover:not(.active) {
-  background: var(--surface-3);
-  color: var(--ink-1);
-}
-.hub-tabs button.active {
-  background: var(--brand-50);
-  color: var(--brand-700);
-  border-color: var(--brand-200);
 }
 </style>

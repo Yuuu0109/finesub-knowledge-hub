@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { api, post, labels, type Entry, type Detail } from "../api";
 import { useApp } from "../context";
 import Comparison from "../components/Comparison.vue";
+import StructuredPushSummary from "../components/StructuredPushSummary.vue";
 import Modal from "../components/Modal.vue";
 import Icon from "../components/Icon.vue";
 
@@ -35,15 +36,16 @@ const returning = ref<string>(""),
   returnReason = ref("");
 const selected = ref<string[]>([]);
 
-const canSelect = (r: Row) => !r.errors.length && !r.risks.includes("发布基线冲突");
+const canApprove = (r: Row) => !r.errors.length && !r.risks.includes("发布基线冲突");
+const canSelect = (r: Row) => canApprove(r) && !r.risks.length;
 const selectable = computed(() => data.value.items.filter(canSelect));
 const chosen = computed(() =>
   selectable.value.filter((r) => selected.value.includes(r.id)),
 );
 const filters = computed(() => [
   { id: "all", label: "全部", count: data.value.total },
-  { id: "risk", label: "有提示", count: data.value.risk },
-  { id: "normal", label: "无提示", count: data.value.total - data.value.risk },
+  { id: "risk", label: "需逐项确认", count: data.value.risk },
+  { id: "normal", label: "可批量通过", count: data.value.total - data.value.risk },
 ]);
 const target = (row: Row) => ({ id: row.id, stamp: row.stamp });
 
@@ -86,7 +88,7 @@ function filter(id: string, p = 1) {
 function quickDecide(row: Row, action: "approved" | "needs_changes", reason = "") {
   run(async () => {
     await post("/quick/final", { ...target(row), action, reason });
-    toast(action === "approved" ? "已通过" : "已退回");
+    toast(action === "approved" ? "已通过，待发布" : "已退回");
     await reload();
   });
 }
@@ -115,7 +117,7 @@ function saveEdit() {
       content: draft.value,
     });
     editing.value = null;
-    toast("已修改并通过");
+    toast("已修改并通过，待发布");
     await reload();
   });
 }
@@ -125,15 +127,15 @@ function bulkApprove(publishNow: boolean) {
   run(async () => {
     const res = await post<{ approved: number; release_id?: string | null }>("/quick/bulk", {
       items: chosen.value.map(target),
-      allow_risks: true,
+      allow_risks: false,
       publish: publishNow,
     });
     if (publishNow && res.release_id) {
-      toast(`已通过 ${res.approved} 项并创建发布`);
+      toast(`已通过 ${res.approved} 项，已创建发布任务`);
       go("releases");
       return;
     }
-    toast(`已批量通过 ${res.approved} 项`);
+    toast(`已通过 ${res.approved} 项，待发布`);
     await reload();
   });
 }
@@ -154,7 +156,7 @@ onMounted(() => run(reload));
       </div>
     </div>
 
-    <nav aria-label="筛选待审项" class="filters">
+    <nav aria-label="筛选待审项" class="queue-tabs filters">
       <button
         v-for="f in filters"
         :key="f.id"
@@ -188,7 +190,7 @@ onMounted(() => run(reload));
               chosen.length === selectable.length ? [] : selectable.map((r) => r.id)
           "
         />
-        全选本页（{{ chosen.length }}/{{ selectable.length }}）
+        {{ data.items.length === selectable.length ? "全选本页" : "全选本页可批量通过项" }}（{{ chosen.length }}/{{ selectable.length }}）
       </label>
       <div class="tools">
         <button
@@ -232,6 +234,7 @@ onMounted(() => run(reload));
         <span v-for="risk in r.risks" :key="risk" class="badge needs_changes">{{ risk }}</span>
       </div>
       <p v-for="err in r.errors" :key="err" class="form-error">{{ err }}</p>
+      <StructuredPushSummary v-if="r.push_summary" :summary="r.push_summary" />
 
       <Comparison
         v-for="row in r.rows.slice(0, 4)"
@@ -292,7 +295,7 @@ onMounted(() => run(reload));
           </button>
           <button
             class="button primary"
-            :disabled="busy || !!error || !canSelect(r)"
+            :disabled="busy || !!error || !canApprove(r)"
             @click="quickDecide(r, 'approved')"
           >
             通过
@@ -312,6 +315,9 @@ onMounted(() => run(reload));
     </div>
 
     <Modal v-if="editing" :busy="busy" :title="editing.title" @close="editing = null">
+      <p v-if="editing.push_summary" class="callout">
+        修改正文会生成新修订，不继承原投稿的误听词、内部关系和发布回执。
+      </p>
       <textarea v-model="draft" rows="15" aria-label="修改正文" />
       <input
         v-model="editReason"
@@ -338,7 +344,6 @@ onMounted(() => run(reload));
 }
 .tools,
 .subject,
-.filters,
 .tags,
 header,
 footer,
@@ -355,29 +360,6 @@ footer,
 .bar {
   justify-content: space-between;
 }
-.filters {
-  margin-bottom: 16px;
-  gap: 5px;
-}
-.filters button {
-  padding: 9px 14px;
-  border: 1px solid transparent;
-  border-radius: var(--r-md);
-  background: transparent;
-  color: var(--ink-2);
-}
-.filters button:hover:not(:disabled):not([aria-pressed="true"]) {
-  background: var(--surface-3);
-  color: var(--ink-1);
-}
-.filters button[aria-pressed="true"] {
-  background: var(--brand-50);
-  color: var(--brand-700);
-  border-color: var(--brand-200);
-}
-.filters b {
-  margin-left: 5px;
-}
 .bar {
   position: sticky;
   top: var(--topbar-h);
@@ -390,13 +372,13 @@ footer,
   padding: 18px 20px;
 }
 .task h2 {
-  font-size: 18px;
+  font-size: var(--text-emphasis);
   line-height: 1.45;
 }
 .source,
 small {
   color: var(--ink-3);
-  font-size: 13px;
+  font-size: var(--text-sm);
   line-height: 1.6;
   white-space: pre-line;
 }
@@ -430,28 +412,8 @@ footer,
   padding: 48px 20px;
   text-align: center;
 }
-summary {
-  cursor: pointer;
-  padding: 6px 0;
-  color: var(--brand-700);
-}
 textarea {
   width: 100%;
   margin: 10px 0;
-}
-@media (max-width: 620px) {
-  .filters button {
-    padding: 9px 8px;
-  }
-  .task {
-    padding: 14px;
-  }
-  footer .tools {
-    width: 100%;
-    justify-content: flex-end;
-  }
-  .bar {
-    top: 58px;
-  }
 }
 </style>

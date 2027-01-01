@@ -37,6 +37,8 @@ type sourceDocuments struct {
 	Documents       []sourceDocument
 	SkippedSubjects int
 	SkippedNodes    int
+	History         *LocalHistory
+	snapshot        []byte // frozen for the local merge only, never serialized
 	releaseZIP      []byte // preserve existing release indices and profile when installing unchanged
 }
 

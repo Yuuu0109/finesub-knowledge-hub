@@ -12,6 +12,9 @@ on:
     paths:
       - 'frontend/**'
       - 'desktop/**'
+      - 'backend/app/**'
+      - 'backend/go.mod'
+      - 'backend/merge_assets.go'
       - 'scripts/**desktop*'
       - 'scripts/embed_frontend.mjs'
       - 'scripts/release_config.mjs'
@@ -22,6 +25,9 @@ on:
     paths:
       - 'frontend/**'
       - 'desktop/**'
+      - 'backend/app/**'
+      - 'backend/go.mod'
+      - 'backend/merge_assets.go'
       - 'scripts/**desktop*'
       - 'scripts/embed_frontend.mjs'
       - 'scripts/release_config.mjs'
