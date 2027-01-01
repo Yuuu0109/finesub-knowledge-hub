@@ -41,16 +41,15 @@ func (a *nativeApp) viewReleases(c *ui.Context) {
 				})
 			}
 		}
-		bar(c, func() {
+		ui.Row(c).FillWidth().Gap(10).Children(func() {
 			title := r.local.ActiveLabel
 			if title == "" {
 				title = "未找到知识库"
 			}
-			muted(c, "本机 Nonoka · "+title)
+			ui.Text(c, "本机 Nonoka · "+title).FontSize(13).TextColor(c.Theme().TextMuted).Grow(1).SingleLine().Tooltip(title)
 			if r.local.HasUnsavedEdits {
-				ui.Text(c, "有未同步改动").TextColor(c.Theme().Warning)
+				localTag(c, "有未同步改动", true)
 			}
-			ui.Spacer(c)
 			for _, s := range r.local.Slots {
 				if s.Name == "personal" && !s.Active && action(c, "切回个人库") {
 					a.applyRelease(nil)
@@ -105,12 +104,7 @@ func (a *nativeApp) releaseActions(c *ui.Context, item object, latest bool) {
 			if yes(report, "nonoka_ready") && action(c, "下载 Nonoka 包") {
 				a.downloadRelease(item, true)
 			}
-		})
-		if block != "" {
-			muted(c, block)
-		}
-		if a.admin() && !latest {
-			bar(c, func() {
+			if a.admin() && !latest {
 				if action(c, "下载归档") {
 					api, id, svc := a.api, str(item, "id"), a.svc
 					a.run("正在下载归档", func() error {
@@ -125,7 +119,10 @@ func (a *nativeApp) releaseActions(c *ui.Context, item object, latest bool) {
 				if !yes(item, "current") && ui.Button(c, "回退到此版本").Disabled(r.processing() || r.problem != "").Clicked() {
 					a.startPublish(item)
 				}
-			})
+			}
+		})
+		if block != "" {
+			muted(c, block)
 		}
 	}
 	if a.admin() && str(item, "status") == "failed" && str(item, "job_id") != "" && action(c, "重试生成") {
@@ -136,10 +133,11 @@ func (a *nativeApp) releaseActions(c *ui.Context, item object, latest bool) {
 func (a *nativeApp) releaseHistory(c *ui.Context, item object) {
 	r := &a.releases
 	report, id := obj(item, "report"), str(item, "id")
-	bar(c, func() {
-		heading(c, str(item, "name"))
+	ui.Row(c).FillWidth().Gap(10).Children(func() {
+		name := str(item, "name")
+		ui.Text(c, name).FontSize(16).FontWeight(600).MaxLines(2).Shrink(1).Tooltip(name)
 		if yes(item, "current") {
-			ui.Text(c, "当前正式版本").TextColor(c.Theme().Success)
+			localTag(c, "当前正式版本", false)
 		} else {
 			muted(c, label(str(item, "status")))
 		}
@@ -156,7 +154,11 @@ func (a *nativeApp) releaseHistory(c *ui.Context, item object) {
 			}
 		}
 	})
-	muted(c, fmt.Sprintf("%s · %d 条知识 · %d 项变更", localTimestamp(str(item, "created_at")), num(item, "count"), len(rows(report, "delta"))))
+	meta := fmt.Sprintf("%d 条知识 · %d 项变更", num(item, "count"), len(rows(report, "delta")))
+	if date := localTimestamp(str(item, "created_at")); date != "" {
+		meta = date + " · " + meta
+	}
+	muted(c, meta)
 	if notes := str(item, "notes"); notes != "" {
 		paragraph(c, notes)
 	}
@@ -206,40 +208,55 @@ func (a *nativeApp) viewCandidates(c *ui.Context) {
 		if len(r.candidates) == 0 && action(c, "前往审核") {
 			a.goTo("entries", "pending")
 		}
-		for _, item := range r.candidates {
-			id, group := str(item, "id"), str(item, "group_id")
-			reasons := releaseReasons(item, "blockers")
-			checked := r.selected[id]
-			bar(c.Key(id), func() {
-				if ui.Checkbox(c, &checked, str(item, "title")).Disabled(len(reasons) > 0).Changed() {
-					r.selectGroup(item, checked)
-				}
-				muted(c, fmt.Sprintf("%s · v%d", label(str(item, "category")), num(item, "number")))
-				if group != "" {
-					muted(c, "关联变更组")
-				}
-				if str(item, "operation") == "delete" {
-					ui.Text(c, "拟删除").TextColor(c.Theme().Danger)
-				}
-				if summary := obj(item, "push_summary"); summary != nil {
-					muted(c, fmt.Sprintf("结构化投稿 · %d 项 · %d 个误听词 · %d 条关联", num(summary, "items"), num(summary, "misheard_count"), num(summary, "links_count")))
-				}
-			})
-			if len(reasons) > 0 {
-				ui.Text(c, strings.Join(reasons, "、")).TextColor(c.Theme().Warning)
-				bar(c, func() {
-					query := "group_id=" + url.QueryEscape(group)
-					if action(c, "处理此项") {
-						a.goTo("review", str(item, "entry_id"), query)
-					}
-					for _, link := range rows(item, "related") {
-						if str(link, "status") != "approved" && action(c, "审核 "+str(link, "title")) {
-							a.goTo("review", str(link, "entry_id"), query)
+		ui.Column(c).FillWidth().Dividers(1, rule).Gap(1).Children(func() {
+			for _, item := range r.candidates {
+				id, group := str(item, "id"), str(item, "group_id")
+				reasons := releaseReasons(item, "blockers")
+				checked := r.selected[id]
+				ui.Column(c.Key(id)).FillWidth().Gap(6).Padding(8, 0).Children(func() {
+					ui.Row(c).FillWidth().Gap(12).Children(func() {
+						title := str(item, "title")
+						if ui.Checkbox(c, &checked, title).Grow(1).Tooltip(title).Disabled(len(reasons) > 0).Changed() {
+							r.selectGroup(item, checked)
 						}
+						var details []string
+						if category := str(item, "category"); category != "" {
+							details = append(details, label(category))
+						}
+						if n := num(item, "number"); n > 0 {
+							details = append(details, fmt.Sprintf("v%d", n))
+						}
+						if group != "" {
+							details = append(details, "关联变更组")
+						}
+						if len(details) > 0 {
+							muted(c, strings.Join(details, " · "))
+						}
+						if str(item, "operation") == "delete" {
+							ui.Text(c, "拟删除").TextColor(c.Theme().Danger)
+						}
+					})
+					if summary := obj(item, "push_summary"); summary != nil {
+						muted(c, fmt.Sprintf("结构化投稿 · %d 项 · %d 个误听词 · %d 条关联", num(summary, "items"), num(summary, "misheard_count"), num(summary, "links_count")))
+					}
+					if len(reasons) > 0 {
+						bar(c, func() {
+							ui.Text(c, strings.Join(reasons, "、")).Grow(1).MinWidth(150).TextColor(c.Theme().Warning)
+							query := "group_id=" + url.QueryEscape(group)
+							if action(c, "处理此项") {
+								a.goTo("review", str(item, "entry_id"), query)
+							}
+							for _, link := range rows(item, "related") {
+								title := "审核 " + str(link, "title")
+								if str(link, "status") != "approved" && ui.Button(c, title).MaxWidth(230).Tooltip(title).Clicked() {
+									a.goTo("review", str(link, "entry_id"), query)
+								}
+							}
+						})
 					}
 				})
 			}
-		}
+		})
 	})
 }
 

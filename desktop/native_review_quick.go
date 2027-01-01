@@ -47,7 +47,7 @@ func reviewPair(c *ui.Context, row reviewChange) {
 		kind = "新增"
 	}
 	ui.Column(c).Gap(6).Children(func() {
-		ui.Text(c, row.Section+" · "+kind).Bold()
+		ui.Text(c, reviewMeta(row.Section, kind)).Bold()
 		ui.Row(c).Gap(10).AlignItems(ui.Stretch).Children(func() {
 			if row.Before != "" {
 				ui.Column(c).Grow(1).Basis(0).Gap(6).Radius(8).Padding(12).Background(ui.Hex("#f2f4f5")).Children(func() {
@@ -164,6 +164,9 @@ func (a *nativeApp) reviewDeckView(c *ui.Context) {
 			heading(c, "快速审核")
 			muted(c, fmt.Sprintf("已答 %d / %d", deck.Done, deck.Total))
 			ui.Spacer(c)
+			if ui.Button(c, "撤回上一题   Z").Disabled(disabled || deck.Previous == nil).Clicked() {
+				a.undoReview()
+			}
 			if action(c, "返回团队库") {
 				a.goTo("entries")
 			}
@@ -176,20 +179,21 @@ func (a *nativeApp) reviewDeckView(c *ui.Context) {
 		typing := false
 		if len(deck.Items) > 0 {
 			card := deck.Items[0]
-			ui.Scroll(c.Key(card.ID + "/" + card.Part)).Grow(1).Gap(10).Children(func() {
+			ui.Scroll(c.Key(card.ID + "/" + card.Part)).Shrink(1).MinHeight(100).Children(func() {
 				reviewPaper(c).Children(func() {
 					topic := card.Topic
 					if topic == "" {
 						topic = label(card.Category)
 					}
-					bar(c, func() {
-						muted(c, fmt.Sprintf("%s · 第 %d 版", topic, card.Number))
-						ui.Spacer(c)
+					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+						ui.Column(c).Grow(1).Shrink(1).Gap(4).Children(func() {
+							reviewCaption(c, reviewMeta(topic, card.versionLabel()))
+							ui.Text(c, card.Title).FontSize(17).Bold().MaxLines(2).Tooltip(card.Title)
+						})
 						if action(c, "查看全文") {
 							a.goTo("review", card.EntryID)
 						}
 					})
-					heading(c, card.Title)
 					if card.Context != "" {
 						muted(c, card.Context)
 					}
@@ -228,10 +232,10 @@ func (a *nativeApp) reviewDeckView(c *ui.Context) {
 				field := ui.TextInput(c, &deck.reason).Label("原因或修改建议").Placeholder("也可以直接写建议（选填）")
 				typing = field.Focused() || field.Composing()
 			}
-			bar(c, func() {
+			ui.Row(c).Gap(8).Children(func() {
 				for i, choice := range []string{"ok", "issue", "unsure"} {
 					title := fmt.Sprintf("%s   %d", reviewChoice(choice), i+1)
-					if ui.Button(c, title).Grow(1).Height(44).Disabled(disabled).Clicked() {
+					if ui.Button(c, title).Grow(1).Basis(0).Height(44).Disabled(disabled).Clicked() {
 						a.answerReview(choice)
 					}
 				}
@@ -244,9 +248,6 @@ func (a *nativeApp) reviewDeckView(c *ui.Context) {
 			if action(c, "发布版本") {
 				a.goTo("releases")
 			}
-		}
-		if ui.Button(c, "撤回上一题   Z").Disabled(disabled || deck.Previous == nil).Clicked() {
-			a.undoReview()
 		}
 		if !disabled && !typing && !a.searchFocused && a.dialog.yes == nil {
 			switch {
@@ -443,7 +444,7 @@ func (a *nativeApp) triageView(c *ui.Context) {
 	r := &a.review
 	t := &r.triage
 	if row := t.editing; row != nil {
-		heading(c, row.Title)
+		ui.Text(c, row.Title).Bold().FontSize(18).MaxLines(2).Tooltip(row.Title)
 		if row.Push != nil {
 			ui.Text(c, reviewPushWarning).TextColor(c.Theme().Danger)
 		}
@@ -452,6 +453,7 @@ func (a *nativeApp) triageView(c *ui.Context) {
 		}
 		ui.TextInput(c, &t.reason).Disabled(a.busy != "").Placeholder("修改备注（选填）")
 		bar(c, func() {
+			ui.Spacer(c)
 			if ui.Button(c, "取消").Disabled(a.busy != "").Clicked() {
 				cancel := func() {
 					if a.clearReviewEdit() {
@@ -474,11 +476,12 @@ func (a *nativeApp) triageView(c *ui.Context) {
 	}
 	bar(c, func() {
 		heading(c, "待审核")
-		if action(c, "刷新") {
-			a.loadTriage(t.scope, t.page)
-		}
+		ui.Spacer(c)
 		if action(c, "返回团队库") {
 			a.goTo("entries")
+		}
+		if action(c, "刷新") {
+			a.loadTriage(t.scope, t.page)
 		}
 		if action(c, "整理与合并") {
 			a.goTo("contribute")
@@ -490,10 +493,13 @@ func (a *nativeApp) triageView(c *ui.Context) {
 	bar(c, func() {
 		scopes := []string{"all", "risk", "normal"}
 		scope := max(0, slices.Index(scopes, t.scope))
-		if ui.Segmented(c, &scope, fmt.Sprintf("全部 %d", t.Total), fmt.Sprintf("需逐项确认 %d", t.Risk), fmt.Sprintf("可批量通过 %d", t.Total-t.Risk)).Changed() {
-			a.loadTriage(scopes[scope], 1)
+		for i, title := range []string{fmt.Sprintf("全部 %d", t.Total), fmt.Sprintf("需逐项确认 %d", t.Risk), fmt.Sprintf("可批量通过 %d", t.Total-t.Risk)} {
+			if sectionTab(c, title, i == scope) {
+				a.loadTriage(scopes[i], 1)
+			}
 		}
 		if t.Count > 20 {
+			ui.Spacer(c)
 			if ui.Button(c, "上一页").Disabled(t.page <= 1).Clicked() {
 				a.loadTriage(t.scope, t.page-1)
 			}
@@ -513,6 +519,7 @@ func (a *nativeApp) triageView(c *ui.Context) {
 					row.selected = checked && row.selectable()
 				}
 			}
+			ui.Spacer(c)
 			if ui.Button(c, "批量通过").Disabled(disabled || len(items) == 0).Clicked() {
 				a.bulkTriage(false)
 			}
@@ -524,17 +531,17 @@ func (a *nativeApp) triageView(c *ui.Context) {
 	if len(t.Items) == 0 && !disabled {
 		muted(c, "暂无待审核内容")
 	}
-	ui.Scroll(c.Key(fmt.Sprint(t.scope, t.page))).Grow(1).Gap(12).Children(func() {
+	ui.Scroll(c.Key(fmt.Sprint(t.scope, t.page))).Grow(1).Gap(12).Padding(0, 8, 0, 0).Children(func() {
 		for i := range t.Items {
 			row := &t.Items[i]
 			ui.Column(c.Key(row.ID)).Disabled(disabled).Children(func() {
 				card(c, func() {
-					bar(c, func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						if row.selectable() {
 							ui.Checkbox(c, &row.selected, "").Label("选择 " + row.Title)
 						}
-						ui.Text(c, row.Title).Bold().FontSize(17).Grow(1)
-						muted(c, fmt.Sprintf("%s · v%d", label(row.Category), row.Number))
+						ui.Text(c, row.Title).Bold().FontSize(17).Grow(1).Shrink(1).MaxLines(2).Tooltip(row.Title)
+						reviewCaption(c, reviewMeta(label(row.Category), row.versionLabel()))
 						if row.Operation == "delete" {
 							ui.Text(c, "拟删除").TextColor(c.Theme().Danger)
 						}
@@ -571,7 +578,7 @@ func (a *nativeApp) triageView(c *ui.Context) {
 								break
 							}
 						}
-						paragraph(c, section+" · "+reviewChoice(v.Choice)+" "+v.Reason)
+						paragraph(c, reviewMeta(section, reviewChoice(v.Choice)+" "+v.Reason))
 					}
 					if t.returning == row.ID {
 						bar(c, func() {
@@ -586,7 +593,10 @@ func (a *nativeApp) triageView(c *ui.Context) {
 						})
 					}
 					bar(c, func() {
-						muted(c, fmt.Sprintf("反馈 · 正确 %d / 有问题 %d / 不确定 %d", row.OK, row.Issue, row.Unsure))
+						if row.OK+row.Issue+row.Unsure > 0 {
+							muted(c, fmt.Sprintf("反馈 · 正确 %d / 有问题 %d / 不确定 %d", row.OK, row.Issue, row.Unsure))
+						}
+						ui.Spacer(c)
 						if action(c, "退回") {
 							t.returning = row.ID
 							t.reason = ""

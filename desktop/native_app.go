@@ -80,7 +80,7 @@ func (a *nativeApp) start() {
 				return
 			case <-work.C:
 				a.update(func() {
-					if a.busy != "" || a.dialog.yes != nil || a.local.panel != "" {
+					if a.busy != "" || a.dialog.yes != nil || a.local.panel != "" || a.account.loginOpen {
 						return
 					}
 					a.resumePage()
@@ -94,7 +94,7 @@ func (a *nativeApp) start() {
 				})
 			case <-notices.C:
 				a.update(func() {
-					if a.user != nil && a.busy == "" {
+					if a.user != nil && a.busy == "" && !a.account.loginOpen {
 						a.pollNotices()
 					}
 				})
@@ -221,14 +221,14 @@ func (a *nativeApp) canLeave() bool {
 
 var routeTitles = map[string]string{
 	"local": "我的知识库", "local/edit": "编辑知识库", "config": "本机配置",
-	"login": "登录", "account": "账号设置", "teams": "我的团队", "notices": "通知", "settings": "管理设置",
+	"account": "账号设置", "teams": "我的团队", "notices": "通知", "settings": "管理设置",
 	"entries": "团队知识库", "mine": "我的记录", "streamer": "主播档案", "quick": "改动审核", "review": "词条详情",
 	"contribute": "整理与合并", "merge": "整理与合并", "imports": "整理与合并", "releases": "共享与同步",
 }
 
 func (a *nativeApp) canOpen(route string) bool {
 	switch route {
-	case "local", "local/edit", "config", "login":
+	case "local", "local/edit", "config":
 		return true
 	case "account", "teams":
 		return a.user != nil
@@ -242,6 +242,9 @@ func (a *nativeApp) goTo(route string, args ...string) {
 	if !a.canLeave() {
 		return
 	}
+	if a.account.loginOpen {
+		a.closeLogin()
+	}
 	a.review.cancelRead()
 	switch route {
 	case "dashboard":
@@ -254,7 +257,7 @@ func (a *nativeApp) goTo(route string, args ...string) {
 		args = nil
 	}
 	switch a.route {
-	case "login", "account", "settings", "teams":
+	case "account", "settings", "teams":
 		a.clearAccountForms()
 	case "contribute", "merge", "imports":
 		a.leaveIngest()

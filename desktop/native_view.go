@@ -3,7 +3,9 @@ package main
 import (
 	"embed"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -54,10 +56,43 @@ func bar(c *ui.Context, children func()) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(children)
 }
 func card(c *ui.Context, children func()) {
-	ui.Column(c).FillWidth().Padding(16).Gap(10).Radius(12).Background(paper).Border(1, rule).Children(children)
+	ui.Column(c).FillWidth().Padding(16).Gap(10).Radius(10).Background(paper).Border(1, rule).Children(children)
 }
 func page(c *ui.Context, children func()) {
-	ui.Scroll(c).FillWidth().Grow(1).Gap(14).Padding(1, 8, 10, 1).Children(children)
+	ui.Scroll(c).FillWidth().Grow(1).Gap(14).Padding(1, 8, 10, 0).Children(children)
+}
+
+// Share the actual shell dimensions with split panes and responsive toolbars.
+func shellSize(c *ui.Context) (sidebar, inset float32) {
+	w, _ := c.Size()
+	switch {
+	case w < 1000:
+		return 184, 16
+	case w < 1160:
+		return 196, 20
+	default:
+		return 208, 24
+	}
+}
+
+func contentWidth(c *ui.Context) float32 {
+	w, _ := c.Size()
+	sidebar, inset := shellSize(c)
+	return max(0, w-sidebar-2*inset)
+}
+
+func sectionTab(c *ui.Context, title string, selected bool) bool {
+	b := flatButton(c, title).Height(34).Padding(0, 12)
+	if selected {
+		b.Background(paper).Border(1, rule).TextColor(c.Theme().Accent)
+	}
+	b.Children(func() {
+		text := ui.Text(c, title).SingleLine()
+		if selected {
+			text.FontWeight(600)
+		}
+	})
+	return b.Clicked() && !selected
 }
 
 func flatButton(c *ui.Context, title string) ui.Element {
@@ -68,10 +103,13 @@ func flatButton(c *ui.Context, title string) ui.Element {
 	return b
 }
 func (a *nativeApp) titleBar(c *ui.Context) {
-	ui.Row(c).Height(42).FillWidth().AlignItems(ui.Center).Background(sidebarColor).Children(func() {
-		ui.Row(c).Grow(1).Height(42).Padding(0, 18).AlignItems(ui.Center).DragWindow().Children(func() {
+	_, inset := shellSize(c)
+	ui.Row(c).Height(42).Shrink(0).FillWidth().AlignItems(ui.Center).Background(sidebarColor).Children(func() {
+		ui.Row(c).Grow(1).MinWidth(0).Height(42).Padding(0, inset).AlignItems(ui.Center).Gap(8).DragWindow().Children(func() {
 			if a.team != nil {
-				muted(c, "已连接  ·  "+str(a.team, "name"))
+				name := str(a.team, "name")
+				ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(c.Theme().Success)
+				ui.Text(c, "已连接  ·  "+name).FontSize(13).TextColor(c.Theme().TextMuted).SingleLine().Shrink(1).Tooltip(name)
 			}
 		})
 		if a.updates.info != nil || a.updates.installing {
@@ -83,6 +121,7 @@ func (a *nativeApp) titleBar(c *ui.Context) {
 			symbol(c, "sliders-horizontal", 16)
 			ui.Text(c, "本机配置").FontSize(13)
 		}).OnClick(a.openLocalConfig)
+		ui.Box(c).Width(1).Height(16).Background(c.Theme().Border).Margin(0, 6)
 		maxed := a.win != nil && a.win.IsMaximized()
 		controls := []struct{ title, icon string }{{"最小化", "minus"}, {"最大化", "square"}, {"关闭窗口", "x"}}
 		if maxed {
@@ -126,13 +165,16 @@ func activeSection(route string) string {
 	return route
 }
 func (a *nativeApp) nav(c *ui.Context, route, icon, title string) {
-	b := flatButton(c.Key(route), title).FillWidth().Height(44).Padding(0, 13)
+	b := flatButton(c.Key(route), title).Justify(ui.Start).FillWidth().Height(44).Padding(0, 14).Gap(11)
+	if route == "teams" {
+		b.Tooltip(title)
+	}
 	selected := activeSection(a.route) == route
 	if selected {
-		b.Background(paper).TextColor(c.Theme().Accent)
+		b.Background(paper).Border(1, rule).TextColor(c.Theme().Accent)
 	}
 	b.Children(func() {
-		symbol(c, icon, 19)
+		ui.Box(c).Size(19, 20).Center().Shrink(0).Children(func() { symbol(c, icon, 19) })
 		t := ui.Text(c, title).SingleLine().Shrink(1)
 		if selected {
 			t.FontWeight(600)
@@ -141,134 +183,165 @@ func (a *nativeApp) nav(c *ui.Context, route, icon, title string) {
 }
 
 func (a *nativeApp) sidebar(c *ui.Context) {
-	w, _ := c.Size()
-	width := float32(216)
-	if w < 1080 {
-		width = 190
-	}
-	ui.Column(c).Width(width).FillHeight().Padding(12, 12, 16, 12).Gap(6).Background(sidebarColor).Children(func() {
-		flatButton(c, "FineSub Knowledge Hub").Padding(4, 7).FillWidth().Height(64).Children(func() {
-			if logoErr == nil {
-				ui.Image(c, logo).Size(44, 44)
-			}
-			ui.Column(c).Gap(2).Children(func() {
-				ui.Text(c, "FineSub").Bold().FontSize(18)
-				muted(c, "Knowledge Hub")
-			})
-		}).OnClick(func() { a.goTo("local") })
-		ui.Scroll(c).FillWidth().Grow(1).Gap(5).Children(func() {
+	width, _ := shellSize(c)
+	ui.Column(c).Width(width).Shrink(0).FillHeight().Padding(0, 12, 14, 12).Background(sidebarColor).Children(func() {
+		ui.Column(c).Height(104).Shrink(0).Justify(ui.Center).DragWindow().Children(func() {
+			flatButton(c, "FineSub Knowledge Hub").Justify(ui.Start).Padding(0, 7).FillWidth().Height(64).Children(func() {
+				if logoErr == nil {
+					ui.Image(c, logo).Size(44, 44).Shrink(0)
+				}
+				ui.Column(c).Gap(2).Children(func() {
+					ui.Text(c, "FineSub").Bold().FontSize(18)
+					ui.Text(c, "Knowledge Hub").SingleLine().FontSize(12).TextColor(c.Theme().TextMuted)
+				})
+			}).OnClick(func() { a.goTo("local") })
+		})
+		ui.Scroll(c).FillWidth().Grow(1).Gap(4).Children(func() {
 			a.nav(c, "local", "monitor", "我的知识库")
 			a.nav(c, "local/edit", "pencil", "编辑知识库")
 			if a.team != nil {
-				ui.Box(c).Height(1).FillWidth().Background(c.Theme().Border)
+				ui.Box(c).Height(1).FillWidth().Margin(8, 0).Background(c.Theme().Border)
 				a.nav(c, "entries", "book-open", "团队知识库")
 				a.nav(c, "contribute", "merge", "整理与合并")
 				a.nav(c, "releases", "download", "共享与同步")
 			}
 		})
 		if a.user != nil {
-			if a.admin() {
-				a.nav(c, "settings", "shield-check", "管理设置")
-			}
+			ui.Box(c).Height(1).FillWidth().Margin(8, 0).Background(c.Theme().Border)
 			name := str(a.team, "name")
 			if name == "" {
 				name = "加入团队"
 			}
 			a.nav(c, "teams", "arrow-right-left", name)
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				flatButton(c, "账号设置").Grow(1).Shrink(1).Height(42).Padding(0, 12).Children(func() {
-					symbol(c, "users", 17)
-					ui.Text(c, str(a.user, "name")).SingleLine().Shrink(1)
-				}).OnClick(func() {
-					if a.canLeave() {
-						a.goTo("account")
-					}
-				})
-				title := "退出账号"
-				if a.admin() {
-					title = "退出管理员登录"
-				}
-				flatButton(c, title).Tooltip(title).Size(36, 36).Center().Children(func() { symbol(c, "log-out", 17) }).OnClick(a.signOut)
-			})
 		}
-		ui.Text(c, "v"+version).FontSize(12).TextColor(c.Theme().TextMuted).Padding(3, 13)
+		ui.Text(c, "v"+version).FontSize(12).TextColor(c.Theme().TextMuted).Padding(8, 14)
 	})
+}
+
+func (a *nativeApp) accountButton(c *ui.Context, compact bool) {
+	name := strings.TrimSpace(str(a.user, "name"))
+	if name == "" {
+		name = str(a.user, "username")
+	}
+	if name == "" {
+		name = "账号设置"
+	}
+	initial, _ := utf8.DecodeRuneInString(name)
+	role := "个人账号"
+	if a.team != nil {
+		role = accountRole(a.user)
+	}
+	width := float32(150)
+	if compact {
+		width = 125
+	}
+	b := flatButton(c, "账号设置").Tooltip("账号设置 · "+name).MaxWidth(width).Height(46).Gap(8).Padding(0, 6)
+	if a.route == "account" {
+		b.Background(c.Theme().SurfaceHover)
+	}
+	b.Children(func() {
+		ui.Box(c).Size(32, 32).Shrink(0).Radius(16).Center().Background(ui.Hex("#f8e8d8")).Children(func() {
+			ui.Text(c, strings.ToUpper(string(initial))).FontSize(15).Bold().TextColor(c.Theme().Accent)
+		})
+		ui.Column(c).Gap(1).Shrink(1).MinWidth(0).Children(func() {
+			ui.Text(c, name).FontWeight(600).SingleLine()
+			ui.Text(c, role).FontSize(12).TextColor(c.Theme().TextMuted).SingleLine()
+		})
+	}).OnClick(func() { a.goTo("account") })
+	title := "退出账号"
+	if a.admin() {
+		title = "退出管理员登录"
+	}
+	flatButton(c, title).Tooltip(title).Size(32, 34).Center().Children(func() { symbol(c, "log-out", 17) }).OnClick(a.signOut)
 }
 
 func (a *nativeApp) topBar(c *ui.Context) {
 	a.searchFocused = false
-	ui.Row(c).FillWidth().Height(62).Padding(0, 22).AlignItems(ui.Center).Background(paper).Gap(12).Children(func() {
-		ui.Text(c, routeTitles[a.route]).FontSize(17).FontWeight(600)
+	_, inset := shellSize(c)
+	compact := contentWidth(c) < 850
+	ui.Row(c).FillWidth().Height(61).Shrink(0).Padding(0, inset).AlignItems(ui.Center).Background(paper).Gap(8).Children(func() {
+		ui.Text(c, routeTitles[a.route]).FontSize(16).FontWeight(600).SingleLine().Shrink(0)
 		if a.route == "local/edit" {
 			a.editorPicker(c)
 		}
 		ui.Spacer(c)
 		if a.user == nil {
-			if a.route != "login" && action(c, "登录") {
-				a.goTo("login")
-			}
+			ui.Button(c, "").Label("登录").Height(34).Gap(7).Children(func() {
+				symbol(c, "users", 16)
+				ui.Text(c, "登录")
+			}).OnClick(a.openLogin)
 			return
 		}
-		if a.team == nil {
-			return
-		}
-		if !a.admin() && yes(a.team, "can_manage") && a.route != "login" && action(c, "管理员登录") {
-			a.goTo("login")
-		}
-		if a.route != "entries" && a.route != "mine" && a.route != "local/edit" {
-			input := ui.TextInput(c, &a.search).Placeholder("搜索知识库    Ctrl K").Label("搜索知识库").Width(190)
-			if c.Shortcut(ui.Cmd, ui.KeyK) {
-				input.Focus()
+		if a.team != nil {
+			if !a.admin() && yes(a.team, "can_manage") && action(c, "管理员登录") {
+				a.openLogin()
 			}
-			a.searchFocused = input.Focused()
-			if input.Submitted() {
-				a.searchTeam()
+			if a.route != "entries" && a.route != "mine" && a.route != "local/edit" {
+				size := float32(210)
+				if compact {
+					size = 158
+				}
+				input := ui.TextInput(c, &a.search).Placeholder("搜索知识库    Ctrl K").Label("搜索知识库").Width(size).MinWidth(112).Shrink(1)
+				if c.Shortcut(ui.Cmd, ui.KeyK) {
+					input.Focus()
+				}
+				a.searchFocused = input.Focused()
+				if input.Submitted() {
+					a.searchTeam()
+				}
 			}
+			if a.admin() {
+				settings := flatButton(c, "管理设置").Tooltip("管理设置").Height(34).Padding(0, 8).Gap(6)
+				if a.route == "settings" {
+					settings.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Accent)
+				}
+				settings.Children(func() {
+					symbol(c, "shield-check", 18)
+					if !compact {
+						ui.Text(c, "管理设置").FontSize(13)
+					}
+				}).OnClick(func() { a.goTo("settings") })
+			}
+			flatButton(c, "查看通知").Tooltip("查看通知").Height(34).Padding(0, 6).Gap(4).Children(func() {
+				symbol(c, "bell", 18)
+				if unread := a.unreadCount(); unread > 0 {
+					ui.Text(c, fmt.Sprint(unread)).TextColor(c.Theme().Accent).Bold()
+				}
+			}).OnClick(func() { a.goTo("notices") })
+			ui.Box(c).Width(1).Height(22).Background(rule)
 		}
-		flatButton(c, "查看通知").Tooltip("查看通知").Height(34).Padding(0, 8).Children(func() {
-			symbol(c, "bell", 18)
-			if unread := a.unreadCount(); unread > 0 {
-				ui.Text(c, fmt.Sprint(unread)).TextColor(c.Theme().Accent).Bold()
-			}
-		}).OnClick(func() { a.goTo("notices") })
-		role := "普通成员"
-		if a.admin() {
-			role = "团队管理员"
-			if yes(a.user, "is_super_admin") {
-				role = "超级管理员"
-			}
-		}
-		muted(c, role)
+		a.accountButton(c, compact)
 	})
+	ui.Box(c).Height(1).Shrink(0).FillWidth().Background(rule)
 }
 func (a *nativeApp) view(c *ui.Context) {
 	c.SetTheme(warmTheme)
-	ui.Column(c).Fill().Background(warmTheme.Background).Children(func() {
-		a.titleBar(c)
-		ui.Row(c).FillWidth().Grow(1).Children(func() {
-			a.sidebar(c)
-			ui.Column(c).Grow(1).FillHeight().Children(func() {
-				a.topBar(c)
-				ui.Column(c.Key(a.route + "/" + a.param)).FillWidth().Grow(1).Gap(14).Padding(22).Children(func() {
-					switch a.route {
-					case "local", "config":
-						a.viewLocal(c)
-					case "local/edit":
-						a.viewEditor(c)
-					case "entries", "mine", "quick", "review", "streamer":
-						a.viewReview(c)
-					case "contribute", "merge", "imports":
-						a.viewIngest(c)
-					case "releases":
-						a.viewReleases(c)
-					default:
-						a.viewAccount(c)
-					}
-				})
+	_, inset := shellSize(c)
+	ui.Row(c).Fill().Background(warmTheme.Background).Children(func() {
+		a.sidebar(c)
+		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
+			a.titleBar(c)
+			a.topBar(c)
+			ui.Column(c.Key(a.route + "/" + a.param)).FillWidth().Grow(1).Gap(12).Padding(inset).Children(func() {
+				switch a.route {
+				case "local", "config":
+					a.viewLocal(c)
+				case "local/edit":
+					a.viewEditor(c)
+				case "entries", "mine", "quick", "review", "streamer":
+					a.viewReview(c)
+				case "contribute", "merge", "imports":
+					a.viewIngest(c)
+				case "releases":
+					a.viewReleases(c)
+				default:
+					a.viewAccount(c)
+				}
 			})
 		})
 	})
 	a.viewLocalOverlay(c)
+	a.viewLoginDialog(c)
 	a.viewUpdate(c)
 	if ask := a.dialog; ask.yes != nil {
 		nativeDialog(c, ask.title, 510, func() { a.dialog = confirmation{} }, func() {
@@ -301,8 +374,8 @@ func (a *nativeApp) view(c *ui.Context) {
 			if a.busy != "" {
 				ui.Box(c.Key("working")).Absolute().Left(0).Top(0).Width(w).Height(h).Modal()
 			}
-			ui.Box(c).PassThrough().Absolute().Left(0).Top(0).Width(w).Height(h - 24).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-				ui.Text(c, msg).MaxWidth(w-80).MaxLines(6).TextColor(paper).Padding(10, 16).Radius(8).Background(bg)
+			ui.Box(c).PassThrough().Absolute().Left(0).Top(8).Width(w).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg).MaxWidth(min(w-80, 620)).MaxLines(6).TextColor(paper).Padding(9, 16).Radius(8).Background(bg)
 			})
 		})
 	}
@@ -318,7 +391,12 @@ func nativeDialog(c *ui.Context, title string, width float32, close func(), cont
 		}
 		backdrop.Children(func() {
 			ui.Column(c).Role(ui.RoleDialog).Label(title).Padding(22).Gap(16).Width(min(w-48, width)).MaxHeight(h - 48).Background(paper).Radius(16).Children(func() {
-				heading(c, title)
+				ui.Text(c, title).FontSize(16).FontWeight(600).SingleLine().Margin(0, 36, 0, 0)
+				if close != nil {
+					flatButton(c, "关闭").Tooltip("关闭").Absolute().Top(14).Right(16).Size(36, 36).Center().Children(func() {
+						symbol(c, "x", 18)
+					}).OnClick(close)
+				}
 				content()
 			})
 		})

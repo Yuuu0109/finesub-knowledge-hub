@@ -14,11 +14,18 @@ type accountState struct {
 	notices                                  []object
 	generation                               uint64
 	connectionError                          string
+	loginOpen                                bool
+	login                                    loginFields
 	accountForms
 }
 
+// A login dialog can cover another form, including the password editor.
+type loginFields struct {
+	register                   bool
+	username, password, invite string
+}
+
 type accountForms struct {
-	register                                              bool
 	username, password, invite, currentPassword, nickname string
 	tab, search, name, profile                            string
 	members, invites, managed, logs                       []object
@@ -33,6 +40,22 @@ type accountForms struct {
 
 func (a *nativeApp) clearAccountForms() {
 	a.account.accountForms = accountForms{}
+}
+
+func (a *nativeApp) openLogin() {
+	s := &a.account
+	if s.loginOpen || !a.canLeave() || a.user != nil && (!yes(a.team, "can_manage") || a.admin()) {
+		return
+	}
+	s.loginOpen = true
+	if a.user == nil && !s.ready {
+		a.connectAccount(true)
+	}
+}
+
+func (a *nativeApp) closeLogin() {
+	a.account.loginOpen = false
+	a.account.login = loginFields{}
 }
 
 func (a *nativeApp) unreadCount() int {
@@ -170,8 +193,13 @@ func (a *nativeApp) invalidateAccountReads() {
 func (a *nativeApp) dropAccount(adminOnly bool, message string) {
 	server := a.api.server
 	a.resetAccountScope()
+	if adminOnly {
+		// Offline logout preserves the member session. Try restoring it
+		// before asking for credentials the next time the dialog opens.
+		a.account.ready = false
+	}
 	switch a.route {
-	case "local", "local/edit", "config", "login":
+	case "local", "local/edit", "config":
 	default:
 		a.goTo("local")
 	}
@@ -277,8 +305,10 @@ func (a *nativeApp) connectAccount(explicit bool) {
 			s.ready = yes(bootstrap, "account_auth")
 			s.initialized = yes(bootstrap, "initialized")
 			if err != nil {
-				if statusOf(err) == 401 {
+				if statusOf(err) == 401 && saved != nil && s.ready {
+					open := s.loginOpen
 					a.expireAccount()
+					s.loginOpen = open
 					return
 				}
 				s.ready = false
@@ -293,7 +323,7 @@ func (a *nativeApp) connectAccount(explicit bool) {
 			if result.warning != nil {
 				a.fail(result.warning)
 			}
-			if !explicit && saved == nil && a.route == "login" {
+			if !explicit && saved == nil && s.loginOpen {
 				a.connectAccount(true)
 			}
 		}
@@ -320,7 +350,7 @@ func (a *nativeApp) accountAction(path string, body object) {
 		result.fetchTeam(api)
 		return nil
 	}, func(err error) {
-		a.account.password = ""
+		a.account.login.password = ""
 		if err != nil {
 			if path == "/auth/login" && statusOf(err) == 401 {
 				a.revalidateAccount()
@@ -328,7 +358,10 @@ func (a *nativeApp) accountAction(path string, body object) {
 			a.fail(err)
 			return
 		}
-		a.account.invite = ""
+		a.closeLogin()
+		if path == "/auth/join" {
+			a.account.invite = ""
+		}
 		a.applyIdentity(result)
 		if a.route == "teams" && a.team != nil {
 			a.goTo("entries")
@@ -384,10 +417,6 @@ func (a *nativeApp) checkAccount(poll bool) {
 func (a *nativeApp) enterAccount() {
 	a.clearAccountForms()
 	switch a.route {
-	case "login":
-		if a.user == nil {
-			a.connectAccount(true)
-		}
 	case "account":
 		a.account.nickname = str(a.user, "name")
 	case "settings":

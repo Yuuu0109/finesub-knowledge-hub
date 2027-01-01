@@ -55,6 +55,122 @@ func clickReviewTest(t *testing.T, tt *ui.Tester, name string) {
 	}
 }
 
+// Find also returns elements beyond a scroll viewport. Check actual positions
+// before clicking actions that should always be visible without scrolling.
+func reviewVisible(t *testing.T, tt *ui.Tester, name string) ui.Rect {
+	t.Helper()
+	box, found := tt.Find(name)
+	size := tt.Image().Bounds()
+	if !found || box.W <= 0 || box.H <= 0 || box.X < 0 || box.Y < 0 || box.X+box.W > float32(size.Dx())+1 || box.Y+box.H > float32(size.Dy())+1 {
+		t.Fatalf("%s 超出窗口 %v，实际位置 %+v", name, size, box)
+	}
+	return box
+}
+
+func TestNativeReviewLayout(t *testing.T) {
+	long := strings.Repeat("中国語と日本語longEnglishIdentifier", 8)
+	item := reviewEntry{ID: "R", Current: "R", EntryID: "E", Category: "common", Status: "pending", Number: 2, Title: long, Kind: long, Summary: long, Content: long, Push: object{"nodes": 1}}
+	for _, size := range [][2]int{{900, 640}, {1280, 860}} {
+		w, h := size[0], size[1]
+		t.Run(fmt.Sprint(w), func(t *testing.T) {
+			a := reviewTestApp(t, "admin", func(resp http.ResponseWriter, req *http.Request) {
+				if req.URL.Path != "/api/entries" || req.URL.Query().Get("category") != "translation" {
+					t.Errorf("筛选未生效 %s", req.URL)
+				}
+				fmt.Fprint(resp, `{"items":[],"total":0}`)
+			})
+			a.route = "entries"
+			r := &a.review
+			r.split = 250
+			r.filters = reviewFilters{Page: 1, Search: "术语"}
+			r.list = reviewList{Items: []reviewEntry{item}, Total: 100}
+			r.detail = &reviewDetail{Entry: item, preview: item.Content}
+			tt := ui.NewTester(a.view, w, h)
+			reviewFrame(t, tt, fmt.Sprintf("entries-%d", w))
+			left, right := reviewVisible(t, tt, "全部状态"), reviewVisible(t, tt, "全部记录")
+			list, preview := reviewVisible(t, tt, "词条列表"), reviewVisible(t, tt, "词条预览")
+			last := reviewVisible(t, tt, "纠错")
+			if left.Y != right.Y || left.X+left.W > right.X || last.X+last.W > right.X+right.W+1 || right.X+right.W > list.X+list.W {
+				t.Fatalf("最窄分栏未容纳筛选项 %+v %+v %+v", left, right, last)
+			}
+			if list.X+list.W+10 > preview.X || preview.X+preview.W > float32(w)-12 {
+				t.Fatalf("分栏间隙或边距不足 %+v %+v", list, preview)
+			}
+			for _, s := range []string{"改动审核", "提交改动", "查看详情", "清除筛选", "下一页"} {
+				reviewVisible(t, tt, s)
+			}
+			clickReviewTest(t, tt, "纠错")
+			if r.filters.Category != "translation" {
+				t.Fatal("分类按钮不可用")
+			}
+
+			a.route = "review"
+			r.detail = &reviewDetail{Entry: item, preview: item.Content, Related: []reviewEntry{{ID: "other", Title: long + "关联合集"}}}
+			r.edit = reviewEdit{key: "layout", original: item.draft(), reviewDraft: reviewDraft{BaseRevision: "older", Content: long}}
+			tt.Frame()
+			clickReviewTest(t, tt, "编辑")
+			reviewFrame(t, tt, fmt.Sprintf("stale-%d", w))
+			for _, s := range []string{"Markdown 正文", "保存新版本", "丢弃", "删除此词条", "覆盖继续", "通过", "退回", "驳回"} {
+				reviewVisible(t, tt, s)
+			}
+			clickReviewTest(t, tt, "覆盖继续")
+			if a.dialog.yes == nil {
+				t.Fatal("过期草稿无法继续操作")
+			}
+			a.dialog = confirmation{}
+			a.route = "quick"
+			a.user["role"] = "member"
+			r.deck = reviewDeck{Items: []reviewCard{{reviewEntry: item, Topic: long, reviewChange: reviewChange{Before: strings.Repeat(long, 4), After: long}}, {reviewEntry: reviewEntry{ID: "other", Title: "下一题"}}}, Total: 2}
+			tt.Frame()
+			clickReviewTest(t, tt, "有疑问？选填原因或建议")
+			reviewFrame(t, tt, fmt.Sprintf("quick-%d", w))
+			for _, s := range []string{"正确   1", "有问题   2", "不确定   3", "跳过   S", "撤回上一题   Z", "原因或修改建议"} {
+				reviewVisible(t, tt, s)
+			}
+			anchor := reviewVisible(t, tt, "查看全文")
+			tt.Scroll(anchor.X-40, anchor.Y, 0, 3000)
+			reviewVisible(t, tt, "未附证据")
+			clickReviewTest(t, tt, "跳过   S")
+			if r.deck.Items[0].ID != "other" {
+				t.Fatal("跳过按钮不可用")
+			}
+
+			a.user["role"] = "admin"
+			row := reviewTriageRow{reviewEntry: item, Stamp: "stamp", OK: 2, Issue: 1, Rows: []reviewChange{{Section: "读音", Before: "原词", After: "纠正"}}}
+			r.triage = reviewTriage{scope: "all", page: 1, Total: 30, Count: 30, Risk: 2, Items: []reviewTriageRow{row}}
+			tt.Frame()
+			reviewFrame(t, tt, fmt.Sprintf("triage-%d", w))
+			for _, s := range []string{"可批量通过 28", "下一页", "通过并发布", "详情", "编辑", "退回", "通过"} {
+				reviewVisible(t, tt, s)
+			}
+			clickReviewTest(t, tt, "退回")
+			if r.triage.returning != row.ID {
+				t.Fatal("退回操作未展开")
+			}
+			reviewVisible(t, tt, "确认退回")
+
+			a.route = "streamer"
+			fields := map[string][]reviewField{
+				"重要经历": {{key: "2026 年", value: "首次直播"}},
+				"说话风格": {{key: "口头禅", value: "谢谢大家！"}},
+			}
+			r.profile = reviewProfile{entry: reviewEntry{ID: "P", Title: "主播档案示例"}, sections: fields, entries: []reviewEntry{item}, kinds: []string{"全部", long}, kind: long}
+			tt.Frame()
+			reviewFrame(t, tt, fmt.Sprintf("profile-%d", w))
+			timeline, style := reviewVisible(t, tt, "年表"), reviewVisible(t, tt, "说话风格")
+			if (w == 900) != (timeline.Y < style.Y) {
+				t.Fatalf("档案未按宽度切换分栏 %+v %+v", timeline, style)
+			}
+			reviewVisible(t, tt, "详情")
+			delete(fields, "说话风格")
+			tt.Frame()
+			if single := reviewVisible(t, tt, "年表"); single.W < float32(w)/2 {
+				t.Fatalf("只有年表时保留了空栏 %+v", single)
+			}
+		})
+	}
+}
+
 func TestNativeReviewCursor(t *testing.T) {
 	f, selected := reviewQuery("mine=true&selected=A&q=%E8%AF%8D%2B&page=3&status=pending&group_id=g&batch_id=A%2FB&reviewed=no&category=common&extra=never")
 	if selected != "A" || f.Search != "词+" || f.Page != 3 || !f.reviewing() {
@@ -225,6 +341,10 @@ func TestNativeReviewMemberKeysAndUndo(t *testing.T) {
 	a.goTo("quick")
 	tt := ui.NewTester(a.view, 1024, 768)
 	reviewFrame(t, tt, "quick")
+	body, button := reviewVisible(t, tt, "未附证据"), reviewVisible(t, tt, "跳过   S")
+	if button.Y-body.Y-body.H > 48 || button.Y < body.Y+body.H || tt.HasText("第 0 版") || tt.HasText("· v0") {
+		t.Fatalf("快审操作区或版本显示异常 %+v %+v %q", body, button, tt.Texts())
+	}
 	tt.Key(ui.Cmd, ui.KeyK)
 	tt.Key(0, ui.Key1)
 	if voted != nil || !tt.Focused("搜索知识库") {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image/png"
 	"io"
 	"net/http"
@@ -246,6 +247,60 @@ func saveNativeImage(t *testing.T, tt *ui.Tester, name string) {
 		t.Fatal(err)
 	}
 }
+func TestNativeShellLayout(t *testing.T) {
+	for _, size := range [][2]int{{900, 640}, {1280, 860}, {1600, 900}} {
+		w, h := size[0], size[1]
+		t.Run(fmt.Sprintf("%dx%d", w, h), func(t *testing.T) {
+			a := nativeFixture(t)
+			name := "美香字幕组"
+			copyName := "个人知识库"
+			a.user = object{"role": "member", "name": "测试成员", "username": "member"}
+			a.team = object{"id": "team", "name": "校对组", "can_manage": true}
+			if w == 900 {
+				name = strings.Repeat("特别节目翻译与终校参考资料", 4)
+				copyName = strings.Repeat("个人备份", 12)
+				a.team["name"] = strings.Repeat("翻译校对团队", 16)
+				a.user["name"] = strings.Repeat("成员昵称", 20)
+			}
+			a.account.ready, a.account.initialized = true, true
+			a.local.loaded = true
+			a.local.status = NonokaStatusView{
+				HasLiveDB: true, Active: "active", ActiveLabel: name, HasUnsavedEdits: w == 900,
+				NonokaDir: `C:\Users\Test\AppData\Roaming\Nonoka X\engines\finesub-knowledge\knowledge`,
+				Slots: []NonokaSlotItem{
+					{Name: "active", Label: name, UpdatedAt: "2026-12-29T08:00:00+08:00", Active: true, ReleaseName: "v1.0", Subjects: 12},
+					{Name: "personal", Label: copyName, UpdatedAt: "2026-12-28T08:00:00+08:00"},
+				},
+			}
+			tt := ui.NewTester(a.view, w, h)
+			saveNativeImage(t, tt, fmt.Sprintf("library-%d", w))
+			bounds := func(label string) ui.Rect {
+				t.Helper()
+				r, ok := tt.Find(label)
+				if !ok || r.W <= 0 || r.H <= 0 || r.X < 0 || r.Y < 0 || r.X+r.W > float32(w) || r.Y+r.H > float32(h) {
+					t.Fatalf("%q outside %dx%d: %+v", label, w, h, r)
+				}
+				return r
+			}
+			for _, text := range []string{"本机配置", "管理员登录", "查看通知", "合并知识库", "更多知识库操作", "切换到 " + copyName} {
+				bounds(text)
+			}
+			account := bounds("账号设置")
+			if account.X < float32(w)-225 || account.Y < 42 || account.Y+account.H > 104 {
+				t.Fatal("account button must be in the top right", account)
+			}
+			if err := tt.Click("账号设置"); err != nil || a.route != "account" {
+				t.Fatalf("personal settings %s %v", a.route, err)
+			}
+			a.user["role"] = "admin"
+			tt.Frame()
+			if r := bounds("管理设置"); r.X < float32(w)-370 || r.Y+r.H > 104 {
+				t.Fatal("admin settings outside the header", r)
+			}
+		})
+	}
+}
+
 func TestNativeShellAndTeamRelease(t *testing.T) {
 	a := nativeFixture(t)
 	a.local.loaded = true

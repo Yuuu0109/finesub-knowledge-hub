@@ -31,24 +31,24 @@ func newNativeAccountTest(t *testing.T, server string) *nativeApp {
 
 func TestNativeAccountRegistrationAndPermissions(t *testing.T) {
 	a := newNativeAccountTest(t, "http://127.0.0.1")
-	a.route = "login"
 	a.account.ready = true
-	view := ui.NewTester(a.viewAccount, 640, 580)
+	a.openLogin()
+	view := ui.NewTester(a.view, 900, 640)
 	if err := view.Click("注册账号"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.account.register || !view.HasText("团队口令") || view.HasText("昵称") {
+	if !a.account.login.register || !view.HasText("团队口令") || view.HasText("昵称") {
 		t.Fatalf("注册表单有误 %q", view.Texts())
 	}
-	a.account.username = " ReAdEr "
-	a.account.password = "example-pass"
+	a.account.login.username = " ReAdEr "
+	a.account.login.password = "example-pass"
 	for _, bad := range []string{"", "  ", strings.Repeat("甲", 129)} {
-		a.account.invite = bad
+		a.account.login.invite = bad
 		if _, _, err := a.loginRequest(); err == nil {
 			t.Error("缺少合法团队口令")
 		}
 	}
-	a.account.invite = " join-A "
+	a.account.login.invite = " join-A "
 	path, body, err := a.loginRequest()
 	if err != nil || path != "/auth/register" || !reflect.DeepEqual(body, object{"username": "ReAdEr", "password": "example-pass", "invite": "join-A"}) {
 		t.Fatal("注册字段或大小写不匹配")
@@ -65,7 +65,7 @@ func TestNativeAccountRegistrationAndPermissions(t *testing.T) {
 		t.Fatal("管理员确认必须使用当前账号")
 	}
 	a.goTo("account")
-	if a.account.password != "" || a.account.invite != "" || a.account.register {
+	if a.account.login != (loginFields{}) || a.account.loginOpen {
 		t.Fatal("登录信息未清理")
 	}
 	view.Frame()
@@ -193,10 +193,10 @@ func TestNativeAccountLoginSwitchAndRestore(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("无已保存会话时启动不应联网")
 	}
-	a.goTo("login")
-	a.account.username, a.account.password = "reader", "example-pass"
+	a.openLogin()
+	a.account.login.username, a.account.login.password = "reader", "example-pass"
 	a.submitLogin()
-	if str(a.team, "id") != "A" || a.unreadCount() != 1 || a.account.password != "" {
+	if str(a.team, "id") != "A" || a.unreadCount() != 1 || a.account.loginOpen || a.account.login != (loginFields{}) || a.route != "local" {
 		t.Fatalf("登录或通知恢复失败 %s", a.message)
 	}
 	a.goTo("teams")
@@ -223,8 +223,10 @@ func TestNativeAccountLoginSwitchAndRestore(t *testing.T) {
 		b := newNativeApp(&shellService{client: client})
 		defer func() { b.cancel() }()
 		b.api.server = server.URL
+		// The user can open login while the startup restore is in flight.
+		b.account.loginOpen = true
 		b.restoreAccount()
-		if str(b.team, "id") != "B" || b.admin() || b.route != "local" {
+		if str(b.team, "id") != "B" || b.admin() || b.route != "local" || b.account.loginOpen {
 			t.Fatalf("未能恢复账号 %s", b.message)
 		}
 	}

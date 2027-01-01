@@ -31,17 +31,17 @@ func TestNativeAccountFastAPI(t *testing.T) {
 	}
 	click(admin, manager, "完成")
 	member := newNativeAccountTest(t, admin.api.server)
-	member.goTo("login")
 	reader := ui.NewTester(member.view, 900, 640)
+	click(member, reader, "登录")
 	click(member, reader, "注册账号")
-	member.account.username = "ReAdEr"
-	member.account.password = rand.Text()
-	member.account.invite = code
+	member.account.login.username = "ReAdEr"
+	member.account.login.password = rand.Text()
+	member.account.login.invite = code
 	reader.Frame()
 	click(member, reader, "注册")
 	id := str(member.user, "id")
 	team := str(admin.team, "id")
-	if id == "" || str(member.user, "name") != "ReAdEr" || str(member.team, "id") != team || member.admin() {
+	if id == "" || str(member.user, "name") != "ReAdEr" || str(member.team, "id") != team || member.admin() || member.account.loginOpen || member.route != "local" {
 		t.Fatal("个人账号注册后身份不正确")
 	}
 	member.goTo("account")

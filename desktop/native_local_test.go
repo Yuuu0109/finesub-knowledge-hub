@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -286,5 +287,117 @@ func TestNativeLocalArchivePrivateExport(t *testing.T) {
 	localClick(t, tt, "返回列表")
 	if a.local.archive.current != nil {
 		t.Fatal("archive details left open")
+	}
+}
+
+func TestNativeLocalPanelLayout(t *testing.T) {
+	for _, size := range [][2]int{{900, 640}, {1280, 860}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			a := localUIFixture(t)
+			a.local.loaded = true
+			a.local.status.HasLiveDB = true
+			tt := ui.NewTester(a.view, size[0], size[1])
+			save := func(name string, controls ...string) {
+				t.Helper()
+				tt.Frame()
+				saveNativeImage(t, tt, fmt.Sprintf("local-%s-%d", name, size[0]))
+				for _, label := range controls {
+					r, ok := tt.Find(label)
+					if !ok || r.W <= 0 || r.H <= 0 || r.X < 24 || r.Y < 24 || r.X+r.W > float32(size[0]-24) || r.Y+r.H > float32(size[1]-24) {
+						t.Errorf("%s: control %q out of bounds %+v", name, label, r)
+					}
+				}
+			}
+			scrollEnd := func(body, last, fixed string) {
+				t.Helper()
+				r, ok := tt.Find(body)
+				before, visible := tt.Find(fixed)
+				if !ok || !visible || r.H <= 0 {
+					t.Fatalf("missing %q or %q", body, fixed)
+				}
+				tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 10000)
+				end, ok := tt.Find(last)
+				after, visible := tt.Find(fixed)
+				if !ok || end.H <= 0 || end.Y < r.Y || end.Y+end.H > r.Y+r.H+1 || !visible || before != after {
+					t.Errorf("scroll %q %+v: end %q %+v, %q moved from %+v to %+v", body, r, last, end, fixed, before, after)
+				}
+			}
+			const stamp = "2026-09-18T08:12:54Z"
+			name := "【校对组】" + strings.Repeat("公开活动特别节目第十二场", 4)
+			dir := `C:\Users\Editor\Documents\` + strings.Repeat(`Subtitle-Project-2026\`, 6)
+			a.local.panel = localStoragePanel
+			view := NonokaStorageView{SlotsDir: dir}
+			for i := range 12 {
+				slot := NonokaStorageItem{Name: fmt.Sprint(i), Label: fmt.Sprintf("第 %d 场", i+1), UpdatedAt: stamp, CanDelete: i > 0, CanClean: i > 2, Bytes: int64(i+1) * 1024 * 1024}
+				if i == 0 {
+					slot.Label, slot.Reason = name, "正在使用"
+				}
+				if i == 1 {
+					slot.Reason = "含本地改动"
+				}
+				view.TotalBytes += slot.Bytes
+				view.Slots = append(view.Slots, slot)
+			}
+			a.local.storage.set(view)
+			save("storage", "重命名 "+name, "一键清理", "存放位置", "删除所选")
+			localClick(t, tt, "存放位置")
+			save("storage-dir", dir, "删除所选")
+			scrollEnd("知识库清单", "重命名 第 12 场", "删除所选")
+			localClick(t, tt, "重命名 第 12 场")
+			save("rename", "取消", "保存")
+			a.closeLocalOverlay()
+			a.local.panel = localConfigPanel
+			f := &a.local.config
+			f.set(LocalLLMConfigView{Provider: "openai_compat", HasAPIKey: true, APIKeyProvider: "openai_compat", APIKeyMask: "****Abcd", Timeout: 180})
+			f.models = []LLMModelOption{{ID: "text-2026", Name: name}}
+			f.result = LLMTestResult{Detail: "无法连接到模型服务，请检查接口地址和网络状态。"}
+			save("config", "模型接口地址", "输入模型名称", "选择模型", "检测连接", "保存配置")
+			f.result.CLIPath = dir + "cli.exe"
+			f.result.Detail = strings.Repeat("无法连接到模型服务，请检查接口地址和网络状态。", 8)
+			tt.Frame()
+			scrollEnd("本机模型设置", "单次超时（秒）", "保存配置")
+			a.closeLocalOverlay()
+			a.openLocalExtract(func([]byte) {})
+			save("extract", "开始提取")
+			a.local.extract.summary = &NonokaSourceSummary{Exported: 432, Bytes: 6500101, SkippedSubjects: 2, SkippedNodes: 5}
+			a.local.extract.saved = dir + "knowledge.zip"
+			save("extract-saved", "重新提取", "保存到电脑", "用于汇总")
+			a.closeLocalOverlay()
+			a.local.panel = localArchivePanel
+			archives := &a.local.archive
+			for i := range 9 {
+				archives.list = append(archives.list, LearningArchive{ID: fmt.Sprint(i), Source: fmt.Sprintf("%s-%d.sqlite", name, i), CreatedAt: stamp, Archived: 31, Duplicates: 3})
+			}
+			save("archives", "刷新归档", "查看明细")
+			scrollEnd("学习归档列表", archives.list[8].Source, "刷新归档")
+			archives.current = &archives.list[0]
+			archives.saved = dir + "history.jsonl"
+			archives.details.Total = 31
+			for i := range 20 {
+				archives.details.Items = append(archives.details.Items, ArchiveDetail{Kind: "学习记录", Reason: "未匹配", Value: fmt.Sprintf("%d · %s", i+1, name)})
+			}
+			save("archive-details", "返回列表", "下一页", "另存未匹配明细", "另存来源 SQLite")
+			scrollEnd("未匹配原因", archives.details.Items[19].Value, "另存来源 SQLite")
+			a.closeLocalOverlay()
+			a.openLocalMerge(true, nil)
+			save("merge", "选择并预览")
+			path := "知识库/" + name + ".md"
+			plan := &LocalKnowledgePreview{ID: "preview", Base: name, Source: name + ".sqlite", Subjects: 40, Added: 21, Identical: 10, Merged: 5, PreservesHistory: true, SkippedPrivate: 7, ModelEligible: 1, Conflicts: []string{path}, Target: dir}
+			merge := &a.local.merge
+			merge.plan, merge.selected, merge.choices = plan, path, map[string]string{}
+			doc := sourceDocument{Kind: "人物", Body: strings.Repeat("## 人物介绍\n这是需要核对的一段人物描述。\n", 12)}
+			merge.conflict = &LocalConflict{Base: doc, Incoming: doc, Suggested: &doc, Reason: "同名词条的正文不一致。"}
+			save("merge-conflict", "继续合入", "用模型处理", "同名词条", "采用建议", "保留基础库", "应用位置  "+dir, "另存完整库", "合并并应用")
+			localClick(t, tt, "采用建议")
+			if merge.choices[path] != "suggested" {
+				t.Fatal("suggestion was not reachable in the preview")
+			}
+			merge.saved = dir + "knowledge.zip"
+			save("merge-saved", "应用位置  "+dir, "已保存到 "+merge.saved, "另存完整库", "合并并应用")
+			localClick(t, tt, "另存完整库")
+			if a.dialog.yes == nil {
+				t.Fatal("backup action was not reachable")
+			}
+		})
 	}
 }

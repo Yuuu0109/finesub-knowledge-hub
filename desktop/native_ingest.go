@@ -64,12 +64,11 @@ func (a *nativeApp) pollIngest() {
 
 func (a *nativeApp) viewIngest(c *ui.Context) {
 	if a.admin() {
+		current := a.route
 		bar(c, func() {
 			for _, t := range []struct{ id, title string }{{"contribute", "提交改动"}, {"merge", "多源汇总"}, {"imports", "导入批次"}} {
-				if t.id == a.route {
-					ui.PrimaryButton(c, t.title)
-				} else {
-					ui.Button(c, t.title).OnClick(func() { a.goTo(t.id) })
+				if sectionTab(c, t.title, t.id == current) {
+					a.goTo(t.id)
 				}
 			}
 		})
@@ -81,6 +80,83 @@ func (a *nativeApp) viewIngest(c *ui.Context) {
 		a.viewImports(c)
 	default:
 		a.viewContribution(c)
+	}
+}
+
+// Keep the content pane wide enough for the submit actions and a readable path.
+func ingestCompact(c *ui.Context) bool { return contentWidth(c) < 800 }
+
+func ingestStatus(row object) string {
+	status := label(str(row, "status"))
+	if str(row, "status") == "ready" {
+		status = "待提交"
+	}
+	if _, ok := row["sources"]; ok {
+		return fmt.Sprintf("%s · %d 份资料", status, len(rows(row, "sources")))
+	}
+	return status
+}
+
+func ingestPicker(c *ui.Context, title string, entries []object, active object, open func(string)) {
+	if len(entries) == 0 {
+		return
+	}
+	current := "选择" + title
+	options := make([]string, len(entries))
+	for i, row := range entries {
+		// A team may use the same name for different imports or sessions.
+		name := str(row, "name")
+		if runes := []rune(name); len(runes) > 24 {
+			name = string(runes[:16]) + "…" + string(runes[len(runes)-8:])
+		}
+		options[i] = fmt.Sprintf("%d · %s · %s", i+1, name, ingestStatus(row))
+		if str(row, "id") == str(active, "id") {
+			current = options[i]
+		}
+	}
+	if ui.Select(c.Key(title), &current, options).Label(title).Width(180).Tooltip(str(active, "name")).Changed() {
+		if i := slices.Index(options, current); i >= 0 {
+			open(str(entries[i], "id"))
+		}
+	}
+}
+
+func ingestSidebar(c *ui.Context, entries []object, active object, open func(string)) {
+	if ingestCompact(c) || len(entries) == 0 {
+		return
+	}
+	ui.List(c, nil, len(entries), func(i int) {
+		row := entries[i]
+		id, name := str(row, "id"), str(row, "name")
+		selected := id == str(active, "id")
+		b := flatButton(c.Key(id), name).FillWidth().Padding(10, 12).Tooltip(name)
+		if selected {
+			b.Background(c.Theme().SurfacePressed)
+		}
+		b.Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+				title := ui.Text(c, name).MaxLines(2)
+				if selected {
+					title.Bold().TextColor(c.Theme().Accent)
+				}
+				muted(c, ingestStatus(row))
+			})
+		}).OnClick(func() { open(id) })
+	}).Width(206).Shrink(0).Padding(5, 8, 5, 5).Gap(4).Dividers(1, rule).Background(paper).Border(1, rule).Radius(10)
+}
+
+func ingestPanel(c *ui.Context, children func()) {
+	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(14).Gap(10).Radius(10).Background(paper).Border(1, rule).Children(children)
+}
+
+func ingestPath(c *ui.Context, path string) ui.Element {
+	return ui.Text(c, path).Grow(1).MinWidth(0).MaxLines(2).Tooltip(path)
+}
+
+func ingestCardTitle(c *ui.Context, title, note string) {
+	ui.Text(c, title).MaxLines(2).Tooltip(title).Bold()
+	if strings.TrimSpace(note) != "" {
+		muted(c, note)
 	}
 }
 
@@ -114,7 +190,7 @@ func ingestCategory(c *ui.Context, current *string, includeTranslation bool) {
 
 func ingestCheck(c *ui.Context, selected map[string]bool, id, name string, disabled bool) bool {
 	checked := selected[id]
-	if ui.Checkbox(c.Key(id), &checked, name).Disabled(disabled).Changed() {
+	if ui.Checkbox(c.Key(id), &checked, name).MaxWidthPercent(100).Tooltip(name).Disabled(disabled).Changed() {
 		if checked {
 			selected[id] = true
 		} else {
@@ -139,11 +215,19 @@ func ingestToggleAll(c *ui.Context, name string, selected map[string]bool, ids [
 
 func ingestMessages(c *ui.Context, row object) {
 	if err := str(row, "error"); err != "" {
-		paragraph(c, err)
+		ui.Text(c, err).Selectable().FillWidth().TextColor(c.Theme().Danger)
 	}
 	for _, key := range []string{"errors", "warnings", "notices"} {
 		for _, s := range ingestStrings(row[key]) {
-			paragraph(c, s)
+			text := ui.Text(c, s).Selectable().FillWidth()
+			switch key {
+			case "errors":
+				text.TextColor(c.Theme().Danger)
+			case "warnings":
+				text.TextColor(c.Theme().Warning)
+			default:
+				text.TextColor(c.Theme().TextMuted)
+			}
 		}
 	}
 }
@@ -168,7 +252,7 @@ func ingestPager(c *ui.Context, n int, more bool, load func(int)) {
 	if n <= 1 && !more {
 		return
 	}
-	bar(c, func() {
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Button(c, "上一页").Disabled(n <= 1).OnClick(func() { load(n - 1) })
 		muted(c, fmt.Sprintf("第 %d 页", n))
 		ui.Button(c, "下一页").Disabled(!more).OnClick(func() { load(n + 1) })
@@ -204,11 +288,4 @@ func (a *nativeApp) ingestCommit(path, key string, ids []string, direct bool, do
 			done()
 		})
 	})
-}
-
-func ingestCardTitle(c *ui.Context, title, note string) {
-	ui.Text(c, title).Bold()
-	if strings.TrimSpace(note) != "" {
-		muted(c, note)
-	}
 }

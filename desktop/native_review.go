@@ -342,9 +342,34 @@ func reviewBadge(e reviewEntry) string {
 	}
 }
 
+// The server can omit kind, date or status on a compact entry (e.g. a card).
+// Keep separators and version prefixes with the fields that supplied them.
+func reviewMeta(parts ...string) string {
+	fields := parts[:0]
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			fields = append(fields, part)
+		}
+	}
+	return strings.Join(fields, " · ")
+}
+
+func (e reviewEntry) versionLabel() string {
+	if e.Number > 0 {
+		return fmt.Sprintf("v%d", e.Number)
+	}
+	return ""
+}
+
+func reviewCaption(c *ui.Context, text string) {
+	if text != "" {
+		ui.Text(c, text).FontSize(13).TextColor(c.Theme().TextMuted).SingleLine().Tooltip(text)
+	}
+}
+
 func reviewPick(c *ui.Context, target *string, keys, names []string) bool {
 	choice := names[max(0, slices.Index(keys, *target))]
-	if ui.Select(c, &choice, names).Label(names[0]).Grow(1).Changed() {
+	if ui.Select(c, &choice, names).Label(names[0]).MinWidth(104).Grow(1).Changed() {
 		*target = keys[slices.Index(names, choice)]
 		return true
 	}
@@ -352,7 +377,17 @@ func reviewPick(c *ui.Context, target *string, keys, names []string) bool {
 }
 
 func reviewPaper(c *ui.Context) ui.Element {
-	return ui.Column(c).Gap(10).Padding(12).Radius(10).Background(c.Theme().Surface).Border(1, c.Theme().Border)
+	return ui.Column(c).Gap(10).Padding(14).Radius(12).Background(paper).Border(1, rule)
+}
+
+func reviewDocumentTabs(c *ui.Context, tab *int, editing bool) {
+	tabs := []string{"正文", "原文", "对比"}
+	if editing {
+		tabs = append(tabs, "编辑")
+	}
+	ui.Row(c).AlignItems(ui.Center).Children(func() {
+		editorTabs(c, tab, "正文视图", tabs...)
+	})
 }
 
 func (a *nativeApp) saveReviewWidth() {
@@ -369,35 +404,28 @@ func (a *nativeApp) reviewListView(c *ui.Context) {
 	r := &a.review
 	f := &r.filters
 	bar(c, func() {
-		if primary(c, "改动审核") {
-			a.goTo("quick")
+		if sectionTab(c, "全部词条", !f.Mine) {
+			a.goTo("entries")
 		}
+		if sectionTab(c, "我的审核", f.Mine) {
+			a.goTo("mine")
+		}
+		if sectionTab(c, "主播档案", false) {
+			a.goTo("streamer")
+		}
+		ui.Spacer(c)
 		if action(c, "提交改动") {
 			a.goTo("contribute")
 		}
-		if action(c, "主播档案") {
-			a.goTo("streamer")
-		}
-		if action(c, "我的审核") {
-			a.goTo("mine")
-		}
-		if action(c, "清除筛选") {
-			a.goTo("entries")
-		}
-		if f.Batch != "" {
-			muted(c, "当前导入批次")
-		} else if f.Group != "" {
-			muted(c, "关联变更组")
-		} else if f.Mine {
-			muted(c, "我的审核")
+		if primary(c, "改动审核") {
+			a.goTo("quick")
 		}
 	})
-	width, _ := c.Size()
-	maxPane := max(float32(255), min(float32(480), width-560))
+	maxPane := max(float32(250), min(float32(480), contentWidth(c)-340))
 	pane := max(250, min(r.split, maxPane))
 	if ui.Split(c, &pane, func() {
-		ui.Column(c).Fill().Gap(10).Padding(0, 10, 0, 0).Children(func() {
-			search := ui.TextInput(c, &f.Search).Placeholder("搜索名称、别名或正文").Label("搜索词条")
+		ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Margin(0, 8, 0, 0).Padding(10).Gap(10).Radius(10).Background(paper).Border(1, rule).Label("词条列表").Children(func() {
+			search := ui.SearchField(c, &f.Search).FillWidth().Height(36).Placeholder("搜索名称、别名或正文").Label("搜索词条")
 			if c.Shortcut(ui.Cmd, ui.KeyK) {
 				search.Focus()
 				search.SetTextSelection(0, len([]rune(f.Search)))
@@ -415,11 +443,11 @@ func (a *nativeApp) reviewListView(c *ui.Context) {
 				c.After(r.searchAt.Sub(c.Now()))
 			}
 			active := max(0, slices.Index(reviewCategories, f.Category))
-			if ui.Segmented(c, &active, "全部", "主播", "通用", "风格", "纠错").Label("分类").Changed() {
+			if editorTabs(c, &active, "分类", "全部", "主播", "通用", "风格", "纠错") {
 				f.Category = reviewCategories[active]
 				a.loadReviewList(1)
 			}
-			bar(c, func() {
+			ui.Row(c).FillWidth().Gap(6).Children(func() {
 				if reviewPick(c, &f.Status, reviewStatuses, []string{"全部状态", "待确认", "待补充", "已通过", "已驳回"}) {
 					a.loadReviewList(1)
 				}
@@ -427,9 +455,21 @@ func (a *nativeApp) reviewListView(c *ui.Context) {
 					a.loadReviewList(1)
 				}
 			})
+			if f.Batch != "" || f.Group != "" {
+				scope := "关联变更组"
+				if f.Batch != "" {
+					scope = "当前导入批次"
+				}
+				muted(c, scope)
+			}
 			bar(c, func() {
 				muted(c, fmt.Sprintf("共 %d 条", r.list.Total))
 				ui.Spacer(c)
+				if f.Search != "" || f.Status != "" || f.Category != "" || f.Reviewed != "" || f.Batch != "" || f.Group != "" {
+					if flatButton(c, "清除筛选").Padding(4).TextColor(c.Theme().Accent).Children(func() { ui.Text(c, "清除筛选").FontSize(13) }).Clicked() {
+						a.goTo("entries")
+					}
+				}
 				if action(c, "刷新") {
 					a.loadReviewList(f.Page)
 				}
@@ -438,16 +478,18 @@ func (a *nativeApp) reviewListView(c *ui.Context) {
 				for _, e := range r.list.Items {
 					item := ui.Column(c.Key(e.ID)).Focusable().Role(ui.RoleButton).Label(e.Title).Radius(8).Padding(10).Gap(5)
 					if e.EntryID == r.selected {
-						item.Background(c.Theme().Selection)
+						item.Background(c.Theme().Accent.Alpha(0.11))
 					} else if item.Hovered() {
 						item.Background(c.Theme().SurfaceHover)
 					}
 					item.Children(func() {
-						ui.Text(c, e.Title).Bold().SingleLine()
+						ui.Text(c, e.Title).Bold().SingleLine().Tooltip(e.Title)
 						if e.Summary != "" {
 							ui.Text(c, e.Summary).TextColor(c.Theme().TextMuted).MaxLines(2).FontSize(12)
 						}
-						ui.Text(c, label(e.Category)+"   ·   "+reviewBadge(e)).TextColor(c.Theme().TextMuted).FontSize(12)
+						if meta := reviewMeta(label(e.Category), reviewBadge(e)); meta != "" {
+							ui.Text(c, meta).TextColor(c.Theme().TextMuted).FontSize(12).SingleLine()
+						}
 					})
 					if item.Clicked() {
 						a.reviewPreview(e)
@@ -459,11 +501,11 @@ func (a *nativeApp) reviewListView(c *ui.Context) {
 				}
 			})
 			if pages := (r.list.Total + 29) / 30; pages > 1 {
-				bar(c, func() {
+				ui.Row(c).FillWidth().Gap(4).Children(func() {
 					if ui.Button(c, "上一页").Disabled(f.Page <= 1).Clicked() {
 						a.loadReviewList(f.Page - 1)
 					}
-					ui.Textf(c, "%d / %d", f.Page, pages)
+					ui.Textf(c, "%d / %d", f.Page, pages).Grow(1).TextAlign(ui.Center).SingleLine().FontSize(12)
 					if ui.Button(c, "下一页").Disabled(f.Page >= pages).Clicked() {
 						a.loadReviewList(f.Page + 1)
 					}
@@ -471,7 +513,7 @@ func (a *nativeApp) reviewListView(c *ui.Context) {
 			}
 		})
 	}, func() {
-		reviewPaper(c).Fill().Children(func() {
+		reviewPaper(c).Grow(1).AlignSelf(ui.Stretch).Margin(0, 0, 0, 8).Label("词条预览").Children(func() {
 			d := r.detail
 			if d == nil {
 				if r.problem == "" && r.request == nil && r.searchAt.IsZero() {
@@ -480,8 +522,8 @@ func (a *nativeApp) reviewListView(c *ui.Context) {
 				return
 			}
 			e := d.Entry
-			bar(c, func() {
-				ui.Text(c, e.Title).Bold().FontSize(19).Grow(1).MaxLines(2)
+			ui.Row(c).Gap(8).Children(func() {
+				ui.Text(c, e.Title).Bold().FontSize(19).Grow(1).Shrink(1).MaxLines(2).Tooltip(e.Title)
 				caption := "查看详情"
 				if f.reviewing() {
 					caption = "开始审核"
@@ -493,9 +535,10 @@ func (a *nativeApp) reviewListView(c *ui.Context) {
 			if e.Category == "streamer" && action(c, "查看主播档案") {
 				a.goTo("streamer", e.EntryID, a.query)
 			}
-			ui.Segmented(c, &r.tab, "正文", "原文", "对比").Label("正文视图")
+			reviewDocumentTabs(c, &r.tab, false)
+			ui.Divider(c)
 			ui.Scroll(c.Key(fmt.Sprint(e.ID, r.tab))).Grow(1).Gap(6).Children(func() { r.document(c, d) })
-			muted(c, fmt.Sprintf("%s · %s   v%d · %s   %s", label(e.Category), e.Kind, e.Number, reviewBadge(e), reviewDate(e.Created)))
+			reviewCaption(c, reviewMeta(label(e.Category), e.versionLabel(), reviewBadge(e), reviewDate(e.Created), e.Kind))
 		})
 	}).Grow(1).FillWidth().Changed() {
 		r.split = max(250, min(pane, maxPane))

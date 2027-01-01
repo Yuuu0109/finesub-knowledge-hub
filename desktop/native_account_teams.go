@@ -74,42 +74,55 @@ func (a *nativeApp) managedTeamsView(c *ui.Context) {
 			s.target = nil
 		}
 	})
-	for _, team := range s.managed {
-		id := str(team, "id")
-		card(c.Key(id), func() {
-			bar(c, func() {
-				ui.Text(c, str(team, "name")).Bold().Grow(1)
-				if yes(team, "current") {
-					muted(c, "当前团队")
-				}
-				if yes(team, "active") {
-					muted(c, "已启用")
-				} else {
-					muted(c, "已停用")
-				}
-			})
-			muted(c, str(team, "slug")+" · "+a.accountProfileName(str(team, "profile")))
-			bar(c, func() {
-				if action(c, "编辑") {
-					s.edit, s.target = "update", team
-					s.teamName, s.teamProfile = str(team, "name"), str(team, "profile")
-				}
-				if team["admin_ids"] != nil && action(c, "分配管理员") {
-					s.edit, s.target = "admins", team
-					s.selected = accountStrings(team["admin_ids"])
-				}
-				if !isDefaultTeam(team) {
-					label := "启用团队"
-					if yes(team, "active") {
-						label = "停用团队"
-					}
-					if action(c, label) {
-						a.askToggleTeam(team, label)
-					}
-				}
-			})
+	const state, actions = 78, 260
+	accountTable(c, func() {
+		accountHeader(c, func() {
+			ui.Text(c, "团队名称与标识").Grow(1)
+			ui.Text(c, "状态").Width(state)
+			ui.Text(c, "操作").Width(actions)
 		})
-	}
+		if len(s.managed) == 0 {
+			accountLine(c, func() { muted(c, "暂无团队") })
+		}
+		for _, team := range s.managed {
+			id := str(team, "id")
+			accountLine(c.Key(id), func() {
+				ui.Column(c).Grow(1).Gap(4).Children(func() {
+					accountTitle(c, str(team, "name"))
+					accountCaption(c, str(team, "slug")+" · "+a.accountProfileName(str(team, "profile")))
+				})
+				ui.Column(c).Width(state).Gap(4).Children(func() {
+					if yes(team, "active") {
+						accountStateText(c, "已启用", true)
+					} else {
+						accountStateText(c, "已停用", false)
+					}
+					if yes(team, "current") {
+						muted(c, "当前团队")
+					}
+				})
+				ui.Row(c).Width(actions).Gap(6).Wrap().Children(func() {
+					if accountRowAction(c, "编辑") {
+						s.edit, s.target = "update", team
+						s.teamName, s.teamProfile = str(team, "name"), str(team, "profile")
+					}
+					if team["admin_ids"] != nil && accountRowAction(c, "分配管理员") {
+						s.edit, s.target = "admins", team
+						s.selected = accountStrings(team["admin_ids"])
+					}
+					if !isDefaultTeam(team) {
+						label := "启用团队"
+						if yes(team, "active") {
+							label = "停用团队"
+						}
+						if accountRowAction(c, label) {
+							a.askToggleTeam(team, label)
+						}
+					}
+				})
+			})
+		}
+	})
 }
 
 func (a *nativeApp) askToggleTeam(team object, label string) {
@@ -123,7 +136,7 @@ func (a *nativeApp) askToggleTeam(team object, label string) {
 			message += "你也将退出当前团队。"
 		}
 	}
-	a.confirm(label+"「"+str(team, "name")+"」", message, func() {
+	a.confirm(label, "「"+str(team, "name")+"」"+message, func() {
 		if !a.accountSuper() {
 			return
 		}
@@ -135,7 +148,7 @@ func (a *nativeApp) askToggleTeam(team object, label string) {
 
 func (a *nativeApp) editTeamView(c *ui.Context) {
 	s := &a.account
-	card(c, func() {
+	accountForm(c, func() {
 		switch s.edit {
 		case "create":
 			heading(c, "新建隔离团队")
@@ -143,7 +156,7 @@ func (a *nativeApp) editTeamView(c *ui.Context) {
 		case "update":
 			heading(c, "编辑团队 · "+str(s.target, "slug"))
 		case "admins":
-			heading(c, "分配管理员 · "+str(s.target, "name"))
+			accountTitle(c, "分配管理员 · "+str(s.target, "name")).FontSize(16)
 			a.grantView(c)
 		}
 		if s.edit != "admins" {
@@ -154,6 +167,7 @@ func (a *nativeApp) editTeamView(c *ui.Context) {
 			}
 		}
 		bar(c, func() {
+			ui.Spacer(c)
 			if action(c, "取消") {
 				s.edit = ""
 				s.target = nil
@@ -253,7 +267,7 @@ var accountInviteStatus = map[string]string{"active": "可使用", "revoked": "�
 func (a *nativeApp) invitesView(c *ui.Context) {
 	s := &a.account
 	bar(c, func() {
-		ui.Text(c, s.name).Bold().Grow(1)
+		accountTitle(c, s.name).Grow(1)
 		if action(c, "刷新团队口令") {
 			a.loadAccountTab("invites", 1)
 		}
@@ -262,44 +276,58 @@ func (a *nativeApp) invitesView(c *ui.Context) {
 			s.permanent, s.unlimited = false, false
 		}
 	})
-	if len(s.invites) == 0 {
-		muted(c, "暂无团队口令")
-	}
-	for _, row := range s.invites {
-		id, status := str(row, "id"), str(row, "status")
-		card(c.Key(id), func() {
-			bar(c, func() {
-				ui.Text(c, "••••"+str(row, "hint")).Bold()
-				ui.Text(c, accountInviteStatus[status])
-				ui.Spacer(c)
-				if action(c, "查看使用者") {
-					s.target, s.edit = row, "uses"
-				}
-				if status == "active" && action(c, "撤销") {
-					a.confirm("撤销团队口令", "尾号 "+str(row, "hint")+" 的团队口令将立即失效，已加入的成员不受影响。", func() {
-						a.updateAccountSetting("POST", "/team/invites/"+url.PathEscape(id)+"/revoke", object{}, "团队口令已撤销", nil)
-					})
-				}
-			})
-			limit, expiry := "不限", "永久有效"
-			if row["max_uses"] != nil {
-				limit = str(row, "max_uses")
-			}
-			if row["expires_at"] != nil {
-				expiry = "有效期至 " + time.Unix(int64(num(row, "expires_at")), 0).Local().Format("2006-01-02 15:04")
-			}
-			owner := str(accountFind(a.people, str(row, "created_by")), "name")
-			if owner == "" {
-				owner = "管理员"
-			}
-			muted(c, owner+" · "+accountDate(row)+" · 已用 "+str(row, "uses")+" / "+limit+" · "+expiry)
+	const code, status, actions = 84, 94, 160
+	accountTable(c, func() {
+		accountHeader(c, func() {
+			ui.Text(c, "团队口令").Width(code)
+			ui.Text(c, "状态与次数").Width(status)
+			ui.Text(c, "创建与有效期").Grow(1)
+			ui.Text(c, "操作").Width(actions)
 		})
-	}
+		if len(s.invites) == 0 {
+			accountLine(c, func() { muted(c, "暂无团队口令") })
+		}
+		for _, row := range s.invites {
+			id, state := str(row, "id"), str(row, "status")
+			accountLine(c.Key(id), func() {
+				ui.Text(c, "••••"+str(row, "hint")).Bold().Width(code)
+				limit, expiry := "不限", "永久有效"
+				if row["max_uses"] != nil {
+					limit = str(row, "max_uses")
+				}
+				if row["expires_at"] != nil {
+					expiry = "有效期至 " + time.Unix(int64(num(row, "expires_at")), 0).Local().Format("2006-01-02 15:04")
+				}
+				owner := str(accountFind(a.people, str(row, "created_by")), "name")
+				if owner == "" {
+					owner = "管理员"
+				}
+				ui.Column(c).Width(status).Gap(4).Children(func() {
+					accountStateText(c, accountInviteStatus[state], state == "active")
+					accountCaption(c, str(row, "uses")+" / "+limit)
+				})
+				ui.Column(c).Grow(1).Gap(4).Children(func() {
+					accountCaption(c, accountDate(row)+" · "+owner).TextColor(c.Theme().Text)
+					accountCaption(c, expiry)
+				})
+				ui.Row(c).Width(actions).Gap(6).Wrap().Children(func() {
+					if accountRowAction(c, "查看使用者") {
+						s.target, s.edit = row, "uses"
+					}
+					if state == "active" && accountRowAction(c, "撤销") {
+						a.confirm("撤销团队口令", "尾号 "+str(row, "hint")+" 的团队口令将立即失效，已加入的成员不受影响。", func() {
+							a.updateAccountSetting("POST", "/team/invites/"+url.PathEscape(id)+"/revoke", object{}, "团队口令已撤销", nil)
+						})
+					}
+				})
+			})
+		}
+	})
 }
 
 func (a *nativeApp) inviteForm(c *ui.Context) {
 	s := &a.account
-	card(c, func() {
+	accountForm(c, func() {
 		switch s.edit {
 		case "uses":
 			heading(c, "团队口令使用者")
@@ -311,15 +339,19 @@ func (a *nativeApp) inviteForm(c *ui.Context) {
 			for _, p := range members {
 				ui.Text(c, str(p, "name"))
 			}
-			if action(c, "完成") {
-				s.edit = ""
-				s.target = nil
-			}
+			bar(c, func() {
+				ui.Spacer(c)
+				if action(c, "完成") {
+					s.edit = ""
+					s.target = nil
+				}
+			})
 		case "code":
 			heading(c, "团队口令已创建")
-			ui.TextInput(c, &s.code).Label("团队口令").ReadOnly(true)
+			ui.TextInput(c, &s.code).FillWidth().Height(38).Label("团队口令").ReadOnly(true)
 			muted(c, "完整团队口令只显示一次，请复制后再关闭。")
 			bar(c, func() {
+				ui.Spacer(c)
 				if action(c, "完成") {
 					s.edit = ""
 					s.code = ""
@@ -337,6 +369,7 @@ func (a *nativeApp) inviteForm(c *ui.Context) {
 			accountField(c, "使用次数", "1 至 1000000", &s.uses).Disabled(s.unlimited)
 			ui.Checkbox(c, &s.unlimited, "不限次数")
 			bar(c, func() {
+				ui.Spacer(c)
 				if action(c, "取消") {
 					s.edit = ""
 					return

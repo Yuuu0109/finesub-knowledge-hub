@@ -66,19 +66,22 @@ func editorSections(text string) []editorSection {
 	return sections
 }
 
+const editorInset = 8 // one side of MyGo's 1 DIP split line
+
 func (a *nativeApp) viewEditor(c *ui.Context) {
 	e := &a.editor
 	if e.width == 0 {
 		e.width = 276
 	}
-	windowWidth, _ := c.Size()
-	// Reserve the shell sidebar, margins and at least 412 DIPs of document.
-	maxPane := max(float32(232), min(float32(460), windowWidth-670))
+	// Limit the visible split without overwriting a wider saved preference.
+	workspace := contentWidth(c)
+	maxPane := max(float32(232), min(float32(460), workspace*0.38, workspace-412-editorInset-1))
 	width := max(232, min(e.width, maxPane))
 	split := ui.Split(c, &width, func() {
 		a.editorEntries(c)
 	}, func() {
-		ui.Column(c).Fill().Margin(0, 0, 0, 6).Background(paper).Border(1, rule).Radius(12).Clip().Children(func() {
+		pane := ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Margin(0, 0, 0, editorInset).Label("正文面板")
+		pane.Background(paper).Border(1, rule).Radius(10).Clip().Children(func() {
 			if reason := e.library.ReadOnlyReason; reason != "" {
 				ui.Text(c, reason).Padding(8, 12).FillWidth().Background(ui.Hex("#fbf3e2")).TextColor(c.Theme().Warning).MaxLines(2).Tooltip(reason)
 			}
@@ -129,7 +132,6 @@ func (a *nativeApp) editorPicker(c *ui.Context) {
 	if name == "" {
 		name = "选择知识库"
 	}
-	w, _ := c.Size()
 	ui.MenuButton(c, name, func(m *ui.Menu) {
 		counts := make(map[string]int)
 		for _, item := range e.slots {
@@ -145,21 +147,28 @@ func (a *nativeApp) editorPicker(c *ui.Context) {
 				a.loadEditorLibrary(item.Name, false)
 			}
 		}
-	}).Label("切换编辑的知识库").Tooltip(name + "（仅切换编辑对象）").Width(min(240, max(150, w*0.16))).Disabled(a.busy != "" || len(e.slots) == 0)
+	}).Label("切换编辑的知识库").Tooltip(name + "（仅切换编辑对象）").
+		MinWidth(176).MaxWidth(min(320, contentWidth(c)*0.34)).Height(36).
+		Disabled(a.busy != "" || len(e.slots) == 0)
 }
 
 func editorTabs(c *ui.Context, selected *int, label string, names ...string) bool {
 	t := c.Theme()
 	parts := ui.SegmentedBase(c, selected, len(names))
-	parts.Track.Label(label).AlignItems(ui.Center).Gap(2).Children(func() {
+	parts.Track.Label(label).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(2).Children(func() {
 		for i, name := range names {
-			item := parts.Segment(i).Padding(6, 6).Radius(5).Label(name)
+			item := parts.Segment(i).Height(32).Padding(0, 7).Radius(6).Label(name)
 			if i == *selected {
 				item.Background(t.Accent.Alpha(0.11)).TextColor(t.Accent)
 			} else if item.Hovered() {
-				item.Background(t.Surface)
+				item.Background(t.SurfaceHover)
 			}
-			item.Children(func() { ui.Text(c, name).FontSize(13).SingleLine() })
+			item.Children(func() {
+				text := ui.Text(c, name).FontSize(13).SingleLine()
+				if i == *selected {
+					text.FontWeight(600)
+				}
+			})
 		}
 	})
 	return parts.Track.Changed()
@@ -168,8 +177,9 @@ func editorTabs(c *ui.Context, selected *int, label string, names ...string) boo
 func (a *nativeApp) editorEntries(c *ui.Context) {
 	e := &a.editor
 	t := c.Theme()
-	ui.Column(c).Fill().Margin(0, 6, 0, 0).Padding(10).Background(paper).Border(1, rule).Radius(12).Gap(10).Children(func() {
-		search := ui.SearchField(c, &e.query).FillWidth().Placeholder("搜索名称或简介").Label("搜索词条")
+	pane := ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Margin(0, editorInset, 0, 0).Label("词条面板")
+	pane.Padding(13, 10, 6, 10).Background(paper).Border(1, rule).Radius(10).Clip().Gap(10).Children(func() {
+		search := ui.SearchField(c, &e.query).FillWidth().Height(36).Tooltip("搜索名称或简介 (Ctrl+K)").Label("搜索词条")
 		if c.Shortcut(ui.Cmd, ui.KeyK) {
 			search.Focus().SetTextSelection(0, len([]rune(e.query)))
 		}
@@ -178,37 +188,51 @@ func (a *nativeApp) editorEntries(c *ui.Context) {
 			e.filterEditorEntries()
 			e.list.ScrollTo(0, ui.Start)
 		}
+		ui.Box(c).Height(1).FillWidth().Background(rule)
 		row := func(i int) LocalEntry { return e.library.Entries[e.visible[i]] }
 		e.list.Key = func(i int) any { return row(i).ID }
 		e.list.Label = func(i int) string { return row(i).Name }
 		selection := e.selected
 		e.list.Selected = &selection
+		// List uses Accent as the selected row's fill. Keep the draft dot
+		// visible on that row as well as on unselected rows.
+		listTheme := *t
+		listTheme.Accent, listTheme.AccentText = t.Accent.Alpha(0.11), t.Accent
+		c.SetTheme(&listTheme)
 		items := ui.List(c, &e.list, len(e.visible), func(i int) {
 			entry := row(i)
-			ui.Row(c).FillWidth().Gap(6).Padding(9, 10).AlignItems(ui.Center).Children(func() {
-				name := ui.Text(c, entry.Name).Grow(1).Shrink(1).SingleLine()
+			ui.Row(c).FillWidth().Gap(6).Padding(10).AlignItems(ui.Center).Children(func() {
+				tip := entry.Name
 				if entry.Intro != "" {
-					name.Tooltip(entry.Intro)
+					tip += "\n" + entry.Intro
+				}
+				name := ui.Text(c, entry.Name).Grow(1).SingleLine().Tooltip(tip)
+				if i == selection {
+					name.FontWeight(600)
 				}
 				dirty := e.pending[entry.ID]
 				if e.document != nil && e.document.entry.ID == entry.ID {
 					dirty = e.document.dirty()
 				}
 				if dirty {
-					ui.Box(c).Size(6, 6).Radius(3).Background(t.Accent).Label("有草稿").Tooltip("有草稿")
+					ui.Box(c).Size(6, 6).Shrink(0).Radius(3).Background(t.Accent).Label("有草稿").Tooltip("有草稿")
 				}
 			})
 		}).FillWidth().Grow(1).Label("知识条目").Disabled(a.busy != "")
+		c.SetTheme(t)
 		if len(e.visible) == 0 && e.library.LibraryKey != "" {
 			items.Children(func() { muted(c, "没有匹配的词条") })
 		}
 		if items.Changed() && selection >= 0 && selection < len(e.visible) && e.selected != selection {
 			a.loadEditorEntry(row(selection).ID, false)
 		}
-		bar(c, func() {
+		ui.Box(c).Height(1).FillWidth().Background(rule)
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 4).Children(func() {
 			muted(c, fmt.Sprintf("共 %d 条", len(e.visible)))
 			ui.Spacer(c)
-			if ui.Button(c, "刷新").Label("刷新词条列表").Disabled(a.busy != "").Clicked() {
+			refresh := flatButton(c, "刷新词条列表").Tooltip("刷新词条列表").Size(30, 30).Center().Disabled(a.busy != "")
+			refresh.Children(func() { symbol(c, "rotate-cw", 16) })
+			if refresh.Clicked() {
 				a.enterEditor()
 			}
 		})
@@ -235,13 +259,13 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 	d := e.document
 	readOnly := e.library.ReadOnlyReason != ""
 	t := c.Theme()
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(10, 14).Gap(10).Children(func() {
-		ui.Text(c, d.entry.Name).Bold().FontSize(17).Grow(1).Shrink(1).SingleLine().Tooltip(d.entry.Name)
-		status := ui.Text(c, d.saveStatus(readOnly)).Role(ui.RoleStatus).FontSize(12).TextColor(t.TextMuted)
+	ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Padding(11, 14).Gap(10).Children(func() {
+		ui.Text(c, d.entry.Name).Bold().FontSize(16).Grow(1).SingleLine().Tooltip(d.entry.Name).Label("词条标题 " + d.entry.Name)
+		status := ui.Text(c, d.saveStatus(readOnly)).Role(ui.RoleStatus).SingleLine().Shrink(0).FontSize(12).TextColor(t.TextMuted)
 		if d.dirty() {
 			status.TextColor(ui.Hex("#925b18"))
 		}
-		ui.PrimaryButton(c, "保存").Tooltip("保存到本机 (Ctrl+S)").Disabled(!d.dirty() || readOnly || a.busy != "").OnClick(func() { a.saveEditor(false) })
+		ui.PrimaryButton(c, "保存").Height(34).Shrink(0).Tooltip("保存到本机 (Ctrl+S)").Disabled(!d.dirty() || readOnly || a.busy != "").OnClick(func() { a.saveEditor(false) })
 	})
 	if d.message != "" {
 		ui.Text(c, d.message).TextColor(ui.Hex("#a64131")).Padding(4, 12).MaxLines(2).Tooltip(d.message)
@@ -263,7 +287,8 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 			}
 		})
 	}
-	ui.Row(c).FillWidth().Wrap().Padding(6, 10).Gap(4).AlignItems(ui.Center).Background(t.Background).Children(func() {
+	ui.Box(c).Height(1).FillWidth().Background(rule)
+	ui.Row(c).FillWidth().Shrink(0).Padding(6, 10).Gap(6).AlignItems(ui.Center).Background(t.Background).Children(func() {
 		editorTabs(c, &d.tab, "正文视图", "编辑", "预览", "对比")
 		ui.Spacer(c)
 		ui.MenuButton(c, "章节", func(m *ui.Menu) {
@@ -277,8 +302,8 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 					d.body.GoTo(editor.Pos{Line: section.line})
 				}
 			}
-		}).Padding(5, 6).Label("跳转章节")
-		if ui.Button(c, "查找").Padding(5, 8).Tooltip("查找正文 (Ctrl+F)").Clicked() || c.Shortcut(ui.Cmd, ui.KeyF) {
+		}).Height(32).Padding(0, 9).Label("跳转章节")
+		if ui.Button(c, "查找").Height(32).Padding(0, 9).Tooltip("查找正文 (Ctrl+F)").Clicked() || c.Shortcut(ui.Cmd, ui.KeyF) {
 			d.tab = 0
 			d.body.Run(editor.Find)
 		}
@@ -289,8 +314,9 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 			if m.Item("格式说明").Chosen() {
 				d.help = true
 			}
-		}).Padding(5, 6).Label("更多操作")
+		}).Height(32).Padding(0, 9).Label("更多操作")
 	})
+	ui.Box(c).Height(1).FillWidth().Background(rule)
 	switch d.tab {
 	case 0:
 		d.body.ReadOnly = readOnly || a.busy != ""
@@ -299,7 +325,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 			d.body.Theme = editor.DefaultTheme(t)
 			d.body.Theme.Background = paper
 		}
-		body := editor.View(c.Key(d.body), d.body).Margin(8, 12).Grow(1).AlignSelf(ui.Stretch)
+		body := editor.View(c.Key(d.body), d.body).Margin(12, 14).Grow(1).AlignSelf(ui.Stretch)
 		if d.restoreY > 0 && body.Bounds().H > 0 {
 			d.body.SetScrollY(d.restoreY)
 			d.scrollY, d.restoreY = d.body.ScrollY(), 0
@@ -331,7 +357,8 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 		}
 	}
 	a.tickEditor(c)
-	ui.Text(c, fmt.Sprintf("%d 字", d.count)).FillWidth().TextAlign(ui.End).TextColor(t.TextMuted).FontSize(12).Padding(8, 14)
+	ui.Box(c).Height(1).FillWidth().Background(rule)
+	ui.Text(c, fmt.Sprintf("%d 字", d.count)).Height(46).FillWidth().TextAlign(ui.End).TextColor(t.TextMuted).FontSize(12).Padding(14)
 	if c.Shortcut(ui.Cmd, ui.KeyS) && !d.help && !d.conflict {
 		a.saveEditor(false)
 	}
@@ -350,7 +377,13 @@ func editorFindBar(c *ui.Context, panel ui.Element, f *editor.FindBar) {
 	t := c.Theme()
 	panel.Row().Padding(5).AlignItems(ui.Center).Gap(4).Background(t.Surface).Border(1, t.Border).Radius(6).Children(func() {
 		f.QueryInput(ui.TextInput(c, f.Query()).Width(122).Label("查找正文").Placeholder("查找正文"))
-		ui.Text(c, f.Status()).Role(ui.RoleStatus).FontSize(12).SingleLine().MaxWidth(74)
+		count, current := f.Matches()
+		full := f.Status()
+		status := full
+		if count > 0 {
+			status = fmt.Sprintf("%d / %d", current+1, count)
+		}
+		ui.Text(c, status).Role(ui.RoleStatus).FontSize(12).SingleLine().MaxWidth(110).Tooltip(full)
 		for _, b := range []struct {
 			name, key string
 			run       func()

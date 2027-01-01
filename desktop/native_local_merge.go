@@ -114,13 +114,29 @@ func (a *nativeApp) viewLocalMerge(c *ui.Context) {
 	busy := a.busy != ""
 	remaining, next := f.remaining()
 	ready := !busy && remaining == 0
+	localPanelBody(c.Key(p.ID)).Label("预览知识库").Children(func() {
+		a.localMergePreview(c, remaining, next, ready)
+	})
+	localPanelBody(c.Key("locations")).MaxHeight(80).Shrink(0).Gap(4).Children(func() {
+		ui.Text(c, "应用位置  "+p.Target).FontSize(13).TextColor(c.Theme().TextMuted).Selectable()
+		if f.saved != "" {
+			paragraph(c, "已保存到 "+f.saved)
+		}
+	})
+	a.localApplyActions(c, ready)
+}
+
+func (a *nativeApp) localMergePreview(c *ui.Context, remaining int, next string, ready bool) {
+	f := &a.local.merge
+	p := f.plan
+	busy := a.busy != ""
 	svc := a.svc
 	title := p.Source
 	if f.merge {
 		title = p.Base + " ＋ " + p.Source
 	}
 	bar(c, func() {
-		ui.Text(c, title).Bold().Grow(1)
+		ui.Text(c, title).Bold().Grow(1).Selectable()
 		if f.merge && f.team == nil {
 			ui.Select(c, &f.source, []string{originDB, originFolder}).Label("继续合入的来源").Disabled(!ready)
 			if ui.Button(c, "继续合入").Disabled(!ready).Clicked() {
@@ -134,6 +150,7 @@ func (a *nativeApp) viewLocalMerge(c *ui.Context) {
 		summary += fmt.Sprintf(" · 新增 %d · 去重 %d · 自动整理 %d · 模型处理 %d · 待选择 %d", p.Added, p.Identical, p.Merged, p.ModelResolved, remaining)
 	}
 	paragraph(c, summary)
+	details := ""
 	if f.merge {
 		history := "基础库没有可保留的历史。"
 		if p.PreservesHistory {
@@ -142,10 +159,13 @@ func (a *nativeApp) viewLocalMerge(c *ui.Context) {
 				history += fmt.Sprintf("修订 %d · 学习事件 %d · 证据 %d · 人工认可 %d。", h.Revisions, h.Events, h.Evidence, h.Acks)
 			}
 		}
-		muted(c, history+"正文 ZIP 不含历史。")
+		details = history + "正文 ZIP 不含历史。"
 	}
 	if p.SkippedPrivate > 0 {
-		muted(c, fmt.Sprintf("已跳过 %d 项仅自己可见的内容。", p.SkippedPrivate))
+		details += fmt.Sprintf(" 已跳过 %d 项仅自己可见的内容。", p.SkippedPrivate)
+	}
+	if details != "" {
+		muted(c, strings.TrimSpace(details))
 	}
 	if f.includeLocal {
 		paragraph(c, "ZIP 可能包含私人内容，分享前请检查。")
@@ -164,16 +184,14 @@ func (a *nativeApp) viewLocalMerge(c *ui.Context) {
 	if len(p.Conflicts) > 0 {
 		a.viewLocalConflict(c, next)
 	}
-	if f.saved != "" {
-		paragraph(c, "已保存到 "+f.saved)
-	}
-	muted(c, "应用位置  "+p.Target)
-	prompt := "应用前请退出 Nonoka X。"
-	if a.local.status.HasLiveDB {
-		prompt += "原库会自动保存，可随时切回。"
-	}
-	muted(c, prompt)
-	bar(c, func() {
+}
+
+func (a *nativeApp) localApplyActions(c *ui.Context, ready bool) {
+	f := &a.local.merge
+	p := f.plan
+	busy := a.busy != ""
+	svc := a.svc
+	localPanelBar(c, func() {
 		ui.Button(c, "重新选择").Disabled(busy).OnClick(func() {
 			svc.DiscardLocalKnowledge(p.ID)
 			f.plan = nil
@@ -181,7 +199,11 @@ func (a *nativeApp) viewLocalMerge(c *ui.Context) {
 			f.saved = ""
 			f.choices = nil
 		})
-		ui.Spacer(c)
+		prompt := "应用前请退出 Nonoka X。"
+		if a.local.status.HasLiveDB {
+			prompt += "原库会自动保存，可随时切回。"
+		}
+		ui.Text(c, prompt).Grow(1).FontSize(13).TextColor(c.Theme().TextMuted)
 		apply := "确认替换"
 		if f.merge {
 			apply = "合并并应用"
@@ -215,34 +237,36 @@ func (a *nativeApp) viewLocalSources(c *ui.Context) {
 	f := &a.local.merge
 	busy := a.busy != ""
 	run := "选择并预览"
-	if f.team != nil {
-		ui.Text(c, "当前知识库 ＋ "+f.team.ReleaseName).Bold()
-		run = "预览合并"
-	} else {
-		files := []string{originDB, originFolder}
-		title := "新知识库"
+	localPanelBody(c.Key("sources")).Children(func() {
+		if f.team != nil {
+			ui.Text(c, "当前知识库 ＋ "+f.team.ReleaseName).Bold()
+			run = "预览合并"
+		} else {
+			files := []string{originDB, originFolder}
+			title := "新知识库"
+			if f.merge {
+				options := files
+				if a.local.status.HasLiveDB {
+					options = []string{originLive, originDB, originFolder}
+				}
+				ui.Field(c, "基础知识库", func() { ui.Select(c, &f.base, options).Disabled(busy) })
+				title = "要合入的知识库"
+			}
+			ui.Field(c, title, func() { ui.Select(c, &f.source, files).Disabled(busy) })
+			muted(c, "可选择 ZIP、SQLite 文件或 knowledge、rendered 文件夹。")
+		}
 		if f.merge {
-			options := files
-			if a.local.status.HasLiveDB {
-				options = []string{originLive, originDB, originFolder}
-			}
-			ui.Field(c, "基础知识库", func() { ui.Select(c, &f.base, options).Disabled(busy) })
-			title = "要合入的知识库"
-		}
-		ui.Field(c, title, func() { ui.Select(c, &f.source, files).Disabled(busy) })
-		muted(c, "可选择 ZIP、SQLite 文件或 knowledge、rendered 文件夹。")
-	}
-	if f.merge {
-		ui.Checkbox(c, &f.includeLocal, "包含仅自己可见的内容").Disabled(busy)
-		if f.includeLocal {
-			if f.team != nil {
-				muted(c, "只在本机合并，不上传私人内容，不使用模型。")
-			} else {
-				muted(c, "合入 SQLite 时将导入匹配的学习记录，未匹配记录和完整来源库保存在本机学习归档中。本次不使用模型。")
+			ui.Checkbox(c, &f.includeLocal, "包含仅自己可见的内容").Disabled(busy)
+			if f.includeLocal {
+				if f.team != nil {
+					muted(c, "只在本机合并，不上传私人内容，不使用模型。")
+				} else {
+					muted(c, "合入 SQLite 时将导入匹配的学习记录，未匹配记录和完整来源库保存在本机学习归档中。本次不使用模型。")
+				}
 			}
 		}
-	}
-	if ui.PrimaryButton(c, run).Disabled(busy).Clicked() {
+	})
+	if ui.PrimaryButton(c, run).Shrink(0).Disabled(busy).Clicked() {
 		base, source, include := localSourceKey(f.base), localSourceKey(f.source), f.includeLocal
 		svc := a.svc
 		if f.team != nil {
@@ -270,7 +294,7 @@ func (a *nativeApp) viewLocalConflict(c *ui.Context, next string) {
 		}
 	}
 	bar(c, func() {
-		if ui.Combobox(c, &selected, options).Label("同名词条").Grow(1).Disabled(busy).Changed() {
+		if ui.Combobox(c, &selected, options).Label("同名词条").Tooltip(f.selected).Grow(1).Disabled(busy).Changed() {
 			if _, path, ok := strings.Cut(selected, " · "); ok {
 				a.selectLocalConflict(path)
 			}
@@ -314,7 +338,11 @@ func (a *nativeApp) viewLocalConflict(c *ui.Context, next string) {
 						f.choose(side.id)
 					}
 				})
-				ui.TextArea(c, &side.doc.Body).ReadOnly(true).Height(bodyHeight).Label(side.title + "正文")
+				// A read-only TextArea initializes its caret at the end. Start
+				// every comparison at the first line, with a separate scrollbar.
+				ui.Scroll(c).Height(bodyHeight).Gap(4).Padding(8, 12, 8, 8).Border(1, c.Theme().Border).Radius(6).Label(side.title + "正文").Children(func() {
+					paragraph(c, side.doc.Body)
+				})
 			})
 		}
 	})

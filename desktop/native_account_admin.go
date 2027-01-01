@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -23,9 +24,7 @@ func (a *nativeApp) settingsView(c *ui.Context) {
 			if tab.id == "teams" && !a.accountSuper() {
 				continue
 			}
-			if tab.id == s.tab {
-				ui.PrimaryButton(c, tab.name)
-			} else if action(c, tab.name) {
+			if sectionTab(c, tab.name, s.tab == tab.id) {
 				a.loadAccountTab(tab.id, 1)
 			}
 		}
@@ -79,8 +78,8 @@ func (a *nativeApp) accountProfileField(c *ui.Context, id *string) {
 		names[i] = a.accountProfileName(key)
 	}
 	name := a.accountProfileName(*id)
-	ui.Text(c, "导出兼容规则").Bold()
-	if ui.Select(c, &name, names).Label("导出兼容规则").Changed() {
+	ui.Text(c, "导出兼容规则").FontSize(13).FontWeight(500)
+	if ui.Select(c, &name, names).Label("导出兼容规则").FillWidth().Height(38).Changed() {
 		if i := slices.Index(names, name); i >= 0 {
 			*id = options[i]
 		}
@@ -89,7 +88,7 @@ func (a *nativeApp) accountProfileField(c *ui.Context, id *string) {
 
 func (a *nativeApp) knowledgeSettings(c *ui.Context) {
 	s := &a.account
-	card(c, func() {
+	accountForm(c, func() {
 		heading(c, "知识库与兼容设置")
 		accountField(c, "知识库名称", "输入名称", &s.name)
 		a.accountProfileField(c, &s.profile)
@@ -102,6 +101,7 @@ func (a *nativeApp) knowledgeSettings(c *ui.Context) {
 			muted(c, "仅分发独立包，不会覆盖个人库。历史风格请先用原生 migrate-style 核对。")
 		}
 		bar(c, func() {
+			ui.Spacer(c)
 			if primary(c, "保存设置") {
 				if !validAccountValue(s.name, 1, 100) || s.profile == "" {
 					a.toast("请填写知识库名称并选择兼容规则")
@@ -153,39 +153,62 @@ func (a *nativeApp) membersView(c *ui.Context) {
 			visible = append(visible, m)
 		}
 	}
-	muted(c, fmt.Sprintf("%s · %d 人", s.name, len(visible)))
-	for _, m := range visible {
-		id := str(m, "id")
-		status := "正常"
-		if !yes(m, "account_active") {
-			status = "账号已全局停用"
-		} else if !yes(m, "active") {
-			status = "已停用"
-		}
-		name := str(m, "name")
-		if id == str(a.user, "id") {
-			name += "（我）"
-		}
-		card(c.Key(id), func() {
-			bar(c, func() {
-				ui.Text(c, name).Bold().Grow(1)
-				ui.Text(c, accountRole(m))
-				muted(c, status)
-			})
-			muted(c, str(m, "username")+" · "+accountDate(object{"created_at": m["joined_at"]})+" 加入")
-			actions := accountMemberActions(a.user, m, users[id])
-			if len(actions) == 0 {
-				return
-			}
-			ui.Row(c).Wrap().Gap(8).Children(func() {
-				for _, op := range actions {
-					if action(c, op.label) {
-						a.askAccountChange(m, users[id], op)
-					}
-				}
-			})
-		})
+	compact := contentWidth(c)-8 < 850
+	actions, username := float32(284), float32(148)
+	if compact {
+		actions, username = 188, 96
 	}
+	if !a.accountSuper() {
+		actions = 104
+	}
+	const role, state = 78, 96
+	accountTable(c, func() {
+		accountLine(c, func() {
+			accountTitle(c, s.name).Grow(1)
+			muted(c, fmt.Sprintf("%d 人", len(visible)))
+		})
+		accountHeader(c, func() {
+			ui.Text(c, "成员").Grow(1)
+			ui.Text(c, "账号").Width(username)
+			ui.Text(c, "团队角色").Width(role)
+			ui.Text(c, "状态").Width(state)
+			ui.Text(c, "操作").Width(actions)
+		})
+		if len(visible) == 0 {
+			accountLine(c, func() { muted(c, "暂无匹配的成员") })
+		}
+		for _, m := range visible {
+			id := str(m, "id")
+			status := "正常"
+			if !yes(m, "account_active") {
+				status = "账号已全局停用"
+			} else if !yes(m, "active") {
+				status = "已停用"
+			}
+			name := str(m, "name")
+			if id == str(a.user, "id") {
+				name += "（我）"
+			}
+			accountLine(c.Key(id), func() {
+				ui.Column(c).Grow(1).Gap(5).Children(func() {
+					accountTitle(c, name)
+					if date := accountDate(object{"created_at": m["joined_at"]}); date != "" {
+						accountCaption(c, date+" 加入").FontSize(12)
+					}
+				})
+				accountCaption(c, str(m, "username")).Width(username).TextColor(c.Theme().Text)
+				ui.Text(c, accountRole(m)).Width(role).FontSize(13)
+				accountStateText(c, status, status == "正常").Width(state)
+				ui.Row(c).Width(actions).Wrap().Gap(6).Children(func() {
+					for _, op := range accountMemberActions(a.user, m, users[id]) {
+						if accountRowAction(c, op.label) {
+							a.askAccountChange(m, users[id], op)
+						}
+					}
+				})
+			})
+		}
+	})
 }
 
 type accountOperation struct{ kind, label string }
@@ -291,7 +314,7 @@ func (a *nativeApp) askAccountChange(m, account object, op accountOperation) {
 
 func (a *nativeApp) newAccountView(c *ui.Context) {
 	s := &a.account
-	card(c, func() {
+	accountForm(c, func() {
 		title := "创建成员账号"
 		if s.edit == "admin" {
 			title = "创建管理员账号"
@@ -301,6 +324,7 @@ func (a *nativeApp) newAccountView(c *ui.Context) {
 		accountField(c, "昵称", "输入昵称", &s.nickname)
 		enter := accountField(c, "初始密码", "至少 10 个字符", &s.password).Password().Submitted()
 		bar(c, func() {
+			ui.Spacer(c)
 			if action(c, "取消") {
 				s.edit, s.nickname, s.username, s.password = "", "", "", ""
 				return
@@ -331,32 +355,55 @@ func (a *nativeApp) accountAudit(c *ui.Context) {
 			a.loadAccountTab("audit", s.auditPage+1)
 		}
 	})
-	for _, log := range s.logs {
-		card(c.Key(str(log, "id")), func() {
-			title := str(log, "action")
-			if text := auditActionNames[title]; text != "" {
-				title = text
-			}
-			bar(c, func() {
-				ui.Text(c, title).Bold()
-				ui.Text(c, str(log, "actor")).Grow(1)
-				muted(c, accountDate(log))
-			})
-			detail := obj(log, "detail")
-			for _, key := range slices.Sorted(maps.Keys(detail)) {
-				v := detail[key]
-				value, ok := v.(string)
-				if !ok {
-					data, _ := json.Marshal(v)
-					value = string(data)
+	accountTable(c, func() {
+		if len(s.logs) == 0 {
+			accountLine(c, func() { muted(c, "暂无操作记录") })
+		}
+		for _, log := range s.logs {
+			panel := ui.Column(c.Key(str(log, "id"))).FillWidth().Gap(8).Padding(12, 16)
+			expanded := ui.Local(panel, "expanded", func() bool { return false })
+			panel.Children(func() {
+				title := str(log, "action")
+				if text := auditActionNames[title]; text != "" {
+					title = text
 				}
-				paragraph(c, key+"  "+value)
-			}
-		})
-	}
-	if len(s.logs) == 0 {
-		muted(c, "暂无操作记录")
-	}
+				detail := obj(log, "detail")
+				var lines []string
+				for _, key := range slices.Sorted(maps.Keys(detail)) {
+					v := detail[key]
+					value, ok := v.(string)
+					if !ok {
+						data, _ := json.Marshal(v)
+						value = string(data)
+					}
+					lines = append(lines, key+"  "+value)
+				}
+				all := strings.Join(lines, "\n")
+				long := utf8.RuneCountInString(all) > 42 || strings.Count(all, "\n") > 1
+				ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
+					accountTitle(c, title).MaxWidth(240)
+					accountCaption(c, str(log, "actor")).Grow(1)
+					muted(c, accountDate(log))
+					if long {
+						button := "展开详情"
+						if *expanded {
+							button = "收起详情"
+						}
+						if accountRowAction(c, button) {
+							*expanded = !*expanded
+						}
+					}
+				})
+				if all != "" {
+					if long && !*expanded {
+						ui.Text(c, all).FontSize(13).TextColor(c.Theme().TextMuted).MaxLines(2).FillWidth()
+					} else {
+						paragraph(c, all)
+					}
+				}
+			})
+		}
+	})
 }
 
 var auditActionNames = map[string]string{

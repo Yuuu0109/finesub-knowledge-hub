@@ -172,13 +172,15 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 	busy := a.busy != ""
 	if f.editing != nil {
 		slot := *f.editing
-		heading(c, "重命名知识库")
-		muted(c, slot.display+"   "+localTimestamp(slot.UpdatedAt))
 		var submitted bool
-		ui.Field(c, "本机显示名称", func() {
-			submitted = ui.TextInput(c.Key(slot.Name), &f.label).Disabled(busy).AutoFocus().Submitted()
+		localPanelBody(c.Key("rename")).Children(func() {
+			heading(c, "重命名知识库")
+			muted(c, slot.display+"   "+localTimestamp(slot.UpdatedAt))
+			ui.Field(c, "本机显示名称", func() {
+				submitted = ui.TextInput(c.Key(slot.Name), &f.label).Disabled(busy).AutoFocus().Submitted()
+			})
 		})
-		bar(c, func() {
+		localPanelBar(c, func() {
 			ui.Spacer(c)
 			if ui.Button(c, "取消").Disabled(busy).Clicked() {
 				f.editing = nil
@@ -207,7 +209,7 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 	quick := f.selection(true)
 	quickBytes := localCopyBytes(quick)
 	total := f.view.TotalBytes
-	bar(c, func() {
+	localPanelBar(c, func() {
 		caption := "总占用"
 		if partial {
 			caption = "已统计"
@@ -224,7 +226,7 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 		}
 	})
 	if total > 0 {
-		ui.Row(c).Height(8).Radius(4).Clip().Children(func() {
+		ui.Row(c).Height(8).Shrink(0).Radius(4).Clip().Children(func() {
 			for _, part := range []struct {
 				bytes int64
 				color string
@@ -235,20 +237,22 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 			}
 		})
 	}
-	muted(c, fmt.Sprintf("可一键清理 %s     仅手动删除 %s     已保护 %s", localBytes(quickBytes), localBytes(eligibleBytes-quickBytes), localBytes(total-eligibleBytes)))
-	if partial {
-		muted(c, "无法完整读取的知识库不计入总占用，也不能删除。")
-	}
-	if f.notice != "" {
-		paragraph(c, f.notice)
-	}
+	ui.Column(c).Shrink(0).Gap(4).Children(func() {
+		muted(c, fmt.Sprintf("可一键清理 %s     仅手动删除 %s     已保护 %s", localBytes(quickBytes), localBytes(eligibleBytes-quickBytes), localBytes(total-eligibleBytes)))
+		if partial {
+			muted(c, "无法完整读取的知识库不计入总占用，也不能删除。")
+		}
+		if f.notice != "" {
+			localPanelBody(c.Key("notice")).MaxHeight(56).Children(func() { paragraph(c, f.notice) })
+		}
+	})
 	if len(f.slots) == 0 {
 		if !busy {
 			muted(c, "暂无本地知识库")
 		}
 		return
 	}
-	bar(c, func() {
+	localPanelBar(c, func() {
 		all := eligible > 0 && len(f.selection(false)) == eligible
 		if ui.Checkbox(c, &all, "全选可删除项").Disabled(busy || eligible == 0).Changed() {
 			for i, slot := range f.slots {
@@ -258,18 +262,17 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 		ui.Spacer(c)
 		ui.Select(c, &f.order, []string{"默认排序", "按占用从大到小", "按名称排序"}).Label("知识库排序").Disabled(busy)
 	})
-	_, h := c.Size()
-	ui.Scroll(c).MaxHeight(min(420, h*0.43)).Gap(8).Padding(6).Dividers(1, c.Theme().Border).Children(func() {
+	localPanelBody(c.Key("copies")).Label("知识库清单").Dividers(1, rule).Children(func() {
 		for _, slot := range f.ordered() {
-			ui.Row(c.Key(slot.Name)).Gap(12).Padding(4).Children(func() {
+			ui.Row(c.Key(slot.Name)).Gap(12).Padding(6, 0).Children(func() {
 				ui.Checkbox(c, &slot.selected, "").Label("选择 " + slot.display).Disabled(busy || !slot.CanDelete)
 				ui.Column(c).Grow(1).Gap(5).Children(func() {
-					bar(c, func() {
+					ui.Row(c).Gap(8).Children(func() {
 						ui.Text(c, slot.display).Bold().Shrink(1)
 						if slot.CanClean {
 							localTag(c, "可清理", false)
 						} else if slot.Reason != "" {
-							muted(c, slot.Reason)
+							ui.Text(c, slot.Reason).FontSize(13).TextColor(c.Theme().TextMuted).MaxWidth(170).Shrink(0)
 						}
 					})
 					muted(c, "保存时间  "+localTimestamp(slot.UpdatedAt))
@@ -278,7 +281,7 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 				if slot.Incomplete {
 					size = "未知"
 				}
-				ui.Text(c, size).Bold()
+				ui.Text(c, size).Bold().Shrink(0)
 				if ui.Button(c, "重命名").Label("重命名 " + slot.display).Disabled(busy).Clicked() {
 					f.editing = slot
 					f.label = slot.Label
@@ -288,13 +291,13 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 						a.confirmLocalCleanup([]localCopy{*slot}, false)
 					}
 				} else {
-					muted(c, "保护中")
+					ui.Text(c, "保护中").Width(58).TextAlign(ui.Center).FontSize(13).TextColor(c.Theme().TextMuted)
 				}
 			})
 		}
 	})
 	chosen := f.selection(false)
-	bar(c, func() {
+	localPanelBar(c, func() {
 		if action(c, "存放位置") {
 			f.showDir = !f.showDir
 		}
@@ -305,6 +308,6 @@ func (a *nativeApp) viewLocalStorage(c *ui.Context) {
 		}
 	})
 	if f.showDir {
-		paragraph(c, f.view.SlotsDir)
+		localPath(c, f.view.SlotsDir)
 	}
 }

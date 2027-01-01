@@ -82,12 +82,13 @@ func (a *nativeApp) viewPushPicker(c *ui.Context) {
 	} else {
 		ui.List(c.Key(term), nil, len(visible), func(i int) {
 			row := visible[i]
-			bar(c, func() {
-				ingestCheck(c, s.picked, row.Key, row.Title, !s.picked[row.Key] && len(s.picked) >= sourceMaxFiles)
-				ui.Spacer(c)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+					ingestCheck(c, s.picked, row.Key, row.Title, !s.picked[row.Key] && len(s.picked) >= sourceMaxFiles)
+				})
 				muted(c, label(row.Category))
 			})
-		}).Height(min(214, float32(len(visible)*34+6))).Gap(8).Padding(6)
+		}).Grow(1).MinHeight(0).Gap(14).Dividers(1, rule).Padding(6)
 	}
 	if len(s.picked) >= sourceMaxFiles {
 		muted(c, "每次最多选 2,000 条。")
@@ -156,7 +157,7 @@ func (a *nativeApp) viewReceipts(c *ui.Context) {
 		card(c, func() {
 			message := s.bound[str(row, "id")]
 			bar(c, func() {
-				ui.Text(c, str(row, "path")).Bold().Grow(1)
+				ingestPath(c, str(row, "path")).Bold()
 				if receiptBindable(row) && message == "" {
 					ui.Button(c, "绑定到本机").OnClick(func() { a.bindReceipt(row) })
 				}

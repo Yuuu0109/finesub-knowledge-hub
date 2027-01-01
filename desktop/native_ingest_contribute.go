@@ -269,7 +269,14 @@ func (a *nativeApp) viewContribution(c *ui.Context) {
 		a.viewContributionPreview(c)
 		return
 	}
-	page(c, func() {
+	render := func(body func()) {
+		if s.loaded && s.submitted == "" && s.mode == "local" {
+			ingestPanel(c, body)
+		} else {
+			page(c, func() { card(c, body) })
+		}
+	}
+	render(func() {
 		if !s.loaded {
 			if a.busy == "" && action(c, "重新读取基准版本") {
 				a.loadContribution()
@@ -277,113 +284,109 @@ func (a *nativeApp) viewContribution(c *ui.Context) {
 			return
 		}
 		if s.submitted != "" {
-			card(c, func() {
-				heading(c, s.submitted)
-				if s.mode == "local" {
-					muted(c, "团队正式发布后，可在发布回执中绑定到本机词条。")
+			heading(c, s.submitted)
+			if s.mode == "local" {
+				muted(c, "团队正式发布后，可在发布回执中绑定到本机词条。")
+			}
+			bar(c, func() {
+				if s.seed {
+					if primary(c, "去发布") {
+						a.goTo("releases")
+					}
+				} else if a.admin() {
+					if primary(c, "去确认") {
+						a.goTo("quick")
+					}
+				} else if primary(c, "查看知识库") {
+					a.goTo("entries")
 				}
-				bar(c, func() {
-					if s.seed {
-						if primary(c, "去发布") {
-							a.goTo("releases")
-						}
-					} else if a.admin() {
-						if primary(c, "去确认") {
-							a.goTo("quick")
-						}
-					} else if primary(c, "查看知识库") {
-						a.goTo("entries")
-					}
-					if action(c, "继续提交") {
-						a.loadContribution()
-					}
-				})
+				if action(c, "继续提交") {
+					a.loadContribution()
+				}
 			})
 			return
 		}
-		card(c, func() {
+		bar(c, func() {
+			ingestPath(c, str(a.settings, "name")).Bold()
+			if canShareProfile(s.profile) {
+				title := "发布回执"
+				if !s.pushAvailable {
+					title = "检查投稿支持"
+				}
+				if action(c, title) {
+					a.loadReceipts(1, true)
+				}
+			}
+			if action(c, "刷新基准") {
+				a.refreshContributionBase()
+			}
+		})
+		if len(s.versions) > 0 {
 			bar(c, func() {
-				ui.Text(c, str(a.settings, "name")).Bold().Grow(1)
-				if canShareProfile(s.profile) {
-					title := "发布回执"
-					if !s.pushAvailable {
-						title = "检查投稿支持"
-					}
-					if action(c, title) {
-						a.loadReceipts(1, true)
-					}
+				muted(c, "基准版本")
+				if s.mode == "local" {
+					muted(c, "当前发布 · "+ingestShort(s.base))
+					return
 				}
-				if action(c, "刷新基准") {
-					a.refreshContributionBase()
+				ids, names := []string{}, []string{}
+				for _, v := range s.versions {
+					id := str(v, "id")
+					title := str(v, "name") + " · " + ingestShort(id)
+					if yes(v, "current") {
+						title += "（当前）"
+					}
+					ids = append(ids, id)
+					names = append(names, title)
+				}
+				ingestSelect(c, "基准版本", &s.base, ids, names)
+			})
+		} else {
+			muted(c, "首次提交 · 空库")
+		}
+		ui.Row(c).Gap(8).Wrap().Children(func() {
+			for _, mode := range []struct{ key, title string }{{"file", "文件与提案"}, {"local", "本机词条"}, {"material", "公开资料"}, {"delete", "提议删除"}} {
+				if mode.key == "local" && !s.pushAvailable {
+					continue
+				}
+				if sectionTab(c, mode.title, s.mode == mode.key) {
+					a.chooseContributionMode(mode.key)
+				}
+			}
+		})
+		switch s.mode {
+		case "file":
+			bar(c, func() {
+				if action(c, "选择文件") {
+					a.pickIngestFiles("选择已获授权的文件", false, false, contributionExt, func(f ingestFiles) { s.files = f })
+				}
+				if action(c, "选择 rendered 文件夹") {
+					a.pickIngestFiles("选择 rendered 文件夹", true, false, nil, func(f ingestFiles) { s.files = f })
+				}
+				if s.files.relativeJSON == "" && len(s.files.files) == 1 && strings.HasSuffix(strings.ToLower(s.files.files[0].Name), ".md") {
+					ingestCategory(c, &s.category, false)
 				}
 			})
-			if len(s.versions) > 0 {
-				bar(c, func() {
-					muted(c, "基准版本")
-					if s.mode == "local" {
-						muted(c, "当前发布 · "+ingestShort(s.base))
-						return
-					}
-					ids, names := []string{}, []string{}
-					for _, v := range s.versions {
-						id := str(v, "id")
-						title := str(v, "name") + " · " + ingestShort(id)
-						if yes(v, "current") {
-							title += "（当前）"
-						}
-						ids = append(ids, id)
-						names = append(names, title)
-					}
-					ingestSelect(c, "基准版本", &s.base, ids, names)
-				})
+			ui.Text(c, s.files.description()).MaxLines(2).Tooltip(s.files.description()).TextColor(c.Theme().TextMuted).FontSize(13)
+			if s.files.relativeJSON != "" {
+				muted(c, "仅发送 common、streamer、style 下的 Markdown，请先移除私人资料。")
 			} else {
-				muted(c, "首次提交 · 空库")
+				muted(c, "支持 Markdown、rendered ZIP 和 FineSub JSONL。预览会将文件发送至团队。")
 			}
-			ui.Row(c).Gap(8).Wrap().Children(func() {
-				for _, mode := range []struct{ key, title string }{{"file", "文件与提案"}, {"local", "本机词条"}, {"material", "公开资料"}, {"delete", "提议删除"}} {
-					if mode.key == "local" && !s.pushAvailable {
-						continue
-					}
-					if s.mode == mode.key {
-						ui.PrimaryButton(c, mode.title)
-					} else {
-						ui.Button(c, mode.title).OnClick(func() { a.chooseContributionMode(mode.key) })
-					}
-				}
-			})
-			switch s.mode {
-			case "file":
-				bar(c, func() {
-					if action(c, "选择文件") {
-						a.pickIngestFiles("选择已获授权的文件", false, false, contributionExt, func(f ingestFiles) { s.files = f })
-					}
-					if action(c, "选择 rendered 文件夹") {
-						a.pickIngestFiles("选择 rendered 文件夹", true, false, nil, func(f ingestFiles) { s.files = f })
-					}
-					if s.files.relativeJSON == "" && len(s.files.files) == 1 && strings.HasSuffix(strings.ToLower(s.files.files[0].Name), ".md") {
-						ingestCategory(c, &s.category, false)
-					}
-				})
-				muted(c, s.files.description())
-				if s.files.relativeJSON != "" {
-					muted(c, "仅发送 common、streamer、style 下的 Markdown，请先移除私人资料。")
-				} else {
-					muted(c, "支持 Markdown、rendered ZIP 和 FineSub JSONL。预览会将文件发送至团队。")
-				}
-			case "delete":
-				ui.TextInput(c, &s.path).Label("已发布的条目路径").Placeholder("已发布的条目路径，例如 common/示例.md")
-			case "local":
-				a.viewPushPicker(c)
-			case "material":
-				a.viewMaterial(c)
-			}
-			ui.TextInput(c, &s.source).Label("说明或来源").Placeholder("说明或来源（选填）")
-			_, err := s.form()
-			title := "预览差异"
-			if s.mode == "local" {
-				title = fmt.Sprintf("发送至团队预览 · %d", len(s.picked))
-			}
-			ui.PrimaryButton(c, title).Disabled(err != nil).AlignSelf(ui.Start).OnClick(a.previewContribution)
+		case "delete":
+			ui.TextInput(c, &s.path).Label("已发布的条目路径").Placeholder("已发布的条目路径，例如 common/示例.md")
+		case "local":
+			a.viewPushPicker(c)
+		case "material":
+			a.viewMaterial(c)
+		}
+		_, err := s.form()
+		title := "预览差异"
+		if s.mode == "local" {
+			title = fmt.Sprintf("发送至团队预览 · %d", len(s.picked))
+		}
+		bar(c, func() {
+			ui.TextInput(c, &s.source).Grow(1).Label("说明或来源").Placeholder("说明或来源（选填）")
+			ui.PrimaryButton(c, title).Disabled(err != nil).OnClick(a.previewContribution)
 		})
 	})
 }

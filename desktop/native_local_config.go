@@ -104,7 +104,7 @@ func (a *nativeApp) viewLocalConfig(c *ui.Context) {
 func (a *nativeApp) viewLocalModelForm(c *ui.Context) {
 	f := &a.local.config
 	busy := a.busy != ""
-	bar(c, func() {
+	localPanelBar(c, func() {
 		heading(c, "本机模型")
 		ui.Spacer(c)
 		if ui.Button(c, "导入旧版草稿").Disabled(busy).Clicked() {
@@ -120,6 +120,40 @@ func (a *nativeApp) viewLocalModelForm(c *ui.Context) {
 		}
 		return
 	}
+	localPanelBody(c).Label("本机模型设置").Children(func() {
+		a.localModelFields(c)
+	})
+	if f.result.Detail != "" || f.notice != "" {
+		localPanelBody(c.Key("feedback")).MaxHeight(78).Shrink(0).Gap(4).Children(func() {
+			if f.result.Detail != "" {
+				color := c.Theme().Danger
+				if f.result.OK {
+					color = c.Theme().Success
+				}
+				ui.Text(c, f.result.Detail).Selectable().TextColor(color)
+				if f.result.CLIPath != "" {
+					muted(c, f.result.CLIPath)
+				}
+			}
+			if f.notice != "" {
+				muted(c, f.notice)
+			}
+		})
+	}
+	localPanelBar(c, func() {
+		ui.Spacer(c)
+		if ui.Button(c, "检测连接").Disabled(busy).Clicked() {
+			a.runLocalConfig(false)
+		}
+		if ui.PrimaryButton(c, "保存配置").Disabled(busy).Clicked() {
+			a.runLocalConfig(true)
+		}
+	})
+}
+
+func (a *nativeApp) localModelFields(c *ui.Context) {
+	f := &a.local.config
+	busy := a.busy != ""
 	in := &f.input
 	idx := slices.Index(localProviderIDs, in.Provider)
 	if idx < 0 {
@@ -210,28 +244,6 @@ func (a *nativeApp) viewLocalModelForm(c *ui.Context) {
 		f.notice = ""
 		f.result = LLMTestResult{}
 	}
-	if f.result.Detail != "" {
-		color := c.Theme().Danger
-		if f.result.OK {
-			color = ui.Hex("#3f6b4f")
-		}
-		ui.Text(c, f.result.Detail).TextColor(color)
-		if f.result.CLIPath != "" {
-			muted(c, f.result.CLIPath)
-		}
-	}
-	if f.notice != "" {
-		muted(c, f.notice)
-	}
-	bar(c, func() {
-		ui.Spacer(c)
-		if ui.Button(c, "检测连接").Disabled(busy).Clicked() {
-			a.runLocalConfig(false)
-		}
-		if ui.PrimaryButton(c, "保存配置").Disabled(busy).Clicked() {
-			a.runLocalConfig(true)
-		}
-	})
 }
 
 func (a *nativeApp) fetchLocalModels(input LocalConfigInput) {

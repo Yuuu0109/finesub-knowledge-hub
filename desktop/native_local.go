@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -127,27 +126,27 @@ func (a *nativeApp) viewLocal(c *ui.Context) {
 	l := &a.local
 	s := l.status
 	page(c, func() {
-		ui.Column(c).MaxWidth(1080).FillWidth().AlignSelf(ui.Center).Gap(22).Children(func() {
+		ui.Column(c).MaxWidth(1080).FillWidth().AlignSelf(ui.Center).Gap(18).Children(func() {
 			bar(c, func() {
-				ui.Text(c, "知识库配置").FontSize(24).Bold()
+				ui.Text(c, "知识库配置").FontSize(22).Bold()
 				ui.Spacer(c)
 				if !s.HasLiveDB && action(c, "选择文件夹") {
 					a.pickLocalDirectory()
 				}
 			})
 			card(c, func() {
-				ui.Row(c).Gap(14).Padding(6).Wrap().Children(func() {
-					ui.Box(c).Size(50, 50).Radius(12).Center().Background(ui.Hex("#fff4e8")).TextColor(c.Theme().Accent).Children(func() {
+				ui.Row(c).FillWidth().Gap(10).Padding(6, 4).Children(func() {
+					ui.Box(c).Size(50, 50).Shrink(0).Margin(0, 6, 0, 0).Radius(12).Center().Background(ui.Hex("#fff4e8")).TextColor(c.Theme().Accent).Children(func() {
 						symbol(c, "book-open", 26)
 					})
-					ui.Column(c).Grow(1).MinWidth(230).Gap(6).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
 						if s.HasLiveDB {
-							bar(c, func() {
+							ui.Row(c).FillWidth().Gap(8).Children(func() {
 								name := s.ActiveLabel
 								if name == "" {
 									name = "当前知识库"
 								}
-								ui.Text(c, name).Bold().FontSize(17).Shrink(1)
+								ui.Text(c, name).Bold().FontSize(17).SingleLine().Shrink(1).Tooltip(name)
 								localTag(c, "使用中", false)
 								if s.HasUnsavedEdits {
 									localTag(c, "有本地改动", true)
@@ -159,7 +158,7 @@ func (a *nativeApp) viewLocal(c *ui.Context) {
 									}
 								}
 							})
-							muted(c, s.NonokaDir)
+							ui.Text(c, s.NonokaDir).FontSize(13).TextColor(c.Theme().TextMuted).MaxLines(2).Tooltip(s.NonokaDir).Selectable()
 						} else if !l.loaded && a.busy != "" {
 							heading(c, "正在读取知识库…")
 						} else if !l.loaded {
@@ -206,34 +205,34 @@ func (a *nativeApp) viewLocal(c *ui.Context) {
 				if len(s.Slots) == 0 && l.loaded {
 					muted(c, "暂无已保存的知识库")
 				}
-				for _, slot := range s.Slots {
-					ui.Row(c.Key(slot.Name)).Padding(8, 0).Gap(10).Children(func() {
-						ui.Column(c).Grow(1).Gap(6).Children(func() {
-							bar(c, func() {
-								ui.Text(c, slot.Label).Bold().Shrink(1)
-								if slot.Active {
-									localTag(c, "使用中", false)
-								}
+				ui.Column(c).FillWidth().Dividers(1, rule).Gap(1).Children(func() {
+					for _, slot := range s.Slots {
+						ui.Row(c.Key(slot.Name)).FillWidth().Padding(11, 0).Gap(12).Children(func() {
+							ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
+								ui.Row(c).FillWidth().Gap(8).Children(func() {
+									ui.Text(c, slot.Label).Bold().SingleLine().Shrink(1).Tooltip(slot.Label)
+									if slot.Active {
+										localTag(c, "使用中", false)
+									}
+								})
+								ui.Row(c).FillWidth().Gap(14).Children(func() {
+									if slot.ReleaseName != "" {
+										ui.Text(c, slot.ReleaseName).FontSize(13).TextColor(c.Theme().TextMuted).SingleLine().Shrink(1).Tooltip(slot.ReleaseName)
+									}
+									if slot.Subjects > 0 {
+										ui.Textf(c, "%d 个词条", slot.Subjects).FontSize(13).TextColor(c.Theme().TextMuted).SingleLine().Shrink(0)
+									}
+									if slot.UpdatedAt != "" {
+										ui.Text(c, localTimestamp(slot.UpdatedAt)).FontSize(13).TextColor(c.Theme().TextMuted).SingleLine().Shrink(0)
+									}
+								})
 							})
-							var meta []string
-							if slot.ReleaseName != "" {
-								meta = append(meta, slot.ReleaseName)
-							}
-							if slot.Subjects > 0 {
-								meta = append(meta, fmt.Sprintf("%d 个词条", slot.Subjects))
-							}
-							if slot.UpdatedAt != "" {
-								meta = append(meta, localTimestamp(slot.UpdatedAt))
-							}
-							if len(meta) > 0 {
-								muted(c, strings.Join(meta, "   ·   "))
+							if !slot.Active && ui.Button(c, "切换").Label("切换到 "+slot.Label).Disabled(a.busy != "").Clicked() {
+								a.switchLocalLibrary(slot)
 							}
 						})
-						if !slot.Active && ui.Button(c, "切换").Label("切换到 "+slot.Label).Disabled(a.busy != "").Clicked() {
-							a.switchLocalLibrary(slot)
-						}
-					})
-				}
+					}
+				})
 			})
 		})
 	})
@@ -275,8 +274,7 @@ func (a *nativeApp) viewLocalOverlay(c *ui.Context) {
 		closePanel = a.closeLocalOverlay
 	}
 	nativeDialog(c, l.panel, width, closePanel, func() {
-		flatButton(c, "关闭").Tooltip("关闭").Absolute().Top(14).Right(16).Size(36, 36).Center().Disabled(a.busy != "").Children(func() { symbol(c, "x", 18) }).OnClick(a.closeLocalOverlay)
-		ui.Scroll(c).MaxHeight(h-136).Shrink(1).Gap(12).Padding(2, 6).Children(func() {
+		ui.Column(c).MaxHeight(h-136).Shrink(1).Gap(12).Padding(2, 6).Children(func() {
 			switch l.panel {
 			case localStoragePanel:
 				a.viewLocalStorage(c)

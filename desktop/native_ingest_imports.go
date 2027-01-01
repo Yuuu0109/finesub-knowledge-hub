@@ -140,25 +140,31 @@ func (a *nativeApp) viewImportUpload(c *ui.Context) {
 					if action(c, "选择目录") {
 						a.pickIngestFiles("选择批次目录", true, true, nil, nil)
 					}
-					muted(c, b.files.description())
+					ingestPath(c, b.files.description()).TextColor(c.Theme().TextMuted).FontSize(13)
 				})
 				if len(b.files.files) > 1 {
-					ui.List(c, nil, len(b.files.files), func(i int) { muted(c, b.files.files[i].Name) }).MaxHeight(124).Gap(4)
+					expanded := ui.Local(zone, "files", func() bool { return false })
+					ui.Collapsible(c, "文件清单", expanded, func() {
+						for _, file := range b.files.files {
+							ui.Text(c, file.Name).SingleLine().Tooltip(file.Name).FontSize(13)
+						}
+					})
 				}
 			})
 			bar(c, func() { muted(c, "单独 Markdown 文件所属分类"); ingestCategory(c, &b.category, true) })
 			ui.TextArea(c, &b.source).Label("来源与备注").Placeholder("来源与备注").Height(84)
-			bar(c, func() {
-				ui.Button(c, "取消").OnClick(func() { b.upload = false; b.files = ingestFiles{} })
-				ui.PrimaryButton(c, "上传并预检").Disabled(len(b.files.files) == 0 || strings.TrimSpace(b.name) == "").OnClick(func() {
-					form := uploadForm{Files: b.files.files, Fields: map[string]string{"name": b.name, "source": b.source, "category": b.category}}
-					var result object
-					a.post("/imports", form, &result, func() {
-						*b = ingestBatch{}
-						a.toast("文件已上传，正在执行预检")
-						a.loadImportPage(1, str(result, "id"))
-					})
-				})
+		})
+	})
+	bar(c, func() {
+		ui.Spacer(c)
+		ui.Button(c, "取消").OnClick(func() { b.upload = false; b.files = ingestFiles{} })
+		ui.PrimaryButton(c, "上传并预检").Disabled(len(b.files.files) == 0 || strings.TrimSpace(b.name) == "").OnClick(func() {
+			form := uploadForm{Files: b.files.files, Fields: map[string]string{"name": b.name, "source": b.source, "category": b.category}}
+			var result object
+			a.post("/imports", form, &result, func() {
+				*b = ingestBatch{}
+				a.toast("文件已上传，正在执行预检")
+				a.loadImportPage(1, str(result, "id"))
 			})
 		})
 	})
@@ -197,7 +203,7 @@ func (a *nativeApp) viewImports(c *ui.Context) {
 	}
 	if b.preview != nil {
 		bar(c, func() {
-			ui.Text(c, str(b.preview, "path")).Grow(1).Bold()
+			ingestPath(c, str(b.preview, "path")).Bold()
 			if action(c, "返回批次") {
 				b.preview = nil
 			}
@@ -220,6 +226,9 @@ func (a *nativeApp) viewImports(c *ui.Context) {
 		return
 	}
 	bar(c, func() {
+		if ingestCompact(c) {
+			ingestPicker(c, "批次", b.batches, b.active, a.openImport)
+		}
 		if primary(c, "上传待审核知识") {
 			b.upload = true
 			b.category = "common"
@@ -230,31 +239,18 @@ func (a *nativeApp) viewImports(c *ui.Context) {
 		ui.Spacer(c)
 		ingestPager(c, b.page, len(b.batches) == 30, func(n int) { a.loadImportPage(n, "") })
 	})
-	ui.Row(c).Grow(1).Gap(14).AlignItems(ui.Stretch).Children(func() {
-		ui.Scroll(c).Width(180).Gap(8).Children(func() {
-			if len(b.batches) == 0 {
-				muted(c, "暂无导入批次")
-			}
-			for _, entry := range b.batches {
-				id := str(entry, "id")
-				btn := ui.Button(c.Key(id), "").Padding(10).Justify(ui.Start)
-				if id == str(b.active, "id") {
-					btn.Border(1, c.Theme().Accent)
-				}
-				btn.Children(func() {
-					ui.Column(c).Grow(1).Gap(5).Children(func() {
-						ui.Text(c, str(entry, "name")).MaxLines(2).Bold()
-						muted(c, label(str(entry, "status")))
-					})
-				}).OnClick(func() { a.openImport(id) })
-			}
-		})
-		ui.Scroll(c.Key(str(b.active, "id"))).Grow(1).Gap(12).Children(func() {
+	ui.Row(c).FillWidth().Grow(1).MinHeight(0).Gap(14).AlignItems(ui.Stretch).Children(func() {
+		ingestSidebar(c.Key(b.page), b.batches, b.active, a.openImport)
+		ingestPanel(c.Key(str(b.active, "id")), func() {
 			if b.active == nil {
-				muted(c, "选择一个导入批次")
+				if len(b.batches) == 0 {
+					muted(c, "暂无导入批次")
+				} else {
+					muted(c, "选择一个导入批次")
+				}
 				return
 			}
-			card(c, func() { a.viewImportDetail(c) })
+			a.viewImportDetail(c)
 		})
 	})
 }
@@ -263,7 +259,13 @@ func (a *nativeApp) viewImportDetail(c *ui.Context) {
 	b := &a.ingest.batch
 	data := b.active
 	id, status := str(data, "id"), str(data, "status")
-	ingestCardTitle(c, str(data, "name")+" · "+label(status), str(data, "source"))
+	bar(c, func() {
+		ingestPath(c, str(data, "name")).Bold()
+		muted(c, label(status))
+	})
+	if source := str(data, "source"); source != "" {
+		ui.Text(c, source).SingleLine().Tooltip(source).TextColor(c.Theme().TextMuted).FontSize(13)
+	}
 	switch status {
 	case "confirmed":
 		bar(c, func() {
@@ -282,12 +284,10 @@ func (a *nativeApp) viewImportDetail(c *ui.Context) {
 		}
 	case "failed":
 		job := obj(data, "job")
-		paragraph(c, str(job, "error"))
 		if str(job, "id") != "" && action(c, "重试导入") {
 			a.post("/jobs/"+url.PathEscape(str(job, "id"))+"/retry", nil, nil, func() { a.openImport(id) })
 		}
 	}
-	ingestMessages(c, data)
 	items := rows(data, "items")
 	counts := map[string]int{}
 	for _, item := range items {
@@ -308,11 +308,12 @@ func (a *nativeApp) viewImportDetail(c *ui.Context) {
 			muted(c, "没有可导入的知识正文")
 		}
 		if blocked {
-			paragraph(c, "关联变更组校验失败，请修正后重新上传。")
+			ui.Text(c, "关联变更组校验失败，请修正后重新上传。").TextColor(c.Theme().Danger)
 		}
 		if len(ids) > 0 {
-			ingestToggleAll(c, fmt.Sprintf("全选有效项 · 已选 %d", len(b.chosen)), b.chosen, ids)
 			bar(c, func() {
+				ingestToggleAll(c, fmt.Sprintf("全选有效项 · 已选 %d", len(b.chosen)), b.chosen, ids)
+				ui.Spacer(c)
 				confirm := func(direct bool) {
 					var selected []string
 					for _, itemID := range ids {
@@ -327,9 +328,16 @@ func (a *nativeApp) viewImportDetail(c *ui.Context) {
 			})
 		}
 	}
-	if len(items) > 0 {
-		ui.List(c, nil, len(items), func(i int) {
-			item := items[i]
+	assets := rows(data, "assets")
+	ui.List(c.Key(status), nil, 1+len(items)+len(assets), func(i int) {
+		switch {
+		case i == 0:
+			if status == "failed" {
+				ingestMessages(c, obj(data, "job"))
+			}
+			ingestMessages(c, data)
+		case i <= len(items):
+			item := items[i-1]
 			itemID := str(item, "id")
 			bar(c, func() {
 				if status == "preview" {
@@ -340,7 +348,7 @@ func (a *nativeApp) viewImportDetail(c *ui.Context) {
 				} else {
 					muted(c, label(str(item, "classification")))
 				}
-				ui.Text(c, str(item, "path")).Grow(1)
+				ingestPath(c, str(item, "path"))
 				if action(c, "预览") {
 					var preview object
 					a.get("/import-items/"+url.PathEscape(itemID), &preview, func() { b.preview = preview })
@@ -350,15 +358,15 @@ func (a *nativeApp) viewImportDetail(c *ui.Context) {
 				muted(c, "关联变更组")
 			}
 			ingestMessages(c, item)
-		}).MaxHeight(400).Gap(12)
-	}
-	if assets := rows(data, "assets"); len(assets) > 0 {
-		ui.Text(c, "原始上传文件").Bold()
-		for _, asset := range assets {
+		default:
+			if i == len(items)+1 {
+				ui.Text(c, "原始上传文件").Bold()
+			}
+			asset := assets[i-1-len(items)]
 			bar(c, func() {
-				ui.Text(c, str(asset, "filename")).Grow(1)
+				ingestPath(c, str(asset, "filename"))
 				ui.Button(c, "下载").OnClick(func() { a.downloadImport(asset) })
 			})
 		}
-	}
+	}).Grow(1).Gap(14).Dividers(1, rule).Padding(0, 8, 0, 0)
 }

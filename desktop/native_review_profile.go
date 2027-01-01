@@ -136,7 +136,7 @@ func reviewFields(c *ui.Context, title string, items []reviewField) {
 				ui.Text(c, "固定环节").Bold()
 				bar(c, func() {
 					for _, segment := range strings.Split(f.value, "、") {
-						ui.Text(c, segment).Padding(6, 9).Background(c.Theme().Selection).Radius(6)
+						ui.Text(c, segment).Padding(6, 9).Shrink(1).Background(c.Theme().Selection).Radius(6)
 					}
 				})
 				continue
@@ -149,7 +149,7 @@ func reviewFields(c *ui.Context, title string, items []reviewField) {
 				if f.key != "" {
 					ui.Text(c, f.key).Width(108).Bold()
 				}
-				ui.Text(c, f.value).Grow(1).Selectable()
+				ui.Text(c, f.value).Grow(1).Shrink(1).Selectable()
 			})
 		}
 	})
@@ -162,6 +162,7 @@ func (a *nativeApp) reviewProfileView(c *ui.Context) {
 		if action(c, "返回团队库") {
 			a.goTo("entries", "", a.query)
 		}
+		ui.Spacer(c)
 		if action(c, "刷新") {
 			a.loadReviewProfile()
 		}
@@ -174,13 +175,13 @@ func (a *nativeApp) reviewProfileView(c *ui.Context) {
 	}
 	page(c, func() {
 		card(c, func() {
-			bar(c, func() {
+			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 				if name := []rune(strings.TrimSpace(e.Title)); len(name) > 0 {
 					ui.Text(c, string(name[0])).FontSize(25).Bold().TextColor(c.Theme().Accent).Padding(16).Background(c.Theme().Selection).Radius(30)
 				}
-				ui.Column(c).Grow(1).Gap(5).Children(func() {
+				ui.Column(c).Grow(1).Shrink(1).Gap(5).Children(func() {
 					muted(c, "主播档案")
-					heading(c, e.Title)
+					ui.Text(c, e.Title).Bold().FontSize(20).Selectable()
 					if p.name != "" {
 						muted(c, p.name)
 					}
@@ -208,13 +209,20 @@ func (a *nativeApp) reviewProfileView(c *ui.Context) {
 				program = "节目" + p.program
 			}
 			reviewFields(c, program, p.sections["直播内容"])
-			ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-				ui.Column(c).Grow(1).Basis(0).Gap(12).Children(func() { reviewFields(c, "年表", p.sections["重要经历"]) })
-				ui.Column(c).Grow(1).Basis(0).Gap(12).Children(func() {
-					reviewFields(c, "说话风格", p.sections["说话风格"])
-					reviewFields(c, "人际关系", p.sections["人际关系"])
+			timeline := func() { reviewFields(c, "年表", p.sections["重要经历"]) }
+			extra := func() {
+				reviewFields(c, "说话风格", p.sections["说话风格"])
+				reviewFields(c, "人际关系", p.sections["人际关系"])
+			}
+			if contentWidth(c)-8 >= 800 && len(p.sections["重要经历"]) > 0 && len(p.sections["说话风格"])+len(p.sections["人际关系"]) > 0 {
+				ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
+					ui.Column(c).Grow(1).Basis(0).Gap(12).Children(timeline)
+					ui.Column(c).Grow(1).Basis(0).Gap(12).Children(extra)
 				})
-			})
+			} else {
+				timeline()
+				extra()
+			}
 		}
 		if !p.nodeFormat && len(p.sections["直播内容"])+len(p.sections["重要经历"]) == 0 {
 			markdown.View(c, p.visible, &a.review.md)
@@ -230,9 +238,10 @@ func (a *nativeApp) reviewProfileView(c *ui.Context) {
 					continue
 				}
 				ui.Column(c.Key(item.ID)).Gap(4).Children(func() {
-					bar(c, func() {
-						ui.Text(c, item.Title).Grow(1).Bold()
-						muted(c, fmt.Sprintf("%s · %s · %d 条审核", item.Kind, reviewBadge(item), item.Count))
+					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, item.Title).Grow(1).Shrink(1).Bold().MaxLines(2).Tooltip(item.Title)
+						meta := reviewMeta(item.Kind, reviewBadge(item), fmt.Sprintf("%d 条审核", item.Count))
+						ui.Text(c, meta).FontSize(13).TextColor(c.Theme().TextMuted).MaxWidth(240).SingleLine().Tooltip(meta)
 						if action(c, "详情") {
 							a.goTo("review", item.EntryID, url.Values{"category": {item.Category}}.Encode())
 						}
@@ -246,7 +255,9 @@ func (a *nativeApp) reviewProfileView(c *ui.Context) {
 		})
 		card(c, func() {
 			heading(c, "档案元数据")
-			paragraph(c, fmt.Sprintf("%s · v%d · %s · %s", e.Path, e.Number, reviewDate(e.Created), reviewBadge(e)))
+			if meta := reviewMeta(e.Path, e.versionLabel(), reviewDate(e.Created), reviewBadge(e)); meta != "" {
+				paragraph(c, meta)
+			}
 			ui.Checkbox(c, &p.raw, "查看档案词条原文（Markdown）")
 			if p.raw {
 				paragraph(c, e.Content)

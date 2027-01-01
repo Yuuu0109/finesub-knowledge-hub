@@ -53,6 +53,110 @@ func editorTester(a *nativeApp, width int) *ui.Tester {
 	return ui.NewTester(a.view, width, 640)
 }
 
+func TestNativeEditorResponsiveLayout(t *testing.T) {
+	for _, size := range []struct{ w, h int }{{900, 640}, {1280, 860}} {
+		t.Run(fmt.Sprintf("%dx%d", size.w, size.h), func(t *testing.T) {
+			const title = "第十六场线上活动与线下见面会嘉宾姓名、特别称呼及固定用语对照表"
+			const draft = "# " + title + "\n\n## 称呼\n\n- 活动嘉宾沿用官方译名。\n- 敬称统一采用中文称呼。\n\n## 常用语\n\n原名 | 中文定名 | 别名 | 描述\nお疲れさま | 辛苦了 | | 节目结束时"
+			a := editorAppFixture(t, strings.Replace(draft, "官方译名", "旧版译名", 1))
+			a.user = object{"name": "成员", "role": "member"}
+			a.team = object{"name": "测试团队", "can_manage": true}
+			e := &a.editor
+			e.library.Label = "字幕组活动与访谈资料库 · 春季专场内部校对副本"
+			e.slot = "copy"
+			e.slots = []NonokaSlotItem{{Label: e.library.Label, Name: e.slot}}
+			e.width = 460
+			entry := e.document.entry
+			entry.Name = title
+			a.showEditorDocument(newEditorDocument(entry, &editorDraft{Version: entry.Version, Content: draft}, editorPosition{}))
+			tt := ui.NewTester(a.view, size.w, size.h)
+			tt.SetLocale("zh-Hans")
+			prefix := fmt.Sprintf("editor-%d", size.w)
+			saveNativeImage(t, tt, prefix)
+			bounds := func(label string) ui.Rect {
+				t.Helper()
+				r, ok := tt.Find(label)
+				if !ok || r.X < 0 || r.Y < 0 || r.W <= 0 || r.H <= 0 || r.X+r.W > float32(size.w) || r.Y+r.H > float32(size.h) {
+					t.Fatalf("%s missing or outside window: %+v", label, r)
+				}
+				return r
+			}
+			inRow := func(pane ui.Rect, labels ...string) {
+				t.Helper()
+				x, y, bottom := pane.X, pane.Y, pane.Y+pane.H
+				for _, label := range labels {
+					r := bounds(label)
+					y, bottom = max(y, r.Y), min(bottom, r.Y+r.H)
+					if r.X < x-0.5 || r.X+r.W > pane.X+pane.W+0.5 || bottom <= y {
+						t.Fatalf("%s overlaps or wraps in %q: %+v in %+v", label, labels, r, pane)
+					}
+					x = r.X + r.W
+				}
+			}
+			left, doc := bounds("词条面板"), bounds("正文面板")
+			workspace := doc.X + doc.W - left.X
+			if left.W > workspace*0.38 || doc.X-left.X-left.W < 15 || doc.W < 412 || bounds("词条正文").H < 300 || e.width != 460 {
+				t.Fatalf("left %+v, document %+v, saved width %g", left, doc, e.width)
+			}
+			if picker := bounds("切换编辑的知识库"); picker.W < 190 || picker.X+picker.W > bounds("管理员登录").X {
+				t.Fatalf("long library label crowds account controls: %+v", picker)
+			}
+			inRow(left, "全部", "主播", "通用", "翻译风格")
+			inRow(bounds("知识条目"), "有草稿")
+			inRow(doc, "词条标题 "+title, "已恢复草稿", "保存")
+			inRow(doc, "正文视图", "跳转章节", "查找", "更多操作")
+			if err := tt.Click("查找"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type("称呼")
+			saveNativeImage(t, tt, prefix+"-find")
+			inRow(bounds("词条正文"), "查找正文", "1 / 3", "上一处", "下一处", "关闭查找")
+			tt.Key(0, ui.KeyEscape)
+			tt.Move(0, 0)
+			e.document.baseVersion = "v0"
+			e.document.tab = 2
+			tt.Frame()
+			saveNativeImage(t, tt, prefix+"-conflict")
+			inRow(doc, "其他程序已修改此词条", "已核对，继续编辑", "重新加载")
+			e.width = 232
+			tt.Frame()
+			inRow(bounds("词条面板"), "全部", "主播", "通用", "翻译风格")
+
+			e.width = 0
+			e.library.Label = "活动资料库"
+			e.slots[0].Label = e.library.Label
+			entry.Name = "嘉宾称呼与常用语"
+			entry.Content = strings.Replace(draft, title, entry.Name, 1)
+			e.library.Entries = []LocalEntry{entry, {ID: "two", Name: "活动日程"}, {ID: "three", Name: "标点规范"}}
+			a.showEditorDocument(newEditorDocument(entry, nil, editorPosition{}))
+			tt.Frame()
+			saveNativeImage(t, tt, prefix+"-default")
+			inRow(bounds("正文面板"), "词条标题 "+entry.Name, "已保存", "保存")
+			if e.width != 276 || bounds("词条面板").W > 276 {
+				t.Fatal("unexpected initial split", e.width, bounds("词条面板"))
+			}
+		})
+	}
+}
+
+func TestNativeEditorLoginBlocksShortcuts(t *testing.T) {
+	a := editorAppFixture(t, "原文")
+	d := newEditorDocument(a.editor.document.entry, &editorDraft{Version: "v0", Content: "草稿"}, editorPosition{})
+	d.conflict = false // the user has already dismissed the conflict dialog
+	a.showEditorDocument(d)
+	a.account.ready = true
+	tt := editorTester(a, 900)
+	if err := tt.Click("登录"); err != nil || !a.account.loginOpen {
+		t.Fatal("login dialog", err)
+	}
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Key(ui.Cmd, ui.KeyS)
+	if !a.account.loginOpen || tt.Focused("搜索词条") || tt.HasText("查找正文") || d.conflict {
+		t.Fatalf("editor handled a shortcut behind the login dialog: %q", tt.Texts())
+	}
+}
+
 func TestNativeEditorMinimumWindowAndComposition(t *testing.T) {
 	a := editorAppFixture(t, "中文")
 	a.user = object{"name": "成员", "role": "member"}
