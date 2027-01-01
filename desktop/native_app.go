@@ -220,7 +220,7 @@ func (a *nativeApp) canLeave() bool {
 }
 
 var routeTitles = map[string]string{
-	"local": "我的知识库", "local/edit": "编辑知识库", "config": "本机配置",
+	"local": "我的知识库", "local/edit": "编辑知识库", "config": localConfigPanel,
 	"account": "账号设置", "teams": "我的团队", "notices": "通知", "settings": "管理设置",
 	"entries": "团队知识库", "mine": "我的记录", "streamer": "主播档案", "quick": "改动审核", "review": "词条详情",
 	"contribute": "整理与合并", "merge": "整理与合并", "imports": "整理与合并", "releases": "共享与同步",

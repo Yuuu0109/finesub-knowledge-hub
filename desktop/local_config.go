@@ -274,7 +274,7 @@ func (s *shellService) SaveLocalConfig(input LocalConfigInput) (LocalConfigView,
 		return LocalConfigView{}, err
 	}
 	if err := saveLocalConfigLocked(next); err != nil {
-		return LocalConfigView{}, fmt.Errorf("保存本机配置失败：%w", err)
+		return LocalConfigView{}, fmt.Errorf("保存设置失败：%w", err)
 	}
 	return toLocalConfigView(next), nil
 }

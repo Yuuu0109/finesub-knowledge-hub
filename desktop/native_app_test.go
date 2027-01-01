@@ -312,7 +312,7 @@ func TestNativeShellLayout(t *testing.T) {
 						t.Fatalf("管理入口与权限不符，应显示 %q，实际 %q 可见 %v", management, label, found)
 					}
 				}
-				for _, label := range append(rows, "本机配置") {
+				for _, label := range append(rows, "设置") {
 					row := bounds(label)
 					if row.X != last.X || row.W != last.W || row.Y < last.Y+last.H || row.Y+row.H > account.Y {
 						t.Fatalf("%s 未与左下角导航对齐或发生重叠：%+v %+v %+v", label, last, row, account)
@@ -376,11 +376,11 @@ func TestNativeSidebarWithoutTeam(t *testing.T) {
 		}
 	}
 	nav := reviewVisible(t, tt, "编辑知识库")
-	config := reviewVisible(t, tt, "本机配置")
+	config := reviewVisible(t, tt, "设置")
 	login := reviewVisible(t, tt, "登录")
 	if config.X != nav.X || config.W != nav.W || login.X != nav.X || login.W != nav.W ||
 		nav.Y+nav.H > config.Y || config.Y+config.H > login.Y || login.Y < 640-80 {
-		t.Fatal("本机配置与登录应依次排列在侧栏左下角", nav, config, login)
+		t.Fatal("设置与登录应依次排列在侧栏左下角", nav, config, login)
 	}
 	localClick(t, tt, "登录")
 	if !a.account.loginOpen || !tt.HasText("账号登录") || !tt.HasText("注册账号") || a.route != "local" {
@@ -414,7 +414,7 @@ func TestNativeShellAndTeamRelease(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	saveNativeImage(t, tt, "home")
-	if err := tt.Click("本机配置"); err != nil || !tt.HasText("模型提供方") || tt.HasText("检查更新") {
+	if err := tt.Click("设置"); err != nil || !tt.HasText("模型提供方") || tt.HasText("检查更新") {
 		t.Fatal(err, tt.Texts())
 	}
 	saveNativeImage(t, tt, "config")
@@ -493,7 +493,7 @@ func TestNativeConfirmationAndUpdate(t *testing.T) {
 	}
 	a.busy = "处理中"
 	tt.SetSize(920, 640)
-	_ = tt.Click("本机配置")
+	_ = tt.Click("设置")
 	if a.local.panel != "" {
 		t.Fatal("interaction during mutation")
 	}

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -101,7 +102,10 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			a := localUIFixture(t)
 			a.local.loaded = true
 			tt := ui.NewTester(a.view, size[0], size[1])
-			localClick(t, tt, "本机配置")
+			localClick(t, tt, "设置")
+			if a.local.panel != "设置" || tt.HasText("本机配置") {
+				t.Fatal("sidebar and settings dialog must use the same title")
+			}
 			tab, ok := tt.Find("本机模型")
 			if !ok || !tt.HasText("检测连接") || tt.HasText("导入旧版草稿") || tt.HasText("检查更新") || tt.HasText("字体许可") {
 				t.Fatal("expected only model actions on open", tt.Texts())
@@ -142,8 +146,20 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			check("about", "当前版本  "+version, github, "检查更新", "字体许可")
 			icon, _ := tt.Find(github)
 			license, _ := tt.Find("字体许可")
-			if tt.HasText(homepage) || icon.W != icon.H || icon.W < 34 || icon.Y != license.Y || icon.X <= float32(size[0])/2 {
-				t.Fatal("expected an icon in the right corner of the About footer", icon, license)
+			gap := icon.X - (license.X + license.W)
+			if tt.HasText(homepage) || icon.W != icon.H || icon.W < 34 || license.W != icon.W || license.H != icon.H ||
+				license.Y != icon.Y || license.X <= float32(size[0])/2 || gap < 0 || gap > 12 {
+				t.Fatal("expected two matching icons together at the right of the About footer", license, icon)
+			}
+			for _, tip := range []struct {
+				rect ui.Rect
+				text string
+			}{{license, "查看字体许可"}, {icon, "在 GitHub 打开项目主页"}} {
+				tt.Move(tip.rect.X+tip.rect.W/2, tip.rect.Y+tip.rect.H/2)
+				tt.Advance(time.Second)
+				if !tt.HasText(tip.text) {
+					t.Fatalf("missing tooltip %q", tip.text)
+				}
 			}
 			if len(tt.OpenedURLs()) != 0 {
 				t.Fatal("opening About should not launch a browser")
@@ -183,7 +199,7 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			}
 			localClick(t, tt, "关于")
 			tt.Key(0, ui.KeyEscape)
-			localClick(t, tt, "本机配置")
+			localClick(t, tt, "设置")
 			if !tt.HasText("保存配置") || a.local.config.input.Model == "unsaved-model" || a.updates.info == nil {
 				t.Fatal("reopening should reset the form, preserve updates and start with model settings")
 			}
@@ -257,7 +273,7 @@ func TestNativeLocalModelPickerAndManualInput(t *testing.T) {
 	a := localUIFixture(t)
 	a.enterLocal()
 	tt := ui.NewTester(a.view, 900, 640)
-	localClick(t, tt, "本机配置")
+	localClick(t, tt, "设置")
 	f := &a.local.config
 	f.models = []LLMModelOption{{ID: "first"}, {ID: "second", Name: "中文别名"}}
 	tt.Frame()
@@ -268,7 +284,7 @@ func TestNativeLocalModelPickerAndManualInput(t *testing.T) {
 	}
 	localClick(t, tt, "保存配置")
 	tt.Key(0, ui.KeyEscape)
-	localClick(t, tt, "本机配置")
+	localClick(t, tt, "设置")
 	if f.input.Model != "second" {
 		t.Fatal("saved model was not restored")
 	}
