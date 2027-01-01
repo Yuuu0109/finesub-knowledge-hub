@@ -25,7 +25,7 @@ def test_incremental_cards():
 
 
 def test_vote_undo_race_and_revision_isolation():
-    a, m, other = client(), client('member'), client('member')
+    a, m, other = client(), client('member'), client('peer')
     upload(a)
     entry = latest(a)
     cards = m.get('/api/quick/cards').json()

@@ -17,11 +17,11 @@ await new Promise((resolve, reject) => server.once('error', reject).listen(0, '1
 const port = server.address().port;
 await new Promise(resolve => server.close(resolve));
 const base = `http://127.0.0.1:${port}`;
-const passphrase = randomUUID(), password = randomUUID();
+const password = randomUUID();
 const python = process.env.REVIEW_TEST_PYTHON || join(root, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
 const child = spawn(python, [join(root, 'scripts/workbench_fixture.py')], { cwd: root, windowsHide: true,
   env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONUNBUFFERED: '1', COOKIE_SECURE: 'false', REVIEW_DATA_DIR: evidence,
-    REVIEW_TEST_PORT: String(port), REVIEW_TEST_PASSPHRASE: passphrase, REVIEW_TEST_PASSWORD: password }, stdio: ['pipe', 'pipe', 'pipe'] });
+    REVIEW_TEST_PORT: String(port), REVIEW_TEST_PASSWORD: password }, stdio: ['pipe', 'pipe', 'pipe'] });
 const closed = new Promise(resolve => child.once('close', resolve));
 let logs = ''; child.stderr.on('data', d => logs += d); child.stdout.on('data', d => logs += d);
 let browser, page;
@@ -54,7 +54,7 @@ try {
     if (pathname.startsWith('/api/')) return route.continue();
     if (pathname === '/') {
       // RestoreReviewSession discards the administrator cookie on every
-      // fresh document, retaining the member cookie and remembered username.
+      // fresh document, retaining the account cookie.
       await context.clearCookies({ name: 'review_session' });
       return route.fulfill({ path: join(dist, 'index.html') });
     }
@@ -65,37 +65,37 @@ try {
   page = await context.newPage();
   page.setDefaultTimeout(10000);
   const button = name => page.getByRole('button', { name, exact: true });
-  async function signInAdmin(restored = false) {
-    await button('管理员登录').click();
-    const dialog = page.getByRole('dialog', { name: '管理员登录' });
-    const username = dialog.getByLabel('管理员账号', { exact: true });
-    if (restored) assert.equal(await username.inputValue(), 'review-test-admin');
-    else await username.fill('review-test-admin');
-    await dialog.getByLabel('密码', { exact: true }).fill(password);
-    await dialog.getByRole('button', { name: '登录', exact: true }).click();
-    await button('管理设置').waitFor();
-  }
   async function reloadAsAdmin() {
     const url = page.url();
     await page.reload();
-    await signInAdmin(true);
+    await button('管理员登录').click();
+    const dialog = page.getByRole('dialog', { name: '管理员登录' });
+    const username = dialog.getByLabel('管理员账号', { exact: true });
+    assert.equal(await username.inputValue(), 'review-test-admin');
+    assert.equal(await username.isEditable(), false);
+    await dialog.getByLabel('密码', { exact: true }).fill(password);
+    await dialog.getByRole('button', { name: '登录', exact: true }).click();
+    await button('管理设置').waitFor();
     assert.equal(page.url(), url);
   }
   page.on('pageerror', e => errors.push(e.message));
+  page.on('console', message => {
+    if (message.type() === 'error') logs += message.text() + '\n';
+  });
   page.on('response', r => { if (r.url().includes('/api/')) responses.push([r.status(), r.url()]); });
   await page.goto(base);
   await button('登录').click();
-  await button('团队口令').click();
-  await page.getByLabel('访问口令', { exact: true }).waitFor();
+  const login = page.getByRole('dialog', { name: '登录', exact: true });
+  await login.getByLabel('账号', { exact: true }).waitFor();
   await capture('login-desktop.png');
-  await page.getByLabel('访问口令', { exact: true }).fill(passphrase);
-  await page.getByRole('dialog', { name: '登录' }).getByRole('button', { name: '登录', exact: true }).click();
+  await login.getByLabel('账号', { exact: true }).fill('review-test-admin');
+  await login.getByLabel('密码', { exact: true }).fill(password);
+  await login.getByRole('button', { name: '登录', exact: true }).click();
+  await button('管理设置').waitFor();
   await button('团队知识库').click();
   await page.getByRole('heading', { name: '知识条目', exact: true }).waitFor();
-  await signInAdmin();
-  await page.getByRole('heading', { name: '知识条目', exact: true }).waitFor();
   await capture('library-desktop.png');
-  checks.push('桌面登录后进入团队知识库，切换管理员后保留当前页面');
+  checks.push('使用个人账号登录后取得管理员权限并进入团队知识库');
   await button('整理与合并').click();
   await button('导入批次').click();
   await button('新建导入').click();

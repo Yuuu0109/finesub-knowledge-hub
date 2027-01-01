@@ -18,14 +18,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app import compat
-from app.db import (AccessGate, AccessSession, Audit, Base, Batch, DEFAULT_TEAM_ID, Entry, ImportItem, Job,
-                    LoginSession, Release, Review, Revision, Session, TeamAdmin, User, engine, init_db)
+from app.db import (Audit, Base, Batch, DEFAULT_TEAM_ID, Entry, ImportItem, Job,
+                    Release, Review, Revision, Session, TeamAdmin, TeamMember, User, engine, init_db)
 from app.main import app
 from app.security import hash_password
 from app.worker import run_once
 
 PASSWORD = 'Test-only-password-2026'
-PASSPHRASE = 'Test-only-access-2026'
 
 
 @pytest.fixture(autouse=True)
@@ -33,24 +32,22 @@ def isolated_database():
     Base.metadata.drop_all(engine)
     init_db()
     with Session.begin() as db:
-        db.add(AccessGate(id=1, passphrase_hash=hash_password(PASSPHRASE)))
         admin = User(username='admin', name='管理员', role='admin', password=hash_password(PASSWORD))
-        db.add_all([admin,
-                    User(username='member', name='审核成员', role='member', password=hash_password(PASSWORD))])
+        members = [User(username=username, name=name, role='member', password=hash_password(PASSWORD))
+                   for username, name in [('member', '审核成员'), ('peer', '另一位成员')]]
+        db.add_all([admin, *members])
         db.flush()
         db.add(TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=admin.id))
+        db.add_all(TeamMember(team_id=DEFAULT_TEAM_ID, user_id=user.id) for user in members)
     yield
 
 
 def client(username='admin'):
     c = TestClient(app)
-    response = c.post('/api/auth/enter', json={'passphrase': PASSPHRASE})
+    response = c.post('/api/auth/sign-in', json={'username': username, 'password': PASSWORD})
     assert response.status_code == 200, response.text
+    assert response.json()['account'] and response.json()['user']['username'] == username
     c.headers['X-CSRF-Token'] = response.json()['csrf']
-    if username == 'admin':
-        response = c.post('/api/auth/login', json={'username': username, 'password': PASSWORD})
-        assert response.status_code == 200, response.text
-        c.headers['X-CSRF-Token'] = response.json()['csrf']
     return c
 
 
@@ -446,7 +443,7 @@ def test_schema_sync_adds_columns_missing_from_an_existing_database(tmp_path):
     legacy = tmp_path / 'legacy.db'
     raw = sqlite3.connect(legacy)
     for statement in _legacy_ddl({'entries.assignee_id', 'revisions.group_id', 'releases.changes',
-                                  'revisions.origin', 'users.review_as_id'}):
+                                  'revisions.origin', 'users.is_super_admin'}):
         raw.execute(statement)
     raw.commit()
     raw.close()
@@ -461,7 +458,7 @@ def test_schema_sync_adds_columns_missing_from_an_existing_database(tmp_path):
         indexes = {index['name'] for index in inspect(connection).get_indexes('entries')}
         users = {column['name'] for column in inspect(connection).get_columns('users')}
     assert {'published_revision', 'assignee_id'} <= entries
-    assert 'review_as_id' in users
+    assert 'is_super_admin' in users
     assert {'group_id', 'origin'} <= revisions
     # NOT NULL column whose only default is a Python-side empty container.
     assert 'changes' in releases

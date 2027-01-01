@@ -89,8 +89,8 @@ test("desktop transport keeps CSRF header, multipart body, binary bytes and refu
     const { request, scopedDraftKey, saveDesktopDownload } = await import("../src/transport.ts");
     const form = new FormData();
     form.append("files", new Blob(["知识正文"], { type: "text/markdown" }), "知识.md");
-    // Upgrading must not silently send a passphrase, password or file to another origin.
-    for (const path of ["/auth/enter", "/auth/login", "/imports"]) {
+    // Upgrading must not silently send credentials, an invite or a file to another origin.
+    for (const path of ["/auth/sign-in", "/auth/register", "/auth/login", "/imports"]) {
       await assert.rejects(request(path, { method: "POST", body: form }), /确认团队服务器/);
     }
     assert.equal(captured.request, undefined);

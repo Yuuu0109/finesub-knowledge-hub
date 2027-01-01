@@ -1,10 +1,10 @@
-"""A legacy passphrase identity owns its history, even after account upgrade."""
+"""Account history survives sign-out and stays isolated across teams."""
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import select
 
 from app import native
-from app.db import Audit, DEFAULT_TEAM_ID, Entry, Release, Revision, Session, Team, TeamMember, User, init_db, uid
+from app.db import Audit, DEFAULT_TEAM_ID, Entry, Release, Revision, Session, Team, TeamMember, init_db, uid
 from app.main import app
 from app.services import sync_default_workspace
 from app.share_receipts import ShareCorpus
@@ -13,7 +13,7 @@ from test_contributions import DOC, send, stamps
 from test_quick import answer
 from test_share_receipts import PROFILE, bundle, publish_one, receipt, submit
 from test_structured_push import RECEIPTS, bundle as simple_bundle, projection
-from test_teams import TEAM_B_PASS, enter_team, promote_super_admin
+from test_teams import enter_team, promote_super_admin
 from test_workflow import PASSWORD, approve, client, isolated_database, latest, upload
 
 
@@ -42,30 +42,23 @@ def assert_inaccessible(browser, push):
 
 def original_member(admin):
     assert admin.put('/api/settings', json={'name': '旧团队', 'profile': PROFILE}).is_success
-    browser = client('member')
-    assert browser.post('/api/auth/name', json={'name': NAME}).is_success
+    browser = TestClient(app)
+    auth(browser, 'register', **LOGIN, invite=invite(admin))
+    assert browser.post('/api/auth/name', json={'name': NAME}).json()['name'] == NAME
     return browser
 
 
-def upgrade_and_return(browser, push, before):
+def sign_out_and_return(browser, push, before):
     owner = push['user_id']
     assert browser.get('/api/auth/me').json()['user']['id'] == owner
-    # The old admin overlay may link review votes for deduplication. It
-    # must neither grant access to the visitor's receipts nor change owner.
-    admin = auth(browser, 'login', username='admin', password=PASSWORD)
-    assert admin['user']['id'] != owner
-    assert_inaccessible(browser, push)
-    assert auth(browser, 'logout')['user']['id'] == owner
+    # A different account's admin credentials cannot change this account or its receipts.
+    assert browser.post('/api/auth/login', json={'username': 'admin', 'password': PASSWORD}).status_code == 403
+    assert browser.get('/api/auth/me').json()['user']['id'] == owner
     assert receipt(browser, push) == before
-
     stale = TestClient(app)
     stale.cookies.update(browser.cookies)
-    upgraded = auth(browser, 'upgrade', name=NAME, **LOGIN)
-    assert upgraded['account'] and upgraded['user']['id'] == owner
-    assert upgraded['team']['id'] == DEFAULT_TEAM_ID
-    assert receipt(browser, push) == before
-    assert stale.get(RECEIPTS + '/' + push['id']).status_code == 401
     assert browser.post('/api/auth/leave').is_success
+    assert stale.get(RECEIPTS + '/' + push['id']).status_code == 401
     assert browser.get(RECEIPTS).status_code == 401
 
     fresh = TestClient(app)
@@ -98,7 +91,7 @@ def historical_release(admin, push):
                           'assigned': {'n1': uid()}, 'queue_id': uid(), 'server_rev': corpus.server_rev}
 
 
-def test_upgrade_preserves_old_receipt_versions_reviews_and_author_without_engine(projection):
+def test_sign_in_preserves_old_receipt_versions_reviews_and_author_without_engine(projection):
     admin = client()
     member = original_member(admin)
     for content in (DOC, DOC.replace('车站', '街道')):
@@ -114,17 +107,10 @@ def test_upgrade_preserves_old_receipt_versions_reviews_and_author_without_engin
     push = submit(admin, member, simple_bundle())
     historical_release(admin, push)
     previous = receipt(member, push)
-    # Before account support this visitor had only an access session. Keep
-    # that session, the published corpus and all author references intact.
     membership = select(TeamMember).where(TeamMember.team_id == DEFAULT_TEAM_ID,
                                           TeamMember.user_id == push['user_id'])
-    with Session.begin() as db:
-        if existing := db.scalar(membership):
-            db.delete(existing)
     init_db()
-    with Session.begin() as db:
-        assert db.scalars(membership).one().active
-    fresh = upgrade_and_return(member, push, previous)
+    fresh = sign_out_and_return(member, push, previous)
     init_db()
     assert receipt(fresh, push) == previous
     after = fresh.get(url).json()
@@ -140,32 +126,32 @@ def test_upgrade_preserves_old_receipt_versions_reviews_and_author_without_engin
         assert db.scalar(select(Audit.actor_id).where(
             Audit.action == 'contribution.submit', Audit.target_id == record.revision_id)) == push['user_id']
 
-    # The same access passphrase and display name identify a different
-    # visitor. Even an invited account using the same password is unrelated.
+    # Matching a member's display name and password does not reveal that member's receipts.
     other = client('member')
     assert other.post('/api/auth/name', json={'name': NAME}).is_success
     assert_inaccessible(other, push)
     account = TestClient(app)
-    joined = auth(account, 'register', username='other_author', name=NAME, password=PASSWORD, invite=invite(admin))
+    joined = auth(account, 'register', username='other_author', password=PASSWORD, invite=invite(admin))
+    assert account.post('/api/auth/name', json={'name': NAME}).json()['name'] == NAME
     assert joined['user']['id'] != push['user_id'] and joined['team']['id'] == DEFAULT_TEAM_ID
     assert_inaccessible(account, push)
     assert receipt(fresh, push) == previous
 
 
 @pytest.mark.skipif(not native.configured(PROFILE), reason='Requires pinned FineSub 0.10.0')
-def test_same_author_isolated_across_teams_after_real_publication_upgrade_and_relogin():
+def test_same_author_isolated_across_teams_after_real_publication_and_relogin():
     admin = client()
     member = original_member(admin)
     original = submit(admin, member, bundle())
     publish_one(admin, original)
     first = receipt(member, original)
-    author = upgrade_and_return(member, original, first)
+    author = sign_out_and_return(member, original, first)
 
     promote_super_admin()
     response = admin.post('/api/teams', json={'slug': 'team-b', 'name': '第二组',
-                                              'profile': PROFILE, 'passphrase': TEAM_B_PASS})
+                                              'profile': PROFILE})
     assert response.is_success, response.text
-    other_admin = enter_team('team-b', TEAM_B_PASS, 'admin')
+    other_admin = enter_team('team-b', 'admin')
     joined = auth(author, 'join', code=invite(other_admin))
     team_b = response.json()['id']
     assert {t['id'] for t in joined['teams']} == {DEFAULT_TEAM_ID, team_b}
@@ -190,35 +176,28 @@ def test_same_author_isolated_across_teams_after_real_publication_upgrade_and_re
         assert author.get(RECEIPTS + '/' + hidden['id']).status_code == 404
 
 
-@pytest.mark.parametrize('legacy_binding', [False, True])
-def test_upgrade_scopes_review_deduplication_to_the_original_team(legacy_binding):
-    manager_id = promote_super_admin()
-    admin, browser = client(), client()
-    visitor = auth(browser, 'logout')['user']['id']
-    with Session.begin() as db:
-        old = db.get(User, visitor)
-        assert old.review_as_id == manager_id and old.review_as_team_id == DEFAULT_TEAM_ID
-        if legacy_binding:
-            old.review_as_team_id = None  # Old rows predate the team column.
-    upload(admin)
+def test_review_deduplication_follows_the_author_account_across_teams():
+    promote_super_admin()
+    admin = client()
+    delegate = admin.post('/api/users', json={'username': 'reviewer', 'name': '第一组管理员',
+                                               'role': 'admin', 'password': PASSWORD})
+    assert delegate.is_success
+    browser = client('reviewer')
+    upload(browser)
     original = latest(admin)
+    assert auth(browser, 'logout')['user']['id'] == delegate.json()['id']
     card = client('member').get('/api/quick/cards').json()['items'][0]
     assert browser.get('/api/quick/cards').json()['total'] == 0
-    assert browser.post('/api/quick/vote', json=answer(card)).status_code == 403
-    assert auth(browser, 'upgrade', name=NAME, **LOGIN)['user']['id'] == visitor
-    with Session() as db:
-        assert db.get(User, visitor).review_as_team_id == DEFAULT_TEAM_ID
     assert browser.post('/api/quick/vote', json=answer(card)).status_code == 403
     comment = {'revision_id': original['id'], 'verdict': 'changes', 'body': '请复核。'}
     assert browser.post(f"/api/entries/{original['entry_id']}/reviews", json=comment).is_success
     assert latest(admin)['review_count'] == admin.get('/api/quick/queue').json()['items'][0]['issue'] == 0
 
-    # The same two users in another team are independent reviewers. An
-    # objection must reopen an approved draft and count exactly once.
+    # The same person is an independent reviewer for another team's author.
     team = admin.post('/api/teams', json={'slug': 'team-b', 'name': '第二组',
-                                          'profile': 'legacy-preserve', 'passphrase': TEAM_B_PASS})
+                                          'profile': 'legacy-preserve'})
     assert team.is_success, team.text
-    second = enter_team('team-b', TEAM_B_PASS, 'admin')
+    second = enter_team('team-b', 'admin')
     auth(browser, 'join', code=invite(second))
     upload(second)
     entry = latest(second)

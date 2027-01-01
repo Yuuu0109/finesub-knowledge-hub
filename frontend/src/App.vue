@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from "vue";
-import { api, post, setCsrf, cancelSessionRequests, date, type AccountInput, type Identity, type LoginInput, type User, type Notice, type TeamInfo } from "./api";
+import { api, post, setCsrf, cancelSessionRequests, date, roleLabel, type Identity, type LoginInput, type User, type Notice, type TeamInfo } from "./api";
 import type { AppContext } from "./context";
 import { forgetReviewSession, request, restoreReviewSession, saveReviewSession } from "./transport";
 import { confirmTeamServer, DEFAULT_SERVER, needsServerConfirmation, redactDefaultServer } from "./server";
@@ -28,26 +28,18 @@ const user = ref<User | null>(null),
 const home = "local";
 const loginOpen = ref(false);
 const serverConfirmationOpen = ref(false);
-const account = ref(false);
-const accountAuth = ref(false);
+const serverReady = ref(false);
 const team = ref<TeamInfo | null>(null);
 const teams = ref<TeamInfo[]>([]);
 const teamOpen = ref(false);
 const teamError = ref("");
-const legacyLeaveOpen = ref(false);
-const upgradeRequested = ref(false);
 const cloudKey = ref(0);
-// Older servers don't include the team in a passphrase session.
-const hasTeam = computed(() => !!user.value && (!account.value || !!team.value));
+const hasTeam = computed(() => !!user.value && !!team.value);
 const signOutLabel = computed(() => user.value?.role === "admin"
-  ? "退出管理员登录" : account.value ? "退出账号" : "退出知识库");
-const savedAdminUsername = ref("");
+  ? "退出管理员登录" : "退出账号");
 const connecting = ref(false);
 const loginBusy = ref(false),
   loginError = ref(""),
-  legacyTeams = ref<TeamInfo[]>([]),
-  multiTeam = ref(false),
-  accessConfigured = ref(false),
   initialized = ref(true);
 const route = ref(location.hash.slice(2) || home),
   noticeOpen = ref(false),
@@ -108,7 +100,6 @@ function go(target: string, id?: string, query?: string) {
 }
 function hashChanged() {
   if (editingLocal.value && editor.value && !editor.value.canLeave()) {
-    upgradeRequested.value = false;
     history.replaceState(null, "", "#/" + route.value);
     return;
   }
@@ -139,8 +130,8 @@ async function refresh() {
   notices.value = result[2];
 }
 provide("app", {
-  user, people, settings, go, toast, refresh, account, accountAuth, team, teams,
-  upgrade, leave, manageTeams, refreshTeams,
+  user, people, settings, go, toast, refresh, team, teams,
+  leave, manageTeams, refreshTeams,
 } satisfies AppContext);
 function closeLogin() {
   loginOpen.value = false;
@@ -150,8 +141,6 @@ function closeLogin() {
 function resetCloud() {
   cancelSessionRequests();
   cloudKey.value++;
-  legacyLeaveOpen.value = false;
-  upgradeRequested.value = false;
   notices.value = [];
   noticeOpen.value = false;
   globalSearch.value = "";
@@ -170,10 +159,8 @@ function replaceCloudRoute(target: string) {
 function clearAccount() {
   resetCloud();
   user.value = null;
-  account.value = false;
   team.value = null;
   teams.value = [];
-  savedAdminUsername.value = "";
   setCsrf("");
   teamOpen.value = false;
   closeLogin();
@@ -208,14 +195,13 @@ function acceptTeamServer() {
   openLogin();
 }
 function setIdentity(result: Identity) {
+  if (result.account !== true) throw new Error("请使用个人账号重新登录");
   const teamChanged = !!user.value && team.value?.id !== result.team?.id;
   const lostAdmin = user.value?.role === "admin" && result.user.role !== "admin";
   const changed = teamChanged || user.value?.id !== result.user.id ||
-    user.value?.role !== result.user.role || !!user.value?.is_super_admin !== !!result.user.is_super_admin ||
-    account.value !== !!result.account;
+    user.value?.role !== result.user.role || !!user.value?.is_super_admin !== !!result.user.is_super_admin;
   if (changed) resetCloud();
-  account.value = !!result.account;
-  teams.value = result.teams || [];
+  teams.value = result.teams;
   team.value = result.team ? { ...teams.value.find(t => t.id === result.team?.id), ...result.team } : null;
   user.value = result.user;
   setCsrf(result.csrf);
@@ -228,31 +214,23 @@ function setIdentity(result: Identity) {
   }
   return changed;
 }
-async function saveSession(adminUsername = "") {
-  savedAdminUsername.value = adminUsername;
-  try {
-    await saveReviewSession(adminUsername);
-  } catch {
-    toast(adminUsername ? "已登录，但未能保存管理员账号" : "已登录，但未能保存成员登录状态", true);
-  }
-}
 async function remember(result: Identity) {
   setIdentity(result);
-  await saveSession(result.user.role === "admin" ? result.user.username : "");
+  try {
+    await saveReviewSession();
+  } catch {
+    toast("已登录，但未能保存账号登录状态", true);
+  }
 }
 async function signIn(input: LoginInput) {
-  if (loginBusy.value || connecting.value) return;
+  if (loginBusy.value || connecting.value || !serverReady.value) return;
+  if (input.mode === "admin" && (!team.value?.can_manage || input.credentials.username !== user.value?.username)) return;
   loginBusy.value = true;
   loginError.value = "";
   const previousKey = cloudKey.value;
   try {
-    if (input.mode === "legacy") {
-      await remember(await post("/auth/enter", { passphrase: input.passphrase, team: input.team }));
-      if (input.admin) await remember(await post("/auth/login", input.admin));
-    } else {
-      const path = { account: "sign-in", register: "register", admin: "login" }[input.mode];
-      await remember(await post("/auth/" + path, input.credentials));
-    }
+    const path = { account: "sign-in", register: "register", admin: "login" }[input.mode];
+    await remember(await post("/auth/" + path, input.credentials));
     closeLogin();
   } catch (e) {
     loginError.value = (e as Error).message;
@@ -263,7 +241,6 @@ async function signIn(input: LoginInput) {
   } finally {
     loginBusy.value = false;
   }
-  // The passphrase may have succeeded even if the admin password was rejected.
   if (user.value && cloudKey.value !== previousKey)
     await refresh().catch((e) => toast(e.message, true));
 }
@@ -271,19 +248,8 @@ async function leave() {
   clearAccount();
   await forgetSession();
 }
-function requestSignOut() {
-  if (accountAuth.value && !account.value && user.value?.role === "member")
-    legacyLeaveOpen.value = true;
-  else void signOut();
-}
-function upgradeBeforeLeaving() {
-  legacyLeaveOpen.value = false;
-  upgradeRequested.value = true;
-  go("account");
-}
 async function signOut() {
   if (loginBusy.value) return;
-  legacyLeaveOpen.value = false;
   loginBusy.value = true;
   const admin = user.value?.role === "admin";
   try {
@@ -308,23 +274,13 @@ async function revokeSession() {
   toast("登录已失效，请重新登录", true);
 }
 
-async function upgrade(input: AccountInput) {
-  if (loginBusy.value) throw new Error("正在处理登录，请稍后重试");
-  loginBusy.value = true;
-  try {
-    await remember(await post("/auth/upgrade", input));
-    await refresh().catch((e) => toast(e.message, true));
-  } finally {
-    loginBusy.value = false;
-  }
-}
 function manageTeams() {
-  if (!account.value || loginBusy.value) return;
+  if (!user.value || loginBusy.value) return;
   teamError.value = "";
   teamOpen.value = true;
 }
 async function changeTeam(action: "join" | "switch" | "refresh", value = "") {
-  if (loginBusy.value || !account.value) return;
+  if (loginBusy.value || !user.value) return;
   loginBusy.value = true;
   teamError.value = "";
   try {
@@ -385,37 +341,36 @@ async function connect() {
   if (connecting.value || needsServerConfirmation()) return;
   connecting.value = true;
   loginError.value = "";
-  accessConfigured.value = false;
-  accountAuth.value = false;
+  serverReady.value = false;
   try {
     const saved = await restoreReviewSession().catch(() => {
       toast("无法读取本机登录记录，请重新登录", true);
-      return null;
+      return false;
     });
     if (!saved && !loginOpen.value) return;
     const signal = AbortSignal.timeout(15000);
-    const b = await api("/bootstrap", { signal });
-    initialized.value = b.initialized ?? true;
-    accountAuth.value = !!b.account_auth;
-    multiTeam.value = !!b.multi_team;
-    legacyTeams.value = b.teams || [];
-    accessConfigured.value = !!b.access_configured || legacyTeams.value.some((t) => t.access_configured);
+    const b = await api<{ account_auth: boolean; initialized: boolean }>("/bootstrap", { signal });
+    if (!b.account_auth) throw new Error("团队服务器不支持个人账号，请先更新服务器");
+    initialized.value = b.initialized;
+    serverReady.value = true;
     if (saved) {
       const response = await request("/auth/me", { signal });
       if (response.ok) {
-        setIdentity(await response.json());
-        savedAdminUsername.value = saved.adminUsername || "";
-        closeLogin();
-        await refresh().catch((e) => toast(e.message, true));
-        return;
+        const identity: Identity = await response.json();
+        if (identity.account === true) {
+          setIdentity(identity);
+          closeLogin();
+          await refresh().catch((e) => toast(e.message, true));
+          return;
+        }
+      } else if (response.status !== 401) {
+        throw new Error("无法校验登录状态，请稍后重试");
       }
-      if (response.status === 401) await forgetSession();
-      else throw new Error("无法校验登录状态，请稍后重试");
+      await forgetSession();
       if (!loginOpen.value) toast("登录已失效，请重新登录", true);
     }
   } catch (e) {
-    accessConfigured.value = false;
-    accountAuth.value = false;
+    serverReady.value = false;
     loginError.value = (e as Error).message;
     if (!loginOpen.value) toast(loginError.value, true);
   } finally {
@@ -468,7 +423,6 @@ onUnmounted(() => {
       </nav>
       <div v-if="user" class="sidebar-bottom">
         <button
-          v-if="account"
           class="sidebar-action team-switch"
           :title="team ? '切换团队 · ' + team.name : '加入团队'"
           :aria-label="team ? '切换团队' : '加入团队'"
@@ -491,16 +445,14 @@ onUnmounted(() => {
             <span class="avatar">{{ user.name.slice(0, 1) }}</span
             ><span
               ><strong>{{ user.name }}</strong
-              ><small>{{
-                !hasTeam ? "个人账号" : user.role === "admin" ? "管理员" : "普通成员"
-              }}</small></span
+              ><small>{{ hasTeam ? roleLabel(user) : "个人账号" }}</small></span
             ></button
           ><button
             class="icon-button"
             :aria-label="signOutLabel"
             :title="signOutLabel"
             :disabled="loginBusy"
-            @click="requestSignOut"
+            @click="signOut"
           >
             <Icon name="logout" :size="17" />
           </button>
@@ -524,7 +476,7 @@ onUnmounted(() => {
         </div>
         <div v-if="user && hasTeam" class="topbar-actions">
           <button
-            v-if="user.role !== 'admin' && (!account || team?.can_manage)"
+            v-if="user.role !== 'admin' && team?.can_manage"
             class="button small"
             :disabled="loginBusy"
             @click="openLogin"
@@ -553,9 +505,7 @@ onUnmounted(() => {
               v-if="unread"
               class="notification-dot"
             ></span></button
-          ><span class="role-chip">{{
-            user.role === "admin" ? "管理员" : "普通成员"
-          }}</span>
+          ><span class="role-chip">{{ roleLabel(user) }}</span>
         </div>
         <button v-else-if="!user" class="button small" :disabled="loginBusy" @click="openLogin">
           <Icon name="users" :size="16" />登录
@@ -600,8 +550,6 @@ onUnmounted(() => {
           "
           :key="page"
           :account-only="page === 'account'"
-          :upgrade-requested="page === 'account' && upgradeRequested"
-          @upgrade-opened="upgradeRequested = false"
         />
         <div v-else class="empty-state">
           <Icon name="file" :size="36" />
@@ -619,24 +567,13 @@ onUnmounted(() => {
       @close="serverConfirmationOpen = false"
       @confirm="acceptTeamServer"
     />
-    <LoginDialog v-if="loginOpen" :user="user" :account="account" :account-auth="accountAuth"
-      :teams="legacyTeams" :multi-team="multiTeam" :access-configured="accessConfigured"
-      :initialized="initialized" :saved-admin="savedAdminUsername" :busy="loginBusy"
+    <LoginDialog v-if="loginOpen" :user="user" :ready="serverReady"
+      :initialized="initialized" :busy="loginBusy"
       :connecting="connecting" :error="loginError"
       @submit="signIn" @retry="connect" @close="closeLogin" @clear="loginError = ''" />
-    <TeamDialog v-if="teamOpen && account" :team="team" :teams="teams" :busy="loginBusy" :error="teamError"
+    <TeamDialog v-if="teamOpen && user" :team="team" :teams="teams" :busy="loginBusy" :error="teamError"
       @join="changeTeam('join', $event)" @switch="changeTeam('switch', $event)"
       @refresh="changeTeam('refresh')" @close="teamOpen = false" @clear="teamError = ''" />
-    <Modal v-if="legacyLeaveOpen" class="message-dialog" title="退出知识库？"
-      aria-describedby="legacy-leave-warning" @close="legacyLeaveOpen = false">
-      <template #icon><Icon name="shield" /></template>
-      <p id="legacy-leave-warning">退出后，再用同一口令登录也无法找回当前身份的投稿和回执。先升级为个人账号可以保留这些记录。</p>
-      <div class="modal-actions">
-        <button type="button" class="button" autofocus @click="legacyLeaveOpen = false">取消</button>
-        <button type="button" class="button" @click="signOut">仍然退出</button>
-        <button type="button" class="button primary" @click="upgradeBeforeLeaving">先升级</button>
-      </div>
-    </Modal>
     <Modal v-if="user && noticeOpen" title="通知" @close="noticeOpen = false"
       ><div class="toolbar">
         <span class="muted">{{ unread }} 条未读</span

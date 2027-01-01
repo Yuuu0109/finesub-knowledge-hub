@@ -886,7 +886,7 @@ func (scope mergeScope) csrf(ctx context.Context, client *http.Client) (string, 
 	user, _ := me["user"].(map[string]any)
 	team, _ := me["team"].(map[string]any)
 	csrf, _ := me["csrf"].(string)
-	if csrf == "" || team["id"] != scope.teamID || user["id"] != scope.userID || user["role"] != "admin" {
+	if me["account"] != true || csrf == "" || team["id"] != scope.teamID || user["id"] != scope.userID || user["role"] != "admin" {
 		return "", errors.New("当前团队、账号或管理员权限已变化，请重新进入汇总")
 	}
 	return csrf, nil

@@ -25,11 +25,13 @@ const uploads = [];
 const publications = [];
 const receipts = [];
 let admin = false;
-const user = () => ({ id: 'member', name: '投稿人', role: admin ? 'admin' : 'member', passcode_member: !admin });
+const user = () => ({ id: 'member', username: 'contributor', active: true, name: '投稿人', role: admin ? 'admin' : 'member' });
 const settings = {
   team_id: 'team', name: '测试团队', profile: 'finesub-0.10.0', latest_release: 'current',
   profiles: { 'finesub-0.10.0': { name: 'FineSub 0.10.0' } },
 };
+const team = { id: settings.team_id, name: settings.name, slug: 'team', can_manage: true };
+const identity = () => ({ user: user(), csrf: 'fixture', account: true, team, teams: [team] });
 const paths = ['common/灯塔.md', 'streamer/晴海.md'];
 const stamps = ['a'.repeat(64), 'b'.repeat(64)];
 const additions = {
@@ -107,8 +109,13 @@ await page.route('**/*', async route => {
       assert.ok(file.startsWith(dist + sep));
       return route.fulfill({ path: file });
     }
-    if (path === '/api/bootstrap') return send({ initialized: true, access_configured: true });
-    if (path === '/api/auth/me') return send({ user: user(), csrf: 'fixture' });
+    if (path === '/api/bootstrap') return send({ initialized: true, account_auth: true });
+    if (path === '/api/auth/me') return send(identity());
+    if (path === '/api/auth/login' && request.method() === 'POST') {
+      assert.deepEqual(request.postDataJSON(), { username: user().username, password: 'fixture-password' });
+      admin = true;
+      return send(identity());
+    }
     if (path === '/api/users') return send([user()]);
     if (path === '/api/settings') return send(settings);
     if (path === '/api/notices') return send([]);
@@ -270,7 +277,7 @@ try {
   await click('发送至团队预览 · 2');
   await click('提交审核 · 2');
   await page.getByText('已提交 2 项改动').waitFor();
-  await page.getByText(/绑定前请保留当前登录/).waitFor();
+  await page.getByText(/团队正式发布后，可在「发布回执」中绑定到本机词条/).waitFor();
   assert.equal(uploads[3].raw, uploads[4].raw);
   assert.equal(uploads[4].selection, JSON.stringify(stamps));
 
@@ -290,8 +297,11 @@ try {
   assert.equal(uploads.length, 5);
   assert.equal((await probe()).discarded.length, 5);
 
-  admin = true;
-  await page.reload();
+  await click('管理员登录');
+  const confirm = page.getByRole('dialog', { name: '管理员登录' });
+  await confirm.getByLabel('密码', { exact: true }).fill('fixture-password');
+  await click('登录', confirm);
+  await button('管理设置').waitFor();
   await button('本机词条').waitFor();
   await page.goto(origin + '/#/quick');
   await checkAdditions(page.locator('.triage .task'));

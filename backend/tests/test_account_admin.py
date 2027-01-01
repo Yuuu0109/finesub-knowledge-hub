@@ -1,4 +1,4 @@
-"""Account controls, team grants and the one-way legacy-access transition."""
+"""Account controls, team grants and device-specific sessions."""
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -6,8 +6,8 @@ from app.db import (AccountSession, Audit, Batch, DEFAULT_TEAM_ID, Entry, LoginS
                     Team, TeamAdmin, TeamMember, User)
 from app.main import app
 from app.security import hash_password
-from test_teams import TEAM_B_PASS, enter_team, promote_super_admin
-from test_workflow import PASSWORD, PASSPHRASE, client, isolated_database
+from test_teams import enter_team, invited_member, promote_super_admin
+from test_workflow import PASSWORD, client, isolated_database
 
 
 def member_account(root, username='worker'):
@@ -95,7 +95,7 @@ def test_team_role_changes_only_this_team_and_never_upgrade_a_global_account():
     assert worker.get('/api/audit').is_success
 
 
-def test_legacy_admin_revocation_drops_only_this_team_and_regrant_requires_login():
+def test_independent_admin_revocation_drops_only_this_team_and_regrant_requires_login():
     promote_super_admin()
     root = client()
     credentials = {'username': 'delegate', 'password': PASSWORD}
@@ -103,10 +103,10 @@ def test_legacy_admin_revocation_drops_only_this_team_and_regrant_requires_login
     personal = TestClient(app)
     assert personal.post('/api/auth/sign-in', json=credentials).is_success
     assert personal.get('/api/audit').is_success
-    first = enter_team(DEFAULT_TEAM_ID, PASSPHRASE, 'delegate')
-    assert root.post('/api/teams', json={'slug': 'team-b', 'name': 'B 组', 'passphrase': TEAM_B_PASS,
+    first = enter_team(DEFAULT_TEAM_ID, 'delegate')
+    assert root.post('/api/teams', json={'slug': 'team-b', 'name': 'B 组',
                                           'admin_ids': [ident]}).is_success
-    second = enter_team('team-b', TEAM_B_PASS, 'delegate')
+    second = enter_team('team-b', 'delegate')
     grants = f'/api/teams/{DEFAULT_TEAM_ID}/admins'
     assert root.put(grants, json={'user_ids': []}).is_success
     assert personal.get('/api/auth/me').json()['team'] is None
@@ -125,13 +125,11 @@ def test_team_admin_cannot_manage_global_accounts_or_escalate_through_another_ro
     with Session.begin() as db:
         row = db.scalar(select(User).where(User.username == 'member'))
         ident = row.id
-        db.add(TeamMember(team_id=DEFAULT_TEAM_ID, user_id=ident, active=False))
+        db.scalar(select(TeamMember).where(TeamMember.user_id == ident)).active = False
     role = f'/api/team/members/{ident}/role'
     grants = f'/api/teams/{DEFAULT_TEAM_ID}/admins'
     assert manager.patch(role, json={'role': 'admin'}).status_code == 403
     assert manager.put(grants, json={'user_ids': [ident]}).status_code == 403
-    assert manager.post('/api/team/legacy-access', json={'enabled': False, 'confirm': True}).status_code == 403
-    assert manager.post(f'/api/teams/{DEFAULT_TEAM_ID}/passphrase', json={'passphrase': TEAM_B_PASS}).status_code == 403
     assert manager.post('/api/users', json={'username': 'other', 'password': PASSWORD, 'name': '成员'}).status_code == 403
     promote_super_admin()
     assert manager.patch(role, json={'role': 'admin'}).status_code == 409
@@ -143,41 +141,13 @@ def test_team_admin_cannot_manage_global_accounts_or_escalate_through_another_ro
     assert manager.patch(role, json={'role': 'admin'}).status_code == 404
 
 
-def test_legacy_close_requires_confirmation_and_preserves_upgradable_sessions():
-    promote_super_admin()
-    root, visitor = client(), client('member')
-    original = visitor.get('/api/auth/me').json()['user']['id']
-    current = '/api/team/legacy-access'
-    second = root.post('/api/teams', json={'slug': 'team-b', 'name': 'B 组', 'passphrase': TEAM_B_PASS})
-    assert second.is_success and second.json()['legacy_access']
-    assert root.post(current, json={'enabled': False}).status_code == 422
-    assert root.post(current, json={'enabled': False, 'confirm': False}).status_code == 409
-    assert root.post(current, json={'enabled': False, 'confirm': 'true'}).status_code == 422
-    assert root.post(current, json={'enabled': False, 'confirm': True}).is_success
-    assert root.post(current, json={'enabled': True, 'confirm': True}).status_code == 409
-    assert root.post(f'/api/teams/{DEFAULT_TEAM_ID}/passphrase', json={'passphrase': TEAM_B_PASS}).status_code == 409
-    assert TestClient(app).post('/api/auth/enter', json={'passphrase': PASSPHRASE}).status_code == 403
-    assert enter_team('team-b', TEAM_B_PASS).get('/api/auth/me').is_success
-    with Session() as db:
-        assert not db.get(Team, DEFAULT_TEAM_ID).legacy_access
-        assert db.get(Team, second.json()['id']).legacy_access
-    response = visitor.post('/api/auth/upgrade', json={'username': 'upgraded', 'password': PASSWORD, 'name': '原成员'})
-    assert response.is_success, response.text
-    assert response.json()['user']['id'] == original
-
-
-def test_no_legacy_access_by_default_and_global_disable_revokes_stale_sessions():
+def test_global_disable_revokes_stale_sessions():
     promote_super_admin()
     root = client()
-    result = root.post('/api/teams', json={'slug': 'new-team', 'name': '新团队'})
-    assert result.is_success and result.json()['legacy_access'] is False
-    team_id = result.json()['id']
-    assert root.post(f'/api/teams/{team_id}/passphrase', json={'passphrase': TEAM_B_PASS}).status_code == 409
     ident = member_account(root)
     login = TestClient(app)
     assert login.post('/api/auth/sign-in', json={'username': 'worker', 'password': PASSWORD}).is_success
     with Session() as db:
-        assert not db.get(Team, team_id).passphrase_hash
         assert db.scalar(select(AccountSession.id).where(AccountSession.user_id == ident))
     for active in (False, True):
         result = root.patch('/api/users/' + ident, json={'active': active, 'role': 'member'})
@@ -190,8 +160,8 @@ def test_no_legacy_access_by_default_and_global_disable_revokes_stale_sessions()
 def test_disabling_one_team_clears_only_its_selected_sessions_until_a_new_switch():
     promote_super_admin()
     root, first, second = client(), TestClient(app), TestClient(app)
-    team = root.post('/api/teams', json={'slug': 'team-b', 'name': 'B 组', 'passphrase': TEAM_B_PASS}).json()
-    visitor = enter_team('team-b', TEAM_B_PASS)
+    team = root.post('/api/teams', json={'slug': 'team-b', 'name': 'B 组'}).json()
+    visitor = invited_member(enter_team('team-b', 'admin'))
     for browser, selected in ((first, DEFAULT_TEAM_ID), (second, team['id'])):
         login = browser.post('/api/auth/sign-in', json={'username': 'admin', 'password': PASSWORD}).json()
         browser.headers['X-CSRF-Token'] = login['csrf']
@@ -202,7 +172,8 @@ def test_disabling_one_team_clears_only_its_selected_sessions_until_a_new_switch
         assert root.patch('/api/teams/' + team['id'], json=payload).is_success
         assert first.get('/api/audit').is_success
         assert first.get('/api/auth/me').json()['team']['id'] == DEFAULT_TEAM_ID
-        assert visitor.get('/api/entries').status_code == 401
+        assert visitor.get('/api/entries').status_code == 403
+        assert visitor.get('/api/auth/me').json()['team'] is None
         assert second.get('/api/entries').status_code == 403
         state = second.get('/api/auth/me').json()
         assert state['team'] is None

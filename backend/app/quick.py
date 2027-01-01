@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from . import compat, delta, native, node_markdown, structured_push
-from .db import DEFAULT_TEAM_ID, Entry, QuickVote, Release, Review, Revision, User
+from .db import DEFAULT_TEAM_ID, Entry, QuickVote, Release, Review, Revision
 from .security import admin, current_team_id, current_user, db_session
 from .services import (approve_together, audit, compatibility_baseline, current_revisions, decide, get_team, new_revision,
                        prepare_release, require, require_in_team, revision_view, snapshot,
@@ -106,51 +106,29 @@ def votes_for(db, ids):
     return grouped
 
 
-def _linked_in(team_id):
-    # Old passphrase visitors had no team column and could not change teams.
-    # A personal account must have an explicit team to share a review identity.
-    return ((User.review_as_team_id == team_id)
-            | (User.review_as_team_id.is_(None) & (User.password == '')))
-
-
-def identities(db, team_id):
-    return dict(db.execute(select(User.id, User.review_as_id).where(
-        User.review_as_id.is_not(None), _linked_in(team_id))).all())
-
-
-def linked_ids(db, user, team_id):
-    scope = _linked_in(team_id)
-    alias = user.review_as_id and db.scalar(select(User.review_as_id).where(User.id == user.id, scope))
-    key = alias or user.id
-    return {key, user.id, *db.scalars(select(User.id).where(User.review_as_id == key, scope))}
-
-
 def independent_counts(db, revisions):
     if not revisions:
         return {}
-    links = {team: identities(db, team) for team in {r.team_id for r in revisions}}
-    by_revision = {r.id: links[r.team_id] for r in revisions}
-    authors = {r.id: by_revision[r.id].get(r.author_id, r.author_id) for r in revisions}
+    authors = {r.id: r.author_id for r in revisions}
     written = select(Review.revision_id, Review.author_id).where(
         Review.revision_id.in_(authors.keys()), Review.verdict != 'reply')
     short = select(QuickVote.revision_id, QuickVote.author_id).where(QuickVote.revision_id.in_(authors.keys()))
-    people = {(rid, by_revision[rid].get(uid, uid)) for rid, uid in db.execute(written.union(short))}
-    return Counter(rid for rid, uid in people if authors[rid] != uid)
+    # UNION counts the same account only once across reviews and quick votes.
+    return Counter(rid for rid, uid in db.execute(written.union(short)) if authors[rid] != uid)
 
 
 @router.get('/cards')
 def cards(request: Request, user=member, db=session):
     team_id = current_team_id(request)
-    same = linked_ids(db, user, team_id)
     pending_revs = db.scalars(select(Revision).join(Entry, Entry.current_revision == Revision.id)
-                              .where(Entry.team_id == team_id, Revision.status == 'pending', Revision.author_id.not_in(same))
+                              .where(Entry.team_id == team_id, Revision.status == 'pending', Revision.author_id != user.id)
                               .order_by(Revision.created_at, Revision.id)).all()
     ids = [r.id for r in pending_revs]
     completed = set(db.scalars(select(Review.revision_id).where(
-        Review.revision_id.in_(ids), Review.author_id.in_(same), Review.verdict != 'reply')))
-    voted = db.scalars(select(QuickVote).where(QuickVote.revision_id.in_(ids), QuickVote.author_id.in_(same))
+        Review.revision_id.in_(ids), Review.author_id == user.id, Review.verdict != 'reply')))
+    voted = db.scalars(select(QuickVote).where(QuickVote.revision_id.in_(ids), QuickVote.author_id == user.id)
                        .order_by(QuickVote.created_at.desc(), QuickVote.id.desc())).all()
-    last = next((v for v in voted if v.author_id == user.id and v.revision_id not in completed), None)
+    last = next((v for v in voted if v.revision_id not in completed), None)
     answered = {(v.revision_id, v.part) for v in voted}
     items, total, done, previous = [], 0, 0, None
     projections = _projections(db, get_team(db, team_id).profile, pending_revs)
@@ -196,16 +174,15 @@ def vote(body: Answer, request: Request, user=member, db=session):
     team_id = current_team_id(request)
     workspace_lock(db, team_id)
     r = pending(db, body.revision_id, team_id)
-    same = linked_ids(db, user, team_id)
-    if r.author_id in same:
+    if r.author_id == user.id:
         raise HTTPException(403, '提交人不能为自己的修订投票')
     views = _projections(db, get_team(db, team_id).profile, [r])
     if not any(p['part'] == body.part for p in parts(db, r, views)):
         raise HTTPException(409, '题目已变化')
     existing = db.scalar(select(QuickVote).where(QuickVote.revision_id == r.id,
-                         QuickVote.part == body.part, QuickVote.author_id.in_(same)))
+                         QuickVote.part == body.part, QuickVote.author_id == user.id))
     if existing or db.scalar(select(Review.id).where(Review.revision_id == r.id,
-                              Review.author_id.in_(same), Review.verdict != 'reply')):
+                              Review.author_id == user.id, Review.verdict != 'reply')):
         raise HTTPException(409, '已经回答过，请先撤回')
     v = QuickVote(author_id=user.id, **body.model_dump())
     db.add(v)
@@ -249,7 +226,6 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
     ids = [r.id for r in selected]
     if not ids:
         return []
-    links = identities(db, team_id)
     votes = votes_for(db, ids)
     records = defaultdict(list)
     for review in db.scalars(select(Review).where(Review.revision_id.in_(ids), Review.verdict != 'reply')):
@@ -311,20 +287,17 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
         # One person contributes at most one independent signal for a revision.
         # The most cautious answer wins. A single objection always blocks bulk.
         signals, comments, fingerprint = {}, [], []
-        owner = links.get(r.author_id, r.author_id)
         for v in votes[r.id]:
-            actor = links.get(v.author_id, v.author_id)
-            if actor != owner:
+            if v.author_id != r.author_id:
                 weight = {'ok': 1, 'unsure': 2, 'issue': 3}[v.choice]
-                signals[actor] = max(signals.get(actor, 0), weight)
+                signals[v.author_id] = max(signals.get(v.author_id, 0), weight)
                 if v.choice != 'ok' or v.reason:
                     comments.append({'choice': v.choice, 'part': v.part, 'reason': v.reason})
             fingerprint.append(v.id)
         for record in records[r.id]:
-            actor = links.get(record.author_id, record.author_id)
-            if actor != owner:
+            if record.author_id != r.author_id:
                 weight = {'approve': 1, 'evidence': 2}.get(record.verdict, 3)
-                signals[actor] = max(signals.get(actor, 0), weight)
+                signals[record.author_id] = max(signals.get(record.author_id, 0), weight)
             fingerprint.append(record.id)
         counts = Counter(signals.values())
         if counts[2] or counts[3]:

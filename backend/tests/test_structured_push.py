@@ -18,7 +18,7 @@ from app.services import compensate, sync_default_workspace
 from app.structured_push import StructuredPush
 from app.worker import run_once
 from test_contributions import PROFILE, send, stamps
-from test_teams import TEAM_B_PASS, enter_team, promote_super_admin
+from test_teams import enter_team, promote_super_admin
 from test_workflow import ROOT, approve, client, document, isolated_database, latest
 
 
@@ -95,7 +95,7 @@ def test_file_limits_and_review_required(monkeypatch):
 
 
 def test_batch_selection_digest_and_idempotency(admin, projection):
-    member, other = client('member'), client('member')
+    member, other = client('member'), client('peer')
     data = [bundle(), bundle('海', 'local-2')]
     response = push(member, data)
     choices = stamps(response)
@@ -141,7 +141,7 @@ def test_batch_selection_digest_and_idempotency(admin, projection):
 
 
 def test_review_never_confirms_a_superseded_push(admin, projection):
-    member, other = client('member'), client('member')
+    member, other = client('member'), client('peer')
     data = bundle()
     selected = stamps(push(member, data))
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -171,9 +171,9 @@ def test_review_never_confirms_a_superseded_push(admin, projection):
 def test_one_author_cannot_reuse_another_teams_preview_or_receipt(admin, projection):
     promote_super_admin()
     result = admin.post('/api/teams', json={'slug': 'team-b', 'name': '第二组',
-                                           'profile': PROFILE, 'passphrase': TEAM_B_PASS})
+                                           'profile': PROFILE})
     assert result.is_success, result.text
-    second = enter_team('team-b', TEAM_B_PASS, 'admin')
+    second = enter_team('team-b', 'admin')
     data = bundle()
     first_preview = stamps(push(admin, data))
     assert push(second, data, first_preview).status_code == 409
@@ -263,7 +263,7 @@ def test_rollback_compares_released_native_state_instead_of_push_identity(admin,
 
 @pytest.mark.skipif(not native.configured(PROFILE), reason='Requires pinned FineSub 0.10')
 def test_non_markdown_additions_visible_in_preview_and_only_to_team_review_admins(admin):
-    member, other = client('member'), client('member')
+    member, other = client('member'), client('peer')
     data = bundle()
     data['nodes'].append({'handle': 'n2', 'kind': 'note', 'payload': {'text': '夏季出现'}})
     data['memberships'] = [{'parent': 'n1', 'child': 'n2', 'section': '背景', 'order_key': 1}]
@@ -302,7 +302,7 @@ def test_author_receives_verified_assignment_only_after_worker_publication(admin
     if not native.configured(team_profile):
         pytest.skip('Requires the selected team engine')
     assert admin.put('/api/settings', json={'name': '隔离', 'profile': team_profile}).is_success
-    member, other = client('member'), client('member')
+    member, other = client('member'), client('peer')
     data = bundle()
     assert push(member, dict(data, handle_map={'n1': 123})).status_code == 422
     selected = stamps(push(member, data))

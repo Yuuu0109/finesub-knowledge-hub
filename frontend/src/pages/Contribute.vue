@@ -235,7 +235,6 @@ async function send(submit: boolean) {
       </p>
       <p v-else-if="mode === 'local'">
         团队正式发布后，可在「发布回执」中绑定到本机词条。
-        <span v-if="user?.passcode_member">绑定前请保留当前登录，重新输入团队口令可能会更换成员身份。</span>
       </p>
       <p v-else>等待管理员确认。你可在「团队知识库」中查看处理结果。</p>
       <div class="line">

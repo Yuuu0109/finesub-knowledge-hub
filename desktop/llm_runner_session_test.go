@@ -12,14 +12,15 @@ import (
 
 func mergeTestIdentity(team, user, csrf string) map[string]any {
 	return map[string]any{
-		"team": map[string]string{"id": team},
-		"user": map[string]string{"id": user, "role": "admin"},
-		"csrf": csrf,
+		"account": true,
+		"team":    map[string]string{"id": team},
+		"user":    map[string]string{"id": user, "role": "admin"},
+		"csrf":    csrf,
 	}
 }
 
 func TestCloudMergeChecksIdentityBeforeLeasingAndSending(t *testing.T) {
-	for _, change := range []string{"wrong-team", "wrong-account", "demoted", "rotated"} {
+	for _, change := range []string{"no-account", "wrong-team", "wrong-account", "demoted", "rotated"} {
 		t.Run(change, func(t *testing.T) {
 			leased := false
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -27,6 +28,8 @@ func TestCloudMergeChecksIdentityBeforeLeasingAndSending(t *testing.T) {
 				case "/api/auth/me":
 					identity := mergeTestIdentity("A", "user", "token")
 					switch change {
+					case "no-account":
+						delete(identity, "account")
 					case "wrong-team":
 						identity = mergeTestIdentity("B", "user", "token")
 					case "wrong-account":
@@ -42,7 +45,7 @@ func TestCloudMergeChecksIdentityBeforeLeasingAndSending(t *testing.T) {
 					}
 					_ = json.NewEncoder(w).Encode(identity)
 				case "/api/merge-sessions/s/tasks/lease":
-					if leased || change == "wrong-team" || change == "wrong-account" {
+					if leased || change == "no-account" || change == "wrong-team" || change == "wrong-account" {
 						t.Error("unexpected lease")
 						http.Error(w, "denied", http.StatusForbidden)
 						return

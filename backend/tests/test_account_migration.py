@@ -43,13 +43,23 @@ def isolated(tmp_path, monkeypatch):
             admin.dispose()
 
 
-def test_old_columns_and_live_session_survive_repeated_upgrade(isolated):
+def test_new_schema_uses_only_personal_accounts(isolated):
+    db.init_db()
+    inspector = inspect(isolated)
+    tables = set(inspector.get_table_names())
+    assert {'users', 'teams', 'team_members', 'team_invites', 'account_sessions', 'login_sessions'} <= tables
+    assert not tables.intersection({'access_gate', 'access_sessions'})
+    assert {'passphrase_hash', 'legacy_access'}.isdisjoint(c['name'] for c in inspector.get_columns('teams'))
+    assert {'review_as_id', 'review_as_team_id'}.isdisjoint(c['name'] for c in inspector.get_columns('users'))
+
+
+def test_startup_leaves_existing_teams_and_unrelated_old_sessions_untouched(isolated):
     expiry = int(time.time()) + 3600
     with isolated.begin() as conn:
         conn.exec_driver_sql(
             'CREATE TABLE teams (id VARCHAR(32) PRIMARY KEY, slug VARCHAR(64) UNIQUE, '
-            'name VARCHAR(100), passphrase_hash TEXT, created_at VARCHAR(40))')
-        conn.exec_driver_sql("INSERT INTO teams VALUES ('default','default','旧团队','previous','2025')")
+            'name VARCHAR(100), passphrase_hash TEXT NOT NULL, legacy_access BOOLEAN NOT NULL, created_at VARCHAR(40))')
+        conn.exec_driver_sql("INSERT INTO teams VALUES ('default','default','旧团队','previous',TRUE,'2025')")
         conn.exec_driver_sql(
             'CREATE TABLE users (id VARCHAR(32) PRIMARY KEY, username VARCHAR(80) UNIQUE, '
             'name VARCHAR(80), password TEXT, role VARCHAR(16), active BOOLEAN, created_at VARCHAR(40))')
@@ -66,24 +76,18 @@ def test_old_columns_and_live_session_survive_repeated_upgrade(isolated):
         conn.execute(text("INSERT INTO access_sessions VALUES ('visitor-token','old','original',:expiry)"),
                      {'expiry': expiry})
     db.init_db()
-    with db.Session() as session:
-        member = session.scalars(select(db.TeamMember)).one()
-        assert (member.team_id, member.user_id, member.active) == ('default', 'old', True)
-        expected = member.id, member.joined_at
     db.init_db()
     with db.Session() as session:
-        saved = session.scalars(select(db.TeamMember)).one()
-        assert (saved.id, saved.joined_at) == expected
-        old = session.get(db.AccessSession, 'visitor-token')
-        assert (old.csrf, old.expires, old.team_id, old.user_id) == ('original', expiry, 'default', 'old')
+        assert session.get(db.Team, 'default').name == '旧团队'
+        assert session.get(db.User, 'old').name == '同名'
         login = session.get(db.LoginSession, 'admin-token')
         assert (login.user_id, login.csrf, login.expires) == ('manager', 'old-csrf', expiry)
         assert login.team_id is None and login.access_id is None
-        team = session.get(db.Team, 'default')
-        assert team.legacy_access and team.passphrase_hash == 'previous' and team.name == '旧团队'
-        assert session.get(db.User, 'old').review_as_id is None
+        # Obsolete credentials remain inert. Routine startup does not reset the database.
+        assert session.execute(text('SELECT user_id, csrf, expires FROM access_sessions')).one() == (
+            'old', 'original', expiry)
+        assert session.scalar(select(db.TeamMember.id)) is None
         assert session.scalar(select(db.AccountSession.id)) is None
-    assert {'team_members', 'team_invites', 'account_sessions'} <= set(inspect(isolated).get_table_names())
 
 
 def test_concurrent_migrations_archive_each_dormant_grant_once(isolated):
@@ -106,7 +110,7 @@ def test_concurrent_migrations_archive_each_dormant_grant_once(isolated):
             session.connection()
             ready.wait(timeout=30)
             with db._schema_lock():
-                db._backfill_legacy_members(session)
+                db._archive_orphan_grants(session)
                 session.commit()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -123,61 +127,36 @@ def test_concurrent_migrations_archive_each_dormant_grant_once(isolated):
             ('default', u, u + '-grant') for u in ids}
 
 
-def test_only_valid_sessions_enable_legacy_membership(isolated):
+def test_authorship_and_reviews_do_not_grant_membership(isolated):
     db.init_db()
-    expiry = int(time.time()) + 3600
     with db.Session.begin() as session:
-        session.add_all([db.Team(id='second', slug='second', legacy_access=False),
-                         db.Team(id='closed', slug='closed', active=False)])
-        for ident in ('live', 'inactive', 'expired', 'blocked', 'author', 'reviewer', 'voter', 'other',
-                      'password', 'admin', 'stranger', 'old'):
-            session.add(db.User(id=ident, name='同名', username=ident, active=ident != 'inactive',
-                                password='hash' if ident in ('password', 'admin') else '',
-                                role='admin' if ident == 'admin' else 'member',
-                                review_as_id='stranger' if ident == 'live' else None))
+        session.add(db.Team(id='second', slug='second'))
+        for ident in ('author', 'reviewer', 'voter', 'blocked', 'stranger'):
+            session.add(db.User(id=ident, name='同名', username=ident, password='hash'))
         session.flush()
-        session.add(db.TeamAdmin(team_id='default', user_id='admin'))
         session.add(db.TeamMember(team_id='default', user_id='blocked', active=False, joined_at='2025'))
-        for team, ident in [('default', 'live'), ('default', 'live'), ('default', 'inactive'), ('default', 'blocked'),
-                            ('default', 'password'), ('default', 'admin'), ('default', 'expired'), ('second', 'other'),
-                            ('closed', 'live'), ('absent', 'live')]:
-            session.add(db.AccessSession(id=db.uid(), user_id=ident, team_id=team, csrf='token',
-                                         expires=0 if ident == 'expired' else expiry))
         session.add(db.Entry(id='entry', team_id='second', path='common/海.md', assignee_id='stranger'))
         session.flush()
         session.add(db.Revision(id='revision', team_id='second', entry_id='entry', number=1, path='common/海.md',
                                 content='正文', digest='data', title='海', category='common', author_id='author'))
         session.flush()
         session.add_all([
-            db.Batch(team_id='default', author_id='live', name='旧投稿'),
-            db.Batch(team_id='second', author_id='live', name='无有效会话'),
-            db.Batch(team_id='second', author_id='password', name='只有历史记录的账号'),
-            db.Batch(team_id='default', author_id='old', name='只有历史记录的口令身份'),
+            db.Batch(team_id='default', author_id='blocked', name='旧投稿'),
             db.Review(revision_id='revision', author_id='reviewer', verdict='reply', body='旧审核'),
-            db.QuickVote(revision_id='revision', author_id='voter', part='alias', choice='keep'),
+            db.QuickVote(revision_id='revision', author_id='voter', part='line', choice='ok'),
             db.Notice(team_id='default', user_id='stranger', text='通知'),
             db.Audit(team_id='default', actor_id='stranger', action='legacy'),
         ])
     db.init_db()
-    with db.Session.begin() as session:
-        members = {(m.team_id, m.user_id): m for m in session.scalars(select(db.TeamMember))}
-        assert {key: m.active for key, m in members.items()} == {
-            ('default', 'live'): True, ('default', 'blocked'): False, ('default', 'old'): False,
-            ('second', 'other'): True, ('second', 'live'): False, ('second', 'author'): False,
-            ('second', 'reviewer'): False, ('second', 'voter'): False}
-        assert members['default', 'blocked'].joined_at == '2025'
-        assert session.get(db.User, 'live').review_as_id == 'stranger'
+    with db.Session() as session:
+        blocked = session.scalars(select(db.TeamMember)).one()
+        assert (blocked.team_id, blocked.user_id, blocked.joined_at, blocked.active) == (
+            'default', 'blocked', '2025', False)
+        assert set(session.execute(db.team_author_ids())) == {
+            ('default', 'blocked'), ('second', 'author'), ('second', 'reviewer'), ('second', 'voter')}
         assert session.get(db.Revision, 'revision').author_id == 'author'
         assert session.scalars(select(db.Review.author_id)).one() == 'reviewer'
-        assert session.scalars(select(db.TeamAdmin.user_id)).one() == 'admin'
-        before = {k: (m.id, m.joined_at) for k, m in members.items()}
-        members['default', 'live'].active = False
-    db.init_db()
-    with db.Session() as session:
-        after = {(m.team_id, m.user_id): m for m in session.scalars(select(db.TeamMember))}
-        assert before == {k: (m.id, m.joined_at) for k, m in after.items()}
-        assert not after['default', 'live'].active
-        assert not session.get(db.Team, 'second').legacy_access
+        assert session.scalars(select(db.QuickVote.author_id)).one() == 'voter'
 
 
 def test_invite_membership_and_login_constraints(isolated):

@@ -11,14 +11,13 @@ assert not (data / 'review.db').exists(), 'Use a fresh fixture directory'
 os.environ['DATABASE_URL'] = f'sqlite:///{data / "review.db"}'
 sys.path.insert(0, str(ROOT / 'backend'))
 
-from app.db import AccessGate, DEFAULT_TEAM_ID, Session, TeamAdmin, User, init_db
+from app.db import DEFAULT_TEAM_ID, Session, TeamAdmin, User, init_db
 from app.security import hash_password
 from app.worker import run_once
 import uvicorn
 
 init_db()
 with Session.begin() as db:
-    db.add(AccessGate(id=1, passphrase_hash=hash_password(os.environ['REVIEW_TEST_PASSPHRASE'])))
     admin = User(username='review-test-admin', name='审核管理员', role='admin', password=hash_password(os.environ['REVIEW_TEST_PASSWORD']))
     db.add(admin)
     db.flush()

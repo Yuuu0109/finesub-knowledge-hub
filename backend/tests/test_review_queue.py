@@ -7,7 +7,7 @@ from test_workflow import approve, client, document, isolated_database, latest, 
 
 
 def test_personal_review_filter_ignores_replies_and_other_members_and_resets_on_revision():
-    a, m, other = client(), client('member'), client('member')
+    a, m, other = client(), client('member'), client('peer')
     upload(a)
     entry = latest(a)
     path = f'/api/entries/{entry["entry_id"]}'

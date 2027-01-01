@@ -21,10 +21,10 @@ if str(ROOT / 'scripts') not in sys.path:
 import local_runner  # noqa: E402
 import nonoka_slots  # noqa: E402
 from app import compat, native  # noqa: E402
-from app.db import DEFAULT_TEAM_ID, Session, Team, TeamAdmin, TeamMember, User  # noqa: E402
+from app.db import Session, Team, TeamAdmin, TeamMember, User  # noqa: E402
 from app.main import app  # noqa: E402
 from test_nonoka_slots import NONOKA_SRC, _has_nonoka_fixture, _nonoka_manage  # noqa: E402
-from test_workflow import PASSWORD, PASSPHRASE, approve, client, isolated_database, latest, publish, upload  # noqa: E402
+from test_workflow import PASSWORD, approve, client, isolated_database, latest, publish, upload  # noqa: E402
 
 
 def test_cli_env_sanitization_and_nonce_prompt_isolation(monkeypatch):
@@ -370,17 +370,18 @@ class RunnerLoginBridge(local_runner.ReviewClient):
 
 
 @pytest.mark.parametrize('username,by_slug', [('member', True), ('admin', False)])
-def test_cloud_login_selects_personal_account_team_without_passphrase(username, by_slug):
+def test_cloud_login_selects_personal_account_team(username, by_slug):
     with Session.begin() as db:
         user = db.scalar(select(User).where(User.username == username))
-        db.add(TeamMember(team_id=DEFAULT_TEAM_ID, user_id=user.id))
-        other = Team(slug='sakura', name='樱花', legacy_access=False, created_at='2099-01-01')
+        other = Team(slug='sakura', name='樱花', created_at='2099-01-01')
         db.add(other)
         db.flush()
         target = other.id
+        if username == 'member':
+            db.add(TeamMember(team_id=target, user_id=user.id))
         db.add(TeamAdmin(team_id=target, user_id=user.id))
     runner = RunnerLoginBridge()
-    runner.login('sakura' if by_slug else target, '', username.upper(), PASSWORD)
+    runner.login('sakura' if by_slug else target, username.upper(), PASSWORD)
     # Switching from a regular membership requires confirming management
     # rights in the destination team. An existing admin session carries over.
     assert runner.paths == (['/bootstrap', '/auth/sign-in', '/auth/switch']
@@ -388,28 +389,22 @@ def test_cloud_login_selects_personal_account_team_without_passphrase(username, 
     assert runner.call('POST', '/merge-sessions', {'name': '目标团队汇总'})['team_id'] == target
 
 
-def test_cloud_login_legacy_passphrase_and_admin():
+def test_cloud_login_rejects_old_server_without_sending_credentials():
     runner = RunnerLoginBridge(legacy=True)
-    with pytest.raises(RuntimeError, match='访问口令'):
-        runner.login('default', '', 'admin', PASSWORD)
+    with pytest.raises(RuntimeError, match='升级服务端'):
+        runner.login('default', 'admin', PASSWORD)
     assert runner.paths == ['/bootstrap']
-    runner.paths.clear()
-    runner.login('default', PASSPHRASE, 'admin', PASSWORD)
-    assert runner.paths == ['/bootstrap', '/auth/enter', '/auth/login', '/auth/me']
-    assert runner.call('POST', '/merge-sessions', {'name': '旧服务器'})['team_id'] == DEFAULT_TEAM_ID
+    assert not runner.csrf and not list(runner.jar)
 
 
 def test_cloud_login_never_downgrades_or_uses_an_unrequested_team():
     runner = RunnerLoginBridge()
     with pytest.raises(RuntimeError, match='401'):
-        runner.login('default', PASSPHRASE, 'admin', 'wrong')
+        runner.login('default', 'admin', 'wrong')
     with pytest.raises(RuntimeError, match='目标团队'):
-        runner.login('missing', PASSPHRASE, 'admin', PASSWORD)
-    with Session.begin() as db:
-        user = db.scalar(select(User).where(User.username == 'member'))
-        db.add(TeamMember(team_id=DEFAULT_TEAM_ID, user_id=user.id))
+        runner.login('missing', 'admin', PASSWORD)
     with pytest.raises(RuntimeError, match='无权管理'):
-        runner.login('default', PASSPHRASE, 'member', PASSWORD)
+        runner.login('default', 'member', PASSWORD)
     assert runner.paths == ['/bootstrap', '/auth/sign-in'] * 3
     assert not runner.csrf and not list(runner.jar)
 
@@ -436,7 +431,7 @@ def test_cloud_login_rejects_ambiguous_or_changed_identity(mismatch):
 
     runner.call = altered
     with pytest.raises(RuntimeError, match='目标团队'):
-        runner.login('default', '', 'admin', PASSWORD)
+        runner.login('default', 'admin', PASSWORD)
     assert not runner.csrf and not list(runner.jar)
 
 

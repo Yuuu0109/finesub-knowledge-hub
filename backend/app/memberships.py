@@ -4,10 +4,10 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 
 from . import security
-from .db import AccessSession, AccountSession, Team, TeamAdmin, TeamInvite, TeamMember, User, now
+from .db import AccountSession, Team, TeamAdmin, TeamInvite, TeamMember, User, now
 from .security import admin, can_manage_team, current_team_id, db_session, token_hash
 from .services import audit, require_in_team, workspace_lock
 
@@ -42,7 +42,7 @@ def _membership(db, team_id, user_id):
 
 
 def _eligible_member(db, team, user_id):
-    if not team.active or not db.scalar(select(User.active).where(User.id == user_id)):
+    if not team.active or not db.scalar(select(User.active).where(User.id == user_id, User.password != '')):
         raise HTTPException(403, '账号或团队不可用')
     member = _membership(db, team.id, user_id)
     if member and not member.active:
@@ -52,11 +52,7 @@ def _eligible_member(db, team, user_id):
 
 def ensure_member(db, team_id, user_id) -> TeamMember:
     """Grant an initial membership, never reactivate a disabled membership."""
-    return ensure_member_in_locked_team(db, workspace_lock(db, team_id), user_id)
-
-
-def ensure_member_in_locked_team(db, team: Team, user_id) -> TeamMember:
-    """The caller holds workspace_lock while checking this team's access policy."""
+    team = workspace_lock(db, team_id)
     member = _eligible_member(db, team, user_id)
     if not member:
         member = TeamMember(team_id=team.id, user_id=user_id)
@@ -84,16 +80,16 @@ def redeem_invite(db, user, code) -> Team:
     # membership under the team lock used by revocations and member changes.
     team_id = db.scalar(select(TeamInvite.team_id).where(TeamInvite.code_hash == digest))
     if not team_id:
-        raise HTTPException(422, '邀请码无效或已失效')
+        raise HTTPException(422, '团队口令无效或已失效')
     team = workspace_lock(db, team_id)
     invite = db.scalar(select(TeamInvite).where(
         TeamInvite.team_id == team.id, TeamInvite.code_hash == digest).execution_options(populate_existing=True))
     status = _status(invite, int(time.time())) if invite else None
     if not team.active or status not in ('active', 'exhausted'):
-        raise HTTPException(422, '邀请码无效或已失效')
+        raise HTTPException(422, '团队口令无效或已失效')
     existing = _eligible_member(db, team, user.id)
     if status == 'exhausted' and not (existing and existing.invite_id == invite.id):
-        raise HTTPException(409, '邀请码使用次数已达上限')
+        raise HTTPException(409, '团队口令使用次数已达上限')
     if existing or security.has_team_grant(db, user, team.id):
         return team
     db.add(TeamMember(team_id=team.id, user_id=user.id, invite_id=invite.id))
@@ -108,12 +104,12 @@ def _member_rows(team_id):
     return (select(User, TeamMember, TeamAdmin).select_from(User)
             .outerjoin(TeamMember, and_(TeamMember.user_id == User.id, TeamMember.team_id == team_id))
             .outerjoin(TeamAdmin, and_(TeamAdmin.user_id == User.id, TeamAdmin.team_id == team_id))
-            .where(or_(TeamMember.id.is_not(None), TeamAdmin.id.is_not(None))))
+            .where(User.password != '', or_(TeamMember.id.is_not(None), TeamAdmin.id.is_not(None))))
 
 
 def _member_view(user, member, grant):
     return {'id': user.id, 'username': user.username, 'name': user.name, 'is_super_admin': user.is_super_admin,
-            'passcode_member': not bool(user.password), 'role': 'admin' if grant or user.is_super_admin else 'member',
+            'role': 'admin' if grant or user.is_super_admin else 'member',
             'account_active': user.active, 'has_membership': member is not None,
             'active': user.active and (member is None or member.active),
             'joined_at': member.joined_at if member else grant.created_at,
@@ -142,7 +138,6 @@ def change_member(user_id: str, body: MemberChange, request: Request, actor=mana
         raise HTTPException(409, '该账号已全局停用，请联系超级管理员')
     member.active = body.active
     if not member.active:
-        db.execute(delete(AccessSession).where(AccessSession.team_id == team_id, AccessSession.user_id == user_id))
         db.execute(update(AccountSession).where(
             AccountSession.team_id == team_id, AccountSession.user_id == user_id).values(team_id=None))
     audit(db, actor, 'member.update', user_id, team_id=team_id, active=member.active)

@@ -2,12 +2,13 @@ import { call } from "mygo-runtime";
 import { fetch as goFetch } from "@mygo-plugins/fetch";
 import { apiUrl, confirmedTeamServer, DEFAULT_SERVER } from "./server.ts";
 
-export function restoreReviewSession(): Promise<{ adminUsername: string } | null> {
-  return call("shell.RestoreReviewSession", confirmedTeamServer());
+export async function restoreReviewSession(): Promise<boolean> {
+  return !!(await call("shell.RestoreReviewSession", confirmedTeamServer()));
 }
 
-export function saveReviewSession(adminUsername: string): Promise<void> {
-  return call("shell.SaveReviewSession", confirmedTeamServer(), adminUsername);
+export function saveReviewSession(): Promise<void> {
+  // Keep the desktop bridge signature without storing a separate admin name.
+  return call("shell.SaveReviewSession", confirmedTeamServer(), "");
 }
 
 export function forgetReviewSession(adminOnly: boolean): Promise<void> {

@@ -1,7 +1,5 @@
 import difflib
 import re
-import secrets
-import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from urllib.parse import quote
@@ -16,16 +14,15 @@ from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import load_only
 
 from . import accounts, compat, contributions, materials, memberships, merges, native, quick, structured_push
-from .accounts import set_session_cookie, team_view
-from .db import (AccessGate, AccessSession, AccountSession, Asset, Audit, Batch, DEFAULT_TEAM_ID, Decision, Entry, ImportItem,
-                 Job, LoginSession, Notice, Release, Review, Revision, Team, TeamAdmin, TeamMember, User, Workspace,
-                 init_db, now, team_author_ids)
-from .security import (access_session, accessible_user_ids, admin, can_manage_team, current_team_id, current_user, db_session,
-                       hash_password, login_key, resolve_team, super_admin, team_passphrase_hash, token_hash, user_view,
-                       verify_password)
+from .accounts import team_view
+from .db import (AccountSession, Asset, Audit, Batch, DEFAULT_TEAM_ID, Decision, Entry, ImportItem, Job,
+                 LoginSession, Notice, Release, Review, Revision, Team, TeamAdmin, TeamMember, User,
+                 init_db, team_author_ids)
+from .security import (accessible_user_ids, admin, can_manage_team, current_team_id, current_user, db_session,
+                       hash_password, super_admin, user_view)
 from .services import (admins, audit, check_profile_change, compatibility_baseline, confirm_batch, current_revisions,
                        decide, get_team, new_revision, notify, prepare_release, publication_candidates, require,
-                       require_in_team, revision_view, rollback_plan, snapshot, sync_default_workspace, workspace_lock)
+                       require_in_team, revision_view, rollback_plan, sync_default_workspace, workspace_lock)
 
 
 @asynccontextmanager
@@ -74,17 +71,10 @@ class Payload(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
 
 
-class Enter(Payload):
-    passphrase: str = Field(min_length=1, max_length=256)
-    team: str = Field(default=DEFAULT_TEAM_ID, min_length=1, max_length=64)
-    model_config = ConfigDict(extra='forbid')
-
-
 class TeamCreate(Payload):
     slug: str = Field(pattern=r'^[a-z0-9][a-z0-9_-]{1,48}$')
     name: str = Field(min_length=1, max_length=100)
     profile: Literal['legacy-preserve', 'finesub-code-v17', 'finesub-0.5.1', 'finesub-0.6.0', 'finesub-0.9.0', 'finesub-0.10.0'] = 'finesub-0.9.0'
-    passphrase: str | None = Field(default=None, min_length=10, max_length=256)
     admin_ids: list[str] = Field(default_factory=list, max_length=50)
 
 
@@ -92,11 +82,6 @@ class TeamUpdate(Payload):
     name: str = Field(min_length=1, max_length=100)
     profile: Literal['legacy-preserve', 'finesub-code-v17', 'finesub-0.5.1', 'finesub-0.6.0', 'finesub-0.9.0', 'finesub-0.10.0']
     active: bool = True
-
-
-class TeamPassphrasePayload(Payload):
-    passphrase: str = Field(min_length=10, max_length=256)
-    model_config = ConfigDict(extra='forbid')
 
 
 class TeamAdminsPayload(Payload):
@@ -174,65 +159,9 @@ def health(db=Depends(db_session, scope='function')):
 
 @app.get('/api/bootstrap')
 def bootstrap(db=Depends(db_session, scope='function')):
-    active_teams = db.scalars(select(Team).where(Team.active.is_(True), Team.legacy_access.is_(True)).order_by(Team.created_at, Team.id)).all()
-    default_team = db.get(Team, DEFAULT_TEAM_ID)
-    default_configured = bool(team_passphrase_hash(db, default_team)) if default_team else (db.get(AccessGate, 1) is not None)
-    return {'account_auth': True, 'initialized': bool(db.scalar(select(User.id).where(User.role == 'admin', User.active.is_(True)).limit(1))),
-            'access_configured': default_configured,
-            'multi_team': len(active_teams) > 1,
-            'teams': [{'id': t.id, 'slug': t.slug, 'name': t.name,
-                       'access_configured': bool(team_passphrase_hash(db, t))} for t in active_teams]}
-
-
-@app.post('/api/auth/enter')
-def enter(body: Enter, request: Request, response: Response, db=Depends(db_session, scope='function')):
-    team = resolve_team(db, body.team)
-    if not team.legacy_access:
-        raise HTTPException(403, '该团队仅支持个人账号，请使用邀请码加入')
-    stored_hash = team_passphrase_hash(db, team)
-    if not stored_hash:
-        raise HTTPException(503, '访问口令尚未设置，请联系管理员')
-    identity = token_hash(f'access:{team.id}:' + (request.client.host if request.client else ''))
-    if not verify_password(body.passphrase, stored_hash):
-        # Throttle failures only: a correct passphrase must never be locked out
-        # by somebody else's guesses from the same address.
-        recent = db.scalars(select(Audit).where(Audit.action == 'access.failure', Audit.target_id == identity)
-                            .order_by(Audit.created_at.desc()).limit(10)).all()
-        if len([a for a in recent if a.detail.get('time', 0) > time.time() - 900]) >= 10:
-            raise HTTPException(429, '口令尝试过多，请 15 分钟后重试')
-        db.add(Audit(team_id=team.id, action='access.failure', target_id=identity, detail={'time': time.time()}))
-        db.commit()
-        raise HTTPException(401, '访问口令不正确')
-    team = workspace_lock(db, team.id)
-    if team.id == DEFAULT_TEAM_ID:
-        db.expire_all()
-    if not team.active or not team.legacy_access or team_passphrase_hash(db, team) != stored_hash:
-        raise HTTPException(403, '团队访问方式已变更，请重新登录')
-    previous = member = None
-    try:
-        previous, old_member = access_session(request, db)
-        same_team = (previous.team_id or DEFAULT_TEAM_ID) == team.id
-        db.delete(previous)
-        if same_team and isinstance(previous, AccessSession):
-            member = old_member
-    except HTTPException:
-        pass
-    if member is None:
-        suffix = secrets.token_hex(8)
-        member = User(username='visitor-' + suffix, name='成员 ' + suffix[:6], password='', role='member')
-        db.add(member)
-        db.flush()
-    memberships.ensure_member_in_locked_team(db, team, member.id)
-    token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
-    seconds = 30 * 86400
-    db.add(AccessSession(id=token_hash(token), user_id=member.id, team_id=team.id, csrf=csrf, expires=int(time.time()) + seconds))
-    set_session_cookie(response, 'review_access', token, seconds)
-    old_token = request.cookies.get('review_session')
-    if old_token:
-        db.execute(delete(LoginSession).where(LoginSession.id == login_key(previous, old_token)))
-    response.delete_cookie('review_session', path='/')
-    audit(db, member, 'access.enter', member.id, team_id=team.id)
-    return {'user': user_view(member), 'csrf': csrf, 'team': team_view(db, team), 'account': False}
+    initialized = db.scalar(select(User.id).where(
+        User.role == 'admin', User.active.is_(True), User.password != '').limit(1))
+    return {'account_auth': True, 'initialized': bool(initialized)}
 
 
 @app.get('/api/users')
@@ -246,20 +175,16 @@ def users(request: Request, user=Depends(current_user, scope='function'), db=Dep
     # A past author is still needed for attribution. Assignments, notice
     # recipients or audit strings alone must not disclose another account.
     rows = db.scalars(select(User).where(or_(
-        User.id.in_(related), User.id.in_(select(authors.c.user_id).where(authors.c.team_id == team_id))
+        and_(User.password != '', User.id.in_(related)),
+        User.id.in_(select(authors.c.user_id).where(authors.c.team_id == team_id))
     )).order_by(User.created_at, User.id))
     return [{**user_view(row), 'role': row.role}
-            if show_accounts and row.id in related
+            if show_accounts and row.password and row.id in related
             else {'id': row.id, 'name': row.name, 'active': row.id in active} for row in rows]
 
 
 class MemberRole(Payload):
     role: Literal['admin', 'member']
-
-
-class CloseLegacyAccess(Payload):
-    enabled: bool = Field(strict=True)
-    confirm: bool = Field(strict=True)
 
 
 def _locked_account(db, user_id):
@@ -298,9 +223,11 @@ def change_user(user_id: str, body: UserUpdate, request: Request, user=Depends(s
     team_id = current_team_id(request)
     workspace_lock(db, team_id)
     row = _locked_account(db, user_id)
+    if not row.password:
+        raise HTTPException(404, '账号不存在')
     if row.id == user.id and (not body.active or body.role != 'admin'):
         raise HTTPException(409, '不能在当前会话停用自己或取消自己的管理员权限')
-    if body.role == 'admin' and (not row.password or row.role != 'admin'):
+    if body.role == 'admin' and row.role != 'admin':
         raise HTTPException(409, '请在团队成员中任命已有密码的账号为团队管理员')
     if row.is_super_admin and body.role != 'admin':
         raise HTTPException(409, '不能通过此入口取消超级管理员身份')
@@ -312,7 +239,6 @@ def change_user(user_id: str, body: UserUpdate, request: Request, user=Depends(s
     db.execute(delete(LoginSession).where(LoginSession.user_id == row.id))
     if not row.active:
         db.execute(delete(AccountSession).where(AccountSession.user_id == row.id))
-        db.execute(delete(AccessSession).where(AccessSession.user_id == row.id))
     audit(db, user, 'user.update', row.id, team_id=team_id, active=row.active, role=row.role)
     return {**user_view(row), 'role': row.role}
 
@@ -330,7 +256,7 @@ def set_member_role(user_id: str, body: MemberRole, request: Request, user=Depen
     if target.id == user.id or target.is_super_admin:
         raise HTTPException(409, '不能通过团队任免修改超级管理员身份')
     if not target.password:
-        raise HTTPException(409, '口令成员需先升级为独立账号')
+        raise HTTPException(404, '当前团队中没有此成员')
     if body.role == 'admin':
         if not target.active or (member and not member.active):
             raise HTTPException(409, '停用中的账号或成员不能担任团队管理员')
@@ -351,7 +277,7 @@ def list_teams(request: Request, user=Depends(admin, scope='function'), db=Depen
     by_team = {}
     for g in grants:
         by_team.setdefault(g.team_id, []).append(g.user_id)
-    return [{**team_view(db, t), 'admin_ids': by_team.get(t.id, []),
+    return [{**team_view(t), 'admin_ids': by_team.get(t.id, []),
              'current': t.id == current_team_id(request)} for t in rows]
 
 
@@ -381,14 +307,12 @@ def _assign_team_admins(db, team_id, requested):
 def create_team(body: TeamCreate, request: Request, user=Depends(super_admin, scope='function'), db=Depends(db_session, scope='function')):
     if db.scalar(select(Team.id).where(Team.slug == body.slug)):
         raise HTTPException(409, '团队标识已存在')
-    team = Team(slug=body.slug, name=body.name, profile=body.profile, active=True,
-                legacy_access=bool(body.passphrase),
-                passphrase_hash=hash_password(body.passphrase) if body.passphrase else '')
+    team = Team(slug=body.slug, name=body.name, profile=body.profile, active=True)
     db.add(team)
     db.flush()
     admin_ids = _assign_team_admins(db, team.id, body.admin_ids)
     audit(db, user, 'team.create', team.id, team_id=team.id, slug=team.slug, profile=team.profile)
-    return {**team_view(db, team), 'admin_ids': admin_ids}
+    return {**team_view(team), 'admin_ids': admin_ids}
 
 
 @app.patch('/api/teams/{team_id}')
@@ -405,42 +329,9 @@ def update_team(team_id: str, body: TeamUpdate, user=Depends(super_admin, scope=
     sync_default_workspace(db, team)
     if not team.active:
         db.execute(delete(LoginSession).where(LoginSession.team_id == team.id))
-        db.execute(delete(AccessSession).where(AccessSession.team_id == team.id))
         db.execute(update(AccountSession).where(AccountSession.team_id == team.id).values(team_id=None))
     audit(db, user, 'team.update', team.id, team_id=team.id, **body.model_dump())
-    return team_view(db, team)
-
-
-@app.post('/api/team/legacy-access')
-def close_legacy_access(body: CloseLegacyAccess, request: Request, user=Depends(super_admin, scope='function'),
-                        db=Depends(db_session, scope='function')):
-    if body.enabled or not body.confirm:
-        raise HTTPException(409, '请确认关闭旧团队口令入口，关闭后不能重新开启')
-    team = workspace_lock(db, current_team_id(request))
-    if team.legacy_access:
-        # Do not revoke existing sessions: members can still claim their
-        # previous identity until that particular session expires.
-        team.legacy_access = False
-        audit(db, user, 'team.legacy_access.close', team.id, team_id=team.id)
-    return {'ok': True, 'legacy_access': False}
-
-
-@app.post('/api/teams/{team_id}/passphrase')
-def set_team_passphrase(team_id: str, body: TeamPassphrasePayload, user=Depends(super_admin, scope='function'), db=Depends(db_session, scope='function')):
-    team = workspace_lock(db, team_id)
-    if not team.legacy_access:
-        raise HTTPException(409, '旧团队口令入口已关闭')
-    hashed = hash_password(body.passphrase)
-    team.passphrase_hash = hashed
-    if team.id == DEFAULT_TEAM_ID:
-        gate = db.get(AccessGate, 1)
-        if gate:
-            gate.passphrase_hash = hashed
-        else:
-            db.add(AccessGate(id=1, passphrase_hash=hashed))
-    db.execute(delete(AccessSession).where(AccessSession.team_id == team.id))
-    audit(db, user, 'team.passphrase', team.id, team_id=team.id)
-    return {'ok': True}
+    return team_view(team)
 
 
 @app.put('/api/teams/{team_id}/admins')
@@ -456,7 +347,7 @@ def settings(request: Request, user=Depends(current_user, scope='function'), db=
     ws = get_team(db, current_team_id(request))
     return {'team_id': ws.id, 'slug': ws.slug, 'name': ws.name, 'profile': ws.profile,
             'profiles': compat.PROFILES, 'native_profiles': [p for p in native.SOURCES if native.configured(p)],
-            'latest_release': ws.latest_release, 'legacy_access': ws.legacy_access}
+            'latest_release': ws.latest_release}
 
 
 @app.put('/api/settings')
@@ -589,7 +480,7 @@ def add_review(entry_id: str, body: ReviewPayload, request: Request, user=Depend
     # A vote that lands between the decision and publication must be seen.
     if (body.verdict in ('changes', 'reject', 'evidence') and revision.status == 'approved'
             and entry.current_revision == revision.id and entry.published_revision != revision.id
-            and revision.author_id not in quick.linked_ids(db, user, team_id)):
+            and revision.author_id != user.id):
         revision.status = 'pending'
         audit(db, user, 'quick.reopen', revision.id, team_id=team_id)
     record = Review(author_id=user.id, **body.model_dump())

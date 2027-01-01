@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"log"
@@ -38,14 +39,13 @@ type deviceToken struct {
 	Expires time.Time
 }
 
-// Keep the member key compatible with existing DPAPI files. Admin cookies
-// belong exclusively to the running HTTP client's in-memory jar.
+// Only the personal account's access cookie belongs in the DPAPI file.
+// A team-specific admin cookie lives exclusively in the in-memory jar.
 type deviceSession struct {
-	Member        deviceToken `json:"review_access"`
-	AdminUsername string      `json:"adminUsername,omitempty"`
+	Access deviceToken `json:"review_access"`
 }
 
-// Only the username may cross the bridge. The server verifies the member.
+// Keep the bridge response shape. The current username comes from /auth/me.
 type ReviewSessionInfo struct {
 	AdminUsername string `json:"adminUsername"`
 }
@@ -98,7 +98,6 @@ func (j *reviewJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	defer j.mu.Unlock()
 	origin := reviewOrigin(u)
 	s := j.session(origin)
-	s.jar.SetCookies(u, cookies)
 	now := time.Now()
 	for _, cookie := range cookies {
 		if cookie.Name == accessCookie || cookie.Name == adminCookie {
@@ -107,7 +106,9 @@ func (j *reviewJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 		if cookie.Name != accessCookie {
 			continue
 		}
-		// A new team or member must never inherit the old admin's name.
+		// A different account or team cannot inherit admin privileges.
+		// Apply any new admin cookie in this response after dropping the old one.
+		s.dropAdmin(u)
 		s.saved = deviceSession{}
 		if s.file != "" {
 			if err := removeSessionFile(s.file); err != nil {
@@ -117,9 +118,10 @@ func (j *reviewJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 		}
 		expiry := sessionExpiry(cookie, now)
 		if expiry.After(now) && (!cookie.Secure || u.Scheme == "https") {
-			s.saved.Member = deviceToken{cookie.Value, expiry}
+			s.saved.Access = deviceToken{cookie.Value, expiry}
 		}
 	}
+	s.jar.SetCookies(u, cookies)
 }
 
 func (s *originSession) dropAdmin(u *url.URL) {
@@ -133,8 +135,8 @@ func removeSessionFile(path string) error {
 	return nil
 }
 
-func (s *originSession) save(origin string) error {
-	if !s.saved.Member.Expires.After(time.Now()) {
+func (s *originSession) save(origin string, existing []byte) error {
+	if !s.saved.Access.Expires.After(time.Now()) {
 		return errors.New("服务器没有返回可保存的访问会话")
 	}
 	data, err := json.Marshal(s.saved)
@@ -142,6 +144,9 @@ func (s *originSession) save(origin string) error {
 		return err
 	}
 	defer clear(data)
+	if bytes.Equal(data, existing) {
+		return nil
+	}
 	sealed, err := deviceSessionData(data, origin, true)
 	if err != nil {
 		return err
@@ -162,8 +167,7 @@ func sessionLocation(server string) (string, string, error) {
 	return origin, filepath.Join(filepath.Dir(config), "sessions", sha256Hex([]byte(origin))+".dat"), nil
 }
 
-// A fresh page (including a reload in the same process) starts as a member.
-// The caller must still validate the session with /auth/me.
+// Reloads restore only account access. The caller must validate it with /auth/me.
 func (s *shellService) RestoreReviewSession(server string) (*ReviewSessionInfo, error) {
 	origin, path, err := sessionLocation(server)
 	if err != nil {
@@ -178,7 +182,7 @@ func (s *shellService) RestoreReviewSession(server string) (*ReviewSessionInfo, 
 	state.dropAdmin(u)
 	for _, c := range state.jar.Cookies(u) {
 		if c.Name == accessCookie {
-			return &ReviewSessionInfo{AdminUsername: state.saved.AdminUsername}, nil
+			return &ReviewSessionInfo{}, nil
 		}
 	}
 	data, err := os.ReadFile(path)
@@ -196,30 +200,25 @@ func (s *shellService) RestoreReviewSession(server string) (*ReviewSessionInfo, 
 		return nil, removeSessionFile(path)
 	}
 	defer clear(plain)
-	var record struct {
-		deviceSession
-		LegacyAdmin json.RawMessage `json:"review_session"`
-	}
-	if json.Unmarshal(plain, &record) != nil || !record.Member.Expires.After(time.Now()) || record.Member.Value == "" {
+	var record deviceSession
+	if json.Unmarshal(plain, &record) != nil || !record.Access.Expires.After(time.Now()) || record.Access.Value == "" {
 		return nil, removeSessionFile(path)
 	}
-	state.saved = record.deviceSession
+	state.saved = record
 	state.file = path
-	if len(record.LegacyAdmin) != 0 {
-		// Remove the legacy administrator token before restoring anything.
-		clear(record.LegacyAdmin)
-		if err := state.save(origin); err != nil {
-			state.saved = deviceSession{}
-			return nil, errors.Join(err, removeSessionFile(path))
-		}
+	// Strip any extra credentials from older files before restoring access.
+	if err := state.save(origin, plain); err != nil {
+		state.saved = deviceSession{}
+		return nil, errors.Join(err, removeSessionFile(path))
 	}
 	state.jar.SetCookies(u, []*http.Cookie{{
-		Name: accessCookie, Value: record.Member.Value, HttpOnly: true, Secure: u.Scheme == "https",
-		Path: "/", Expires: record.Member.Expires, SameSite: http.SameSiteStrictMode,
+		Name: accessCookie, Value: record.Access.Value, HttpOnly: true, Secure: u.Scheme == "https",
+		Path: "/", Expires: record.Access.Expires, SameSite: http.SameSiteStrictMode,
 	}})
-	return &ReviewSessionInfo{AdminUsername: record.AdminUsername}, nil
+	return &ReviewSessionInfo{}, nil
 }
 
+// The second bridge argument is retained but no username is persisted.
 func (s *shellService) SaveReviewSession(server, adminUsername string) error {
 	origin, path, err := sessionLocation(server)
 	if err != nil {
@@ -229,9 +228,8 @@ func (s *shellService) SaveReviewSession(server, adminUsername string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	state := j.session(origin)
-	state.saved.AdminUsername = adminUsername
 	state.file = path
-	return state.save(origin)
+	return state.save(origin, nil)
 }
 
 func (s *shellService) ForgetReviewSession(server string, adminOnly bool) error {
@@ -245,7 +243,7 @@ func (s *shellService) ForgetReviewSession(server string, adminOnly bool) error 
 	j.clearRunnerLocked(origin)
 	if adminOnly {
 		// An offline logout cannot receive the server's deletion cookie.
-		// Drop the administrator token while keeping the original member.
+		// Drop elevation while keeping the user's own account.
 		state := j.origins[origin]
 		if state == nil {
 			return nil

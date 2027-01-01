@@ -9,7 +9,7 @@ from app import cli
 from app.db import (AccountSession, Audit, DEFAULT_TEAM_ID, Notice, Release, Session, Team,
                     TeamAdmin, User, init_db)
 from app.main import app
-from app.security import account_teams, token_hash
+from app.security import account_teams, hash_password, token_hash
 from app.services import admins
 from app.worker import run_once
 from test_teams import promote_super_admin
@@ -17,7 +17,6 @@ from test_workflow import PASSWORD, approve, client, isolated_database, latest, 
 
 
 CREDENTIALS = {'username': 'reader-1', 'password': PASSWORD}
-PROFILE = {**CREDENTIALS, 'name': '投稿人'}
 ADMIN = {'username': 'admin', 'password': PASSWORD}
 
 
@@ -36,10 +35,21 @@ def copied_session(browser):
     return copy
 
 
-def test_personal_profile_without_a_team_can_only_manage_own_account():
+@pytest.fixture
+def existing_reader():
+    """An account created before registration required a team invitation."""
+    with Session.begin() as db:
+        reader = User(username=CREDENTIALS['username'], name='投稿人', password=hash_password(PASSWORD))
+        db.add(reader)
+        db.flush()
+        return reader.id
+
+
+def test_personal_profile_without_a_team_can_only_manage_own_account(existing_reader):
     browser, second = TestClient(app), TestClient(app)
-    before = auth(browser, 'register', **PROFILE)
+    before = auth(browser, 'sign-in', **CREDENTIALS)
     assert before['account'] and before['teams'] == [] and before['team'] is None
+    assert before['user']['id'] == existing_reader
     assert before['user']['role'] == 'member'
     for path in ('entries', 'users', 'settings', 'notices', 'releases', 'audit', 'team/invites'):
         assert browser.get('/api/' + path).status_code == 403
@@ -47,9 +57,9 @@ def test_personal_profile_without_a_team_can_only_manage_own_account():
     assert browser.post('/api/auth/login', json=ADMIN).status_code == 403
     second_login = auth(second, 'sign-in', username='Reader-1', password=PASSWORD)
     assert second_login['user']['id'] == before['user']['id']
-    assert browser.post('/api/auth/name', json={'name': '新署名'}, headers={'X-CSRF-Token': 'invalid'}).status_code == 403
-    assert browser.post('/api/auth/name', json={'name': '新署名'}).is_success
-    assert second.get('/api/auth/me').json()['user']['name'] == '新署名'
+    assert browser.post('/api/auth/name', json={'name': '新昵称'}, headers={'X-CSRF-Token': 'invalid'}).status_code == 403
+    assert browser.post('/api/auth/name', json={'name': '新昵称'}).is_success
+    assert second.get('/api/auth/me').json()['user']['name'] == '新昵称'
     change = {'current': PASSWORD, 'password': PASSWORD + '-new'}
     assert browser.post('/api/auth/password', json={**change, 'current': 'bad'}).status_code == 400
     assert browser.post('/api/auth/password', json=change).is_success
@@ -59,31 +69,13 @@ def test_personal_profile_without_a_team_can_only_manage_own_account():
     assert auth(browser, 'sign-in', username='reader-1', password=change['password'])['user']['id'] == before['user']['id']
 
 
-def test_upgrade_requires_own_live_visitor_and_keeps_identity_on_failure():
-    visitor = client('member')
-    original = visitor.get('/api/auth/me').json()
-    assert visitor.post('/api/auth/join', json={'code': 'unknown'}).status_code == 403
-    assert visitor.post('/api/auth/upgrade', json={**PROFILE, 'username': 'ADMIN'}).status_code == 409
-    assert visitor.get('/api/auth/me').json() == original
-    assert visitor.post('/api/auth/upgrade', json={**PROFILE, 'user_id': 'someone'}).status_code == 422
-    auth(visitor, 'login', **ADMIN)
-    assert visitor.post('/api/auth/upgrade', json=PROFILE).status_code == 403
-    auth(visitor, 'logout')
-    saved = copied_session(visitor)
-    personal = auth(visitor, 'upgrade', **PROFILE)
-    assert personal['account'] and original['user']['id'] == personal['user']['id']
-    assert saved.get('/api/auth/me').status_code == 401
-    assert visitor.post('/api/auth/login', json=ADMIN).status_code == 403
-    assert visitor.post('/api/auth/upgrade', json=PROFILE).status_code == 403
-
-
 def test_management_requires_same_device_and_switch_preserves_original_expiry():
     promote_super_admin()
     root = TestClient(app)
     first = auth(root, 'sign-in', **ADMIN)
     assert first['user']['is_super_admin']
     new = root.post('/api/teams', json={'slug': 'other', 'name': '第二组'}).json()
-    assert new['id'] not in {t['id'] for t in root.get('/api/bootstrap').json()['teams']}
+    assert root.get('/api/bootstrap').json() == {'account_auth': True, 'initialized': True}
     saved = copied_session(root)
     with Session.begin() as db:
         expires = int(time.time()) + 3600
@@ -113,7 +105,10 @@ def test_management_requires_same_device_and_switch_preserves_original_expiry():
 def test_old_demoted_admin_is_not_reauthorized_by_migration_or_join():
     root = client()
     with Session.begin() as db:
-        user_id = db.scalar(select(User.id).where(User.username == 'member'))
+        user = User(username='demoted', name='旧管理员', role='member', password=hash_password(PASSWORD))
+        db.add(user)
+        db.flush()
+        user_id = user.id
         db.add(TeamAdmin(user_id=user_id, team_id=DEFAULT_TEAM_ID))
     init_db()
     init_db()
@@ -122,7 +117,7 @@ def test_old_demoted_admin_is_not_reauthorized_by_migration_or_join():
         assert user_id not in admins(db)
         assert db.scalars(select(Audit).where(Audit.action == 'team.legacy_grant.archive')).one().target_id == user_id
     reader = TestClient(app)
-    auth(reader, 'sign-in', username='member', password=PASSWORD)
+    auth(reader, 'sign-in', username='demoted', password=PASSWORD)
     code = root.post('/api/team/invites', json={}).json()['code']
     assert auth(reader, 'join', code=code)['user']['role'] == 'member'
     assert reader.get('/api/audit').status_code == 403
@@ -133,9 +128,10 @@ def test_old_demoted_admin_is_not_reauthorized_by_migration_or_join():
         assert user_id in admins(db)
 
 
-def test_mentions_assignments_and_worker_use_the_current_team_grant():
+def test_mentions_assignments_and_worker_use_the_current_team_grant(existing_reader):
     root, reader = client(), TestClient(app)
-    outsider = auth(reader, 'register', **PROFILE)['user']['id']
+    outsider = auth(reader, 'sign-in', **CREDENTIALS)['user']['id']
+    assert outsider == existing_reader
     upload(root)
     item = latest(root)
     path = '/api/entries/' + item['entry_id']
@@ -145,7 +141,8 @@ def test_mentions_assignments_and_worker_use_the_current_team_grant():
     with Session() as db:
         assert not db.scalar(select(Notice).where(Notice.user_id == outsider))
     code = root.post('/api/team/invites', json={}).json()['code']
-    auth(reader, 'join', code=code)
+    joined = auth(reader, 'join', code=code)
+    assert joined['user']['id'] == outsider and joined['team']['id'] == DEFAULT_TEAM_ID
     assert root.put(path + '/assignee', json={'user_id': outsider}).is_success
     with Session.begin() as db:
         assert db.scalar(select(Notice).where(Notice.user_id == outsider))
@@ -163,20 +160,21 @@ def test_mentions_assignments_and_worker_use_the_current_team_grant():
 
 def test_validation_never_echoes_credentials_or_invites():
     browser = TestClient(app)
-    result = browser.post('/api/auth/register', json={**PROFILE, 'password': 'smallkey', 'invite': 'H' * 129})
+    result = browser.post('/api/auth/register', json={**CREDENTIALS, 'password': 'smallkey', 'invite': 'H' * 129})
     assert result.status_code == 422
     assert 'smallkey' not in result.text and 'HHHHHH' not in result.text
     assert not any('input' in item for item in result.json()['detail'])
 
 
-def test_closed_legacy_gate_cannot_be_rotated_by_cli(monkeypatch):
-    promote_super_admin()
-    root, visitor = client(), client('member')
-    assert root.post('/api/team/legacy-access', json={'enabled': False, 'confirm': True}).is_success
-    monkeypatch.setattr('sys.argv', ['cli', 'set-passphrase', '--generate'])
-    with pytest.raises(SystemExit, match='已关闭'):
+@pytest.mark.parametrize('args', [
+    ['set-passphrase', '--generate'],
+    ['create-team', 'old-team', '--name', '兼容组', '--legacy-passphrase'],
+])
+def test_cli_rejects_retired_access_commands(monkeypatch, args):
+    monkeypatch.setattr('sys.argv', ['cli', *args])
+    with pytest.raises(SystemExit) as stopped:
         cli.main()
-    assert auth(visitor, 'upgrade', **PROFILE)['account']
+    assert stopped.value.code == 2
 
 
 def test_first_super_admin_on_legacy_database_preserves_existing_admin_and_credentials(monkeypatch, tmp_path):
@@ -199,13 +197,20 @@ def test_first_super_admin_on_legacy_database_preserves_existing_admin_and_crede
     assert auth(TestClient(app), 'sign-in', username='new-owner', password=PASSWORD)['user']['is_super_admin']
 
 
-def test_cli_teams_default_to_invites_and_can_explicitly_keep_legacy_login(monkeypatch):
+def test_cli_team_requires_grant_or_invitation_and_stays_private(monkeypatch):
     monkeypatch.setattr('sys.argv', ['cli', 'create-team', 'new-team', '--name', '邀请组'])
     cli.main()
-    monkeypatch.setattr('sys.argv', ['cli', 'create-team', 'old-team', '--name', '兼容组', '--legacy-passphrase'])
-    monkeypatch.setattr(cli.getpass, 'getpass', lambda _: PASSWORD)
+    with Session() as db:
+        team_id = db.scalar(select(Team.id).where(Team.slug == 'new-team'))
+    assert team_id
+    browser = client('member')
+    assert browser.post('/api/auth/switch', json={'team_id': team_id}).status_code == 403
+    assert client().post('/api/auth/switch', json={'team_id': team_id}).status_code == 403
+    monkeypatch.setattr('sys.argv', ['cli', 'grant-team-admin', 'admin', '--team', 'new-team'])
     cli.main()
-    browser = TestClient(app)
-    assert browser.post('/api/auth/enter', json={'team': 'new-team', 'passphrase': PASSWORD}).status_code == 403
-    assert auth(browser, 'enter', team='old-team', passphrase=PASSWORD)['team']['slug'] == 'old-team'
-    assert 'new-team' not in {row['slug'] for row in browser.get('/api/bootstrap').json()['teams']}
+    admin = client()
+    assert auth(admin, 'switch', team_id=team_id)['user']['role'] == 'admin'
+    code = admin.post('/api/team/invites', json={}).json()['code']
+    assert auth(browser, 'join', code=code)['team']['id'] == team_id
+    assert browser.get('/api/audit').status_code == 403
+    assert TestClient(app).get('/api/bootstrap').json() == {'account_auth': True, 'initialized': True}

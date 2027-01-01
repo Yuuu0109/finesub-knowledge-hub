@@ -70,8 +70,9 @@ func readSavedSession(t *testing.T, server string) deviceSession {
 		t.Fatal(err)
 	}
 	defer clear(plain)
-	if bytes.Contains(plain, []byte(adminCookie)) || bytes.Contains(plain, []byte("admin-token")) {
-		t.Fatal("administrator token reached the session file")
+	if bytes.Contains(plain, []byte(adminCookie)) || bytes.Contains(plain, []byte("admin-token")) ||
+		bytes.Contains(plain, []byte("adminUsername")) || bytes.Contains(plain, []byte("mika")) {
+		t.Fatal("administrator token or username reached the session file")
 	}
 	var saved deviceSession
 	if err := json.Unmarshal(plain, &saved); err != nil {
@@ -83,7 +84,7 @@ func readSavedSession(t *testing.T, server string) deviceSession {
 func TestDeviceSessionRoundTrip(t *testing.T) {
 	isolateSessionDir(t)
 	server := "https://review.example.test:8100"
-	u, _ := url.Parse(server + "/api/auth/enter")
+	u, _ := url.Parse(server + "/api/auth/sign-in")
 	s := newTestShell(t)
 	access := &http.Cookie{Name: accessCookie, Value: "member-token", Path: "/", MaxAge: 2592000, HttpOnly: true, Secure: true}
 	admin := &http.Cookie{Name: adminCookie, Value: "admin-token", Path: "/", MaxAge: 43200, HttpOnly: true, Secure: true}
@@ -91,15 +92,15 @@ func TestDeviceSessionRoundTrip(t *testing.T) {
 	if err := s.SaveReviewSession(server, ""); err != nil {
 		t.Fatal(err)
 	}
-	issued := readSavedSession(t, server).Member
+	issued := readSavedSession(t, server).Access
 	u.Path = "/api/auth/login"
 	s.client.Jar.SetCookies(u, []*http.Cookie{admin})
 	if err := s.SaveReviewSession(server, "mika"); err != nil {
 		t.Fatal(err)
 	}
 	saved := readSavedSession(t, server)
-	if saved.AdminUsername != "mika" || saved.Member != issued || issued.Value != access.Value {
-		t.Fatal("saving the administrator username changed the member or deadline")
+	if saved.Access != issued || issued.Value != access.Value {
+		t.Fatal("elevation changed the saved account or deadline")
 	}
 	_, file, _ := sessionLocation(server)
 	sealed, err := os.ReadFile(file)
@@ -118,44 +119,81 @@ func TestDeviceSessionRoundTrip(t *testing.T) {
 	if info, err := newTestShell(t).RestoreReviewSession(other); err != nil || info != nil {
 		t.Fatal("encrypted login reused across origins", err)
 	}
-	checkMember := func(next *shellService) {
+	checkAccount := func(next *shellService) {
 		t.Helper()
 		info, err := next.RestoreReviewSession(server)
-		if err != nil || info == nil || info.AdminUsername != "mika" {
-			t.Fatal("missing saved admin username", err)
+		if err != nil || info == nil || info.AdminUsername != "" {
+			t.Fatal("expected only an account session marker", err)
 		}
 		cookies := next.client.Jar.Cookies(u)
 		if len(cookies) != 1 || cookies[0].Name != accessCookie || cookies[0].Value != issued.Value {
-			t.Fatal("expected only the original member on restore")
+			t.Fatal("expected only the original account on restore")
 		}
-		if got := next.client.Jar.(*reviewJar).origins[server].saved.Member; got != issued {
-			t.Fatal("restoring changed the member or deadline")
+		if got := next.client.Jar.(*reviewJar).origins[server].saved.Access; got != issued {
+			t.Fatal("restoring changed the account or deadline")
 		}
 	}
-	checkMember(newTestShell(t))
+	checkAccount(newTestShell(t))
 	if len(s.client.Jar.Cookies(u)) != 3 {
 		t.Fatal("the running app lost its current login")
 	}
 	s = newTestShell(t)
-	checkMember(s)
+	checkAccount(s)
 	s.client.Jar.SetCookies(u, []*http.Cookie{admin})
-	checkMember(s) // reloading the page in the same process
+	checkAccount(s) // reloading the page in the same process
 	s.client.Jar.SetCookies(u, []*http.Cookie{admin})
 	if err := s.ForgetReviewSession(server, true); err != nil || len(s.client.Jar.Cookies(u)) != 1 {
-		t.Fatal("offline admin logout should keep only the member", err)
+		t.Fatal("offline admin logout should keep only the account", err)
 	}
-	checkMember(newTestShell(t))
+	checkAccount(newTestShell(t))
 	s.client.Jar.SetCookies(u, []*http.Cookie{admin})
 	u.Path = "/api/auth/logout"
 	s.client.Jar.SetCookies(u, []*http.Cookie{{Name: adminCookie, MaxAge: -1, Path: "/"}})
-	checkMember(newTestShell(t))
+	checkAccount(newTestShell(t))
 	u.Path = "/api/auth/leave"
 	s.client.Jar.SetCookies(u, []*http.Cookie{{Name: accessCookie, MaxAge: -1, Path: "/"}})
 	if info, err := newTestShell(t).RestoreReviewSession(server); err != nil || info != nil {
-		t.Fatal("leave retained a member or username", err)
+		t.Fatal("leave retained a session", err)
 	}
 	if _, err = os.Stat(file); !os.IsNotExist(err) {
 		t.Fatal("leave retained a session file")
+	}
+}
+
+func TestDeviceSessionTeamSwitch(t *testing.T) {
+	isolateSessionDir(t)
+	const server = "https://review.example.test"
+	u, _ := url.Parse(server + "/api/auth/switch")
+	s := newTestShell(t)
+	access := func(team string) *http.Cookie {
+		return &http.Cookie{Name: accessCookie, Value: team, HttpOnly: true, Secure: true, Path: "/", MaxAge: 3600}
+	}
+	admin := &http.Cookie{Name: adminCookie, Value: "admin-token", HttpOnly: true, Secure: true, Path: "/"}
+	s.client.Jar.SetCookies(u, []*http.Cookie{access("team-a"), admin})
+	if err := s.SaveReviewSession(server, ""); err != nil {
+		t.Fatal(err)
+	}
+	s.client.Jar.SetCookies(u, []*http.Cookie{access("team-b")})
+	if got := s.client.Jar.Cookies(u); len(got) != 1 || got[0].Name != accessCookie || got[0].Value != "team-b" {
+		t.Fatal("the new team inherited an administrator cookie")
+	}
+	if info, err := newTestShell(t).RestoreReviewSession(server); err != nil || info != nil {
+		t.Fatal("previous team restored during account rotation", err)
+	}
+	// A newly issued admin cookie belongs to the new team even if it arrives first.
+	s.client.Jar.SetCookies(u, []*http.Cookie{admin, access("team-c")})
+	if len(s.client.Jar.Cookies(u)) != 2 {
+		t.Fatal("new team privileges were discarded")
+	}
+	if err := s.SaveReviewSession(server, ""); err != nil {
+		t.Fatal(err)
+	}
+	next := newTestShell(t)
+	if info, err := next.RestoreReviewSession(server); err != nil || info == nil {
+		t.Fatal("current team was not remembered", err)
+	}
+	if got := next.client.Jar.Cookies(u); len(got) != 1 || got[0].Name != accessCookie || got[0].Value != "team-c" {
+		t.Fatal("restart should retain only the latest account cookie")
 	}
 }
 
@@ -168,19 +206,19 @@ func TestDeviceSessionExpirationAndRevocation(t *testing.T) {
 		s.client.Jar.SetCookies(u, []*http.Cookie{{Name: name, Value: "abc", Path: "/", MaxAge: 99999999, HttpOnly: true}})
 	}
 	state := s.client.Jar.(*reviewJar).origins[server]
-	if time.Until(state.saved.Member.Expires) > 30*24*time.Hour {
+	if time.Until(state.saved.Access.Expires) > 30*24*time.Hour {
 		t.Fatal("desktop expiration cap exceeded")
 	}
-	if err := s.SaveReviewSession(server, "mika"); err != nil {
+	if err := s.SaveReviewSession(server, ""); err != nil {
 		t.Fatal(err)
 	}
 	next := newTestShell(t)
 	if info, err := next.RestoreReviewSession(server); err != nil || info == nil || len(next.client.Jar.Cookies(u)) != 1 {
-		t.Fatal("only the member should survive restart", err)
+		t.Fatal("only the account should survive restart", err)
 	}
 	next.client.Jar.SetCookies(u, []*http.Cookie{{Name: accessCookie, Value: "new-member", Path: "/", MaxAge: 900, HttpOnly: true}})
 	if info, err := next.RestoreReviewSession(server); err != nil || info == nil || info.AdminUsername != "" {
-		t.Fatal("a replacement member inherited an admin username", err)
+		t.Fatal("a replacement account inherited an admin username", err)
 	}
 	if err := next.SaveReviewSession(server, ""); err != nil {
 		t.Fatal(err)
@@ -193,21 +231,22 @@ func TestDeviceSessionExpirationAndRevocation(t *testing.T) {
 	}
 }
 
-func TestDeviceSessionStripsLegacyAdmin(t *testing.T) {
+func TestDeviceSessionRestoresOnlyAccountAccess(t *testing.T) {
 	isolateSessionDir(t)
 	origin, file, err := sessionLocation("https://review.example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	member := deviceToken{"member-token", time.Now().UTC().Add(7 * time.Hour)}
-	legacy, err := json.Marshal(map[string]deviceToken{
-		accessCookie: member,
-		adminCookie:  {"admin-token", time.Now().Add(time.Hour)},
+	data, err := json.Marshal(map[string]any{
+		accessCookie:    member,
+		adminCookie:     deviceToken{"admin-token", time.Now().Add(time.Hour)},
+		"adminUsername": "mika",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sealed, err := deviceSessionData(legacy, origin, true)
+	sealed, err := deviceSessionData(data, origin, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,13 +258,13 @@ func TestDeviceSessionStripsLegacyAdmin(t *testing.T) {
 		s := newTestShell(t)
 		info, err := s.RestoreReviewSession(origin)
 		if err != nil || info == nil || info.AdminUsername != "" {
-			t.Fatal("legacy migration failed", err)
+			t.Fatal("restored unexpected credentials", err)
 		}
 		if got := s.client.Jar.Cookies(u); len(got) != 1 || got[0].Name != accessCookie || got[0].Value != member.Value {
-			t.Fatal("legacy migration should restore only the member")
+			t.Fatal("only account access should be restored")
 		}
-		if got := readSavedSession(t, origin); got.Member != member || got.AdminUsername != "" {
-			t.Fatal("legacy migration changed the member or deadline")
+		if got := readSavedSession(t, origin); got.Access != member {
+			t.Fatal("removing extra credentials changed the account or deadline")
 		}
 	}
 }

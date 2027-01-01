@@ -34,8 +34,6 @@ button:disabled { filter: none; }
 .review-metadata > summary { border-radius: var(--r-sm); }
 .review-metadata > summary:hover { color: var(--brand-600); }
 .account-login .login-roles { margin-bottom: 18px; border-bottom: 1px solid var(--line-1); }
-.account-login label[for] { margin-bottom: 8px; }
-.account-login > select, .account-login .entry-input { width: 100%; margin-bottom: 18px; }
 .desktop-bar { margin-left: var(--sidebar-w); }
 .desktop-connected .sidebar { top: 0; }
 .desktop-connected .sidebar-header {

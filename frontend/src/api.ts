@@ -7,7 +7,6 @@ export type User = {
   role: "admin" | "member";
   is_super_admin?: boolean;
   active: boolean;
-  passcode_member?: boolean;
 };
 export type TeamInfo = {
   id: string;
@@ -16,7 +15,6 @@ export type TeamInfo = {
   profile?: string;
   latest_release?: string | null;
   active?: boolean;
-  access_configured?: boolean;
   can_manage?: boolean;
   admin_ids?: string[];
   current?: boolean;
@@ -24,16 +22,15 @@ export type TeamInfo = {
 export type Identity = {
   user: User;
   csrf: string;
-  account?: boolean;
-  team?: TeamInfo | null;
-  teams?: TeamInfo[];
+  account: true;
+  team: TeamInfo | null;
+  teams: TeamInfo[];
 };
 export type AccountInput = { username: string; password: string; name: string };
 type Credentials = Pick<AccountInput, "username" | "password">;
 export type LoginInput =
   | { mode: "account" | "admin"; credentials: Credentials }
-  | { mode: "register"; credentials: AccountInput & { invite?: string } }
-  | { mode: "legacy"; passphrase: string; team: string; admin?: Credentials };
+  | { mode: "register"; credentials: Credentials & { invite: string } };
 export type MergeSession = {
   id: string;
   team_id: string;
@@ -239,13 +236,17 @@ export async function apiResponse(
               .map((x: any) => `${x.loc?.slice(1).join(".")}: ${x.msg}`)
               .join("；")
           : "请求失败，请稍后重试";
-    if (!["/auth/login", "/auth/enter", "/auth/register", "/auth/sign-in"].includes(path)) {
+    if (!["/auth/login", "/auth/register", "/auth/sign-in"].includes(path)) {
       if (result.status === 401 || (result.status === 403 && detail.startsWith("会话校验失败")))
         window.dispatchEvent(new Event("session-expired"));
       else if (result.status === 403 || result.status === 409)
         window.dispatchEvent(new Event("session-check"));
     }
-    const error = new Error(redactDefaultServer(detail)) as Error & { status?: number };
+    // Keep the same wording when a previously deployed server reports an invite error.
+    const message = path === "/auth/register" || path === "/auth/join"
+      ? detail.replace(/^邀请码/, "团队口令")
+      : detail;
+    const error = new Error(redactDefaultServer(message)) as Error & { status?: number };
     error.status = result.status;
     throw error;
   }
@@ -259,6 +260,10 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
 }
 export const post = <T = any>(path: string, data: unknown = {}) =>
   api<T>(path, { method: "POST", body: JSON.stringify(data) });
+export function roleLabel(user: User) {
+  if (user.role !== "admin") return "普通成员";
+  return user.is_super_admin ? "超级管理员" : "团队管理员";
+}
 export const labels: Record<string, string> = {
   pending: "待确认",
   approved: "已通过",

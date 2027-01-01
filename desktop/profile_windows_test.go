@@ -89,7 +89,7 @@ func TestWindowsProfileUpgrade(t *testing.T) {
 		{Name: accessCookie, Value: "member", HttpOnly: true, Path: "/", MaxAge: 600, Secure: true},
 		{Name: adminCookie, Value: "admin", HttpOnly: true, Path: "/", MaxAge: 600, Secure: true},
 	})
-	if err := s.SaveReviewSession(server, "mika"); err != nil {
+	if err := s.SaveReviewSession(server, ""); err != nil {
 		t.Fatal(err)
 	}
 	bundle, sum := buildTestNonokaBundle(t, "team", map[string]string{"common/词条.md": "# 词条"}, "test", "测试", "v1")
@@ -108,8 +108,11 @@ func TestWindowsProfileUpgrade(t *testing.T) {
 	}
 	localConfigDir = next
 	restored := newTestShell(t)
-	if info, err := restored.RestoreReviewSession(server); err != nil || info == nil || info.AdminUsername != "mika" || len(restored.client.Jar.Cookies(u)) != 1 {
+	if info, err := restored.RestoreReviewSession(server); err != nil || info == nil || info.AdminUsername != "" {
 		t.Fatalf("session did not survive migration: %v", err)
+	}
+	if got := restored.client.Jar.Cookies(u); len(got) != 1 || got[0].Name != accessCookie || got[0].Value != "member" {
+		t.Fatal("migration should restore only account access")
 	}
 	slots := defaultNonokaSlotsDir()
 	checkProfileFile(t, filepath.Join(slots, "team-test", "base", "knowledge.sqlite"), []byte(sqliteHeaderMagic+"team"))

@@ -1,49 +1,64 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { api, date, type User } from "../api";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { api, date, roleLabel, type User } from "../api";
 import { useApp } from "../context";
 import Icon from "./Icon.vue";
 import Modal from "./Modal.vue";
 
-type Member = User & { joined_at?: string; has_membership?: boolean; account_active?: boolean };
+type Member = User & { joined_at: string; has_membership: boolean; account_active: boolean };
 type Action = "membership" | "role" | "global";
-const { accountAuth, settings, user, people, toast, refresh } = useApp();
+const { settings, user, people, toast, refresh } = useApp();
 const rows = ref<Member[]>([]);
 const search = ref("");
 const busy = ref(false);
 const error = ref("");
-const confirm = ref<{ person: Member; action: Action }>();
-const current = computed(() => accountAuth.value ? rows.value : people.value);
+const confirm = ref<{ person: Member; action: Action; accountRole?: User["role"] }>();
 const visible = computed<Member[]>(() => {
   const term = search.value.trim().toLowerCase();
-  return current.value.filter((row) => !term || row.name.toLowerCase().includes(term)
-    || (!row.passcode_member && row.username?.toLowerCase().includes(term)));
+  return rows.value.filter((row) => !term || row.name.toLowerCase().includes(term)
+    || row.username.toLowerCase().includes(term));
 });
-// Team membership and an independent administrator account have separate
-// active flags. Never send a team role to the global account endpoint.
-const administrators = computed(() => new Map(people.value
-  .filter((person) => person.role === "admin")
+// Only /users supplies the global role. Team administrators can be ordinary
+// accounts, and historical authors in /users have no account fields.
+const accounts = computed(() => new Map(people.value
+  .filter((person) => person.role === "admin" || person.role === "member")
   .map((person) => [person.id, person])));
+function globalAccount(person: Member) {
+  if (user.value?.role !== "admin" || !user.value.is_super_admin
+    || person.id === user.value.id || person.is_super_admin) return;
+  const account = accounts.value.get(person.id);
+  if (!account || account.is_super_admin
+    || !account.username || account.username !== person.username
+    || typeof account.active !== "boolean" || account.active !== person.account_active) return;
+  return account;
+}
 function actions(person: Member): Action[] {
-  if (person.id === user.value?.id || person.is_super_admin) return [];
+  if (user.value?.role !== "admin" || person.id === user.value.id || person.is_super_admin) return [];
   const result: Action[] = [];
-  const admin = administrators.value.get(person.id);
-  if (accountAuth.value && person.role === "member" && admin?.active !== false && person.account_active !== false)
-    result.push("membership");
-  if (user.value?.is_super_admin) {
-    if (accountAuth.value && person.active && person.account_active !== false && !person.passcode_member) result.push("role");
-    if (admin && !admin.is_super_admin) result.push("global");
+  const enabled = person.account_active !== false && accounts.value.get(person.id)?.active !== false;
+  if (enabled && person.role === "member") result.push("membership");
+  if (user.value.is_super_admin) {
+    if (enabled && person.active) result.push("role");
+    if (globalAccount(person)) result.push("global");
   }
   return result;
+}
+function ask(person: Member, action: Action) {
+  if (busy.value || !actions(person).includes(action)) return;
+  error.value = "";
+  confirm.value = { person, action, accountRole: globalAccount(person)?.role };
 }
 function operation(person: Member, action: Action) {
   const team = settings.value.name;
   if (action === "global") {
-    const active = person.account_active ?? administrators.value.get(person.id)?.active;
+    const active = person.account_active;
+    const who = `「${person.name}」（${person.username}）`;
     return {
       label: active ? "全局停用账号" : "全局恢复账号",
       confirm: active ? "确认全局停用" : "确认全局恢复",
-      message: `此操作影响「${person.name}」在所有团队的登录权限。`,
+      message: active
+        ? `停用 ${who} 将使该账号在所有团队的登录立即失效，恢复前无法重新登录。`
+        : `恢复 ${who} 在所有团队的登录权限。各团队单独停用的成员身份仍保持停用。`,
     };
   }
   if (action === "role") return {
@@ -51,7 +66,7 @@ function operation(person: Member, action: Action) {
     confirm: person.role === "admin" ? "确认免职" : "确认任命",
     message: person.role === "admin" && person.has_membership === false
       ? `「${person.name}」没有普通成员身份，免职后将无法访问「${team}」。`
-      : `将「${person.name}」在「${team}」的角色改为${person.role === "admin" ? "普通成员" : "管理员"}。`,
+      : `将「${person.name}」在「${team}」的角色改为${person.role === "admin" ? "普通成员" : "团队管理员"}。`,
   };
   return {
     label: person.active ? "停用成员" : "恢复成员",
@@ -62,7 +77,7 @@ function operation(person: Member, action: Action) {
 const pending = computed(() => confirm.value && operation(confirm.value.person, confirm.value.action));
 
 async function load() {
-  if (accountAuth.value) rows.value = await api<Member[]>("/team/members");
+  rows.value = await api<Member[]>("/team/members");
 }
 async function reload() {
   await Promise.all([load(), refresh()]);
@@ -79,34 +94,27 @@ async function run(task: () => Promise<void>) {
     busy.value = false;
   }
 }
-// Servers predating team memberships only support changing the account itself.
-function canEditLegacy(person: Member) {
-  return !accountAuth.value && user.value?.role === "admin"
-    && person.id !== user.value.id && !person.is_super_admin;
-}
-function editLegacy(person: Member, select?: HTMLSelectElement) {
-  if (!canEditLegacy(person) || (select && person.passcode_member)) return;
-  const role = select?.value ?? person.role;
-  if (select) select.value = person.role;
-  run(async () => {
-    await api("/users/" + person.id, {
-      method: "PATCH",
-      body: JSON.stringify({ active: select ? person.active : !person.active, role }),
-    });
-    toast(select ? "角色已更新，成员需重新登录" : person.active ? "账号已停用，现有会话已失效" : "账号已启用");
-    await refresh();
-  });
-}
 function apply() {
-  if (!accountAuth.value || !confirm.value) return;
-  const { person, action } = confirm.value;
-  if (!actions(person).includes(action)) return;
+  if (!confirm.value) return;
+  const request = confirm.value;
+  const { person, action } = request;
+  if (action !== "global" && !actions(person).includes(action)) return;
   run(async () => {
     const path = "/team/members/" + person.id;
     if (action === "global") {
-      const admin = administrators.value.get(person.id)!;
-      await api("/users/" + person.id, {
-        method: "PATCH", body: JSON.stringify({ active: !(person.account_active ?? admin.active), role: "admin" }),
+      // PATCH /users also writes the global role. Recheck both lists before
+      // submitting so a stale confirmation cannot demote an administrator.
+      await reload();
+      if (confirm.value !== request) return;
+      const member = rows.value.find((row) => row.id === person.id);
+      const account = member && globalAccount(member);
+      if (!account || account.role !== request.accountRole || account.active !== person.account_active
+        || account.username !== person.username || account.name !== person.name) {
+        confirm.value = undefined;
+        throw new Error("账号信息或权限已变化，请刷新成员列表后重新确认。");
+      }
+      await api("/users/" + account.id, {
+        method: "PATCH", body: JSON.stringify({ active: !account.active, role: account.role }),
       });
     } else if (action === "role") {
       await api(path + "/role", {
@@ -116,11 +124,12 @@ function apply() {
       await api(path, { method: "PATCH", body: JSON.stringify({ active: !person.active }) });
     }
     confirm.value = undefined;
-    toast(action === "role" ? "团队角色已更新" : action === "global" ? "管理员账号状态已更新" : "成员状态已更新");
+    toast(action === "role" ? "团队角色已更新" : action === "global" ? "全局账号状态已更新" : "成员状态已更新");
     await reload();
   });
 }
 onMounted(() => run(load));
+onBeforeUnmount(() => { confirm.value = undefined; });
 defineExpose({ reload: () => run(load) });
 </script>
 
@@ -129,7 +138,7 @@ defineExpose({ reload: () => run(load) });
     <div class="filter-bar">
       <div class="search-field">
         <Icon name="search" :size="18" />
-        <input type="search" v-model="search" aria-label="搜索成员" placeholder="搜索署名或账号" />
+        <input type="search" v-model="search" aria-label="搜索成员" placeholder="搜索昵称或账号" />
       </div>
       <span class="filter-count">{{ settings.name }} · {{ visible.length }} 人</span>
       <button class="icon-button" aria-label="刷新成员" title="刷新成员" :disabled="busy"
@@ -139,9 +148,9 @@ defineExpose({ reload: () => run(load) });
     </div>
     <p v-if="error && !confirm" role="alert" class="form-error">{{ error }}</p>
     <div class="table-scroll">
-      <table :class="{ 'legacy-roles': !accountAuth }">
+      <table>
         <thead>
-          <tr><th>成员</th><th>账号</th><th>{{ accountAuth ? "团队角色" : "角色" }}</th><th>状态</th><th>操作</th></tr>
+          <tr><th>成员</th><th>账号</th><th>团队角色</th><th>状态</th><th>操作</th></tr>
         </thead>
         <tbody>
           <tr v-for="person in visible" :key="person.id">
@@ -153,30 +162,20 @@ defineExpose({ reload: () => run(load) });
               </div>
               <small v-if="person.joined_at" class="cell-note">{{ date(person.joined_at) }} 加入</small>
             </td>
-            <td>{{ person.passcode_member ? (accountAuth ? "旧口令成员" : "口令进入") : person.username }}</td>
-            <td v-if="accountAuth">{{ person.is_super_admin ? "超级管理员" : person.role === "admin" ? "管理员" : "普通成员" }}</td>
-            <td v-else>
-              <select :value="person.role" :aria-label="person.name + '的角色'"
-                :disabled="busy || person.passcode_member || !canEditLegacy(person)"
-                @change="editLegacy(person, $event.target as HTMLSelectElement)">
-                <option value="member">普通成员</option>
-                <option value="admin">管理员</option>
-              </select>
-            </td>
+            <td>{{ person.username }}</td>
+            <td>{{ roleLabel(person) }}</td>
             <td>
               <span class="badge" :class="person.active ? 'approved' : 'rejected'">
                 {{ person.active ? "正常" : person.account_active === false ? "账号已全局停用" : "已停用" }}
               </span>
             </td>
             <td>
-              <div v-if="accountAuth" class="member-actions">
+              <div class="member-actions">
                 <button v-for="action in actions(person)" :key="action" class="text-button"
-                  :disabled="busy" @click="error = ''; confirm = { person, action }">
+                  :disabled="busy" @click="ask(person, action)">
                   {{ operation(person, action).label }}
                 </button>
               </div>
-              <button v-else-if="canEditLegacy(person)" class="text-button" :disabled="busy"
-                @click="editLegacy(person)">{{ person.active ? "停用账号" : "启用账号" }}</button>
             </td>
           </tr>
         </tbody>
@@ -186,7 +185,7 @@ defineExpose({ reload: () => run(load) });
       {{ busy ? "正在读取成员…" : search ? "未找到匹配的成员" : "暂无成员" }}
     </p>
     <Modal v-if="pending" :title="pending.label" :busy="busy" @close="confirm = undefined">
-      <p>{{ pending.message }}</p>
+      <p class="confirm-message">{{ pending.message }}</p>
       <p v-if="error" role="alert" class="form-error">{{ error }}</p>
       <div class="modal-actions">
         <button class="button" :disabled="busy" @click="confirm = undefined">取消</button>
@@ -203,13 +202,15 @@ th:first-child { width: 27%; }
 th:nth-child(2) { width: 18%; }
 th:nth-child(3) { width: 15%; }
 th:nth-child(4) { width: 18%; }
-.legacy-roles th:nth-child(3) { width: 22%; }
-.legacy-roles th:nth-child(4) { width: 13%; }
-td { overflow-wrap: anywhere; }
+td, .confirm-message { overflow-wrap: anywhere; }
 .member-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.text-button { white-space: nowrap; }
+.text-button { max-width: 100%; white-space: normal; }
 @media (max-width: 1100px) {
   th, td { padding-inline: 10px; }
+  th:first-child { width: 25%; }
+  th:nth-child(2) { width: 16%; }
+  th:nth-child(3) { width: 14%; }
+  th:nth-child(4) { width: 15%; }
   .inline-person { gap: 6px; }
   .badge { white-space: normal; }
 }

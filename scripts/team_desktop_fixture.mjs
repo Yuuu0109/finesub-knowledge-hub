@@ -29,19 +29,20 @@ function upload(contents) {
   input.files = dt.files;
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
-async function checkDesktop({origin, gate, doc}) {
+async function checkDesktop({origin, username, password, doc}) {
   await waitFor(() => $(".desktop-connected .topbar"), "home");
   click("登录");
-  const login = await waitFor(() => $('.account-login [aria-label="登录方式"]'), "login methods");
-  click("团队口令", login);
-  const access = await waitFor(() => $("#access-passphrase"), "access");
+  const login = await waitFor(() => $(".account-login"), "login");
   if (!$(".desktop-connected") || localStorage.getItem("finesub-review.server") ||
       $(".desktop-bar .server-switch, .entry-server") || document.body.innerHTML.includes(new URL(origin).host))
     throw Error("Expected a clean desktop profile with the default address hidden");
-  access.value = gate;
-  access.dispatchEvent(new Event("input", { bubbles: true }));
+  for (const [selector, value] of [['input[placeholder="输入账号"]', username], ['input[type="password"]', password]]) {
+    const input = login.querySelector(selector);
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
   await Promise.resolve();
-  click("登录", $(".account-login"));
+  click("登录", login);
   await waitFor(() => $(".server-status"), "connected");
   await openReview();
   await waitFor(() => $(".sheet h2")?.textContent === "海松", "card");

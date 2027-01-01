@@ -175,7 +175,7 @@ func (s *shellService) authenticatedMember(ctx context.Context, server string) (
 	user, _ := me["user"].(map[string]any)
 	t, _ := team["id"].(string)
 	u, _ := user["id"].(string)
-	if t == "" || u == "" {
+	if me["account"] != true || t == "" || u == "" {
 		return pushOwner{}, errors.New("无法确认当前投稿身份")
 	}
 	return pushOwner{origin, t, u}, nil

@@ -15,7 +15,7 @@ from test_share_receipts import PROFILE, bundle, publish_one, receipt, submit
 
 @pytest.mark.skipif(not native.configured(PROFILE), reason='Requires pinned FineSub 0.10.0')
 def test_different_members_restore_original_row_identity():
-    admin, a, b = client(), client('member'), client('member')
+    admin, a, b = client(), client('member'), client('peer')
     assert admin.put('/api/settings', json={'name': '隔离', 'profile': PROFILE}).is_success
     release = ''
     assignments = []
@@ -46,8 +46,8 @@ def test_desktop_to_service_and_back_with_two_distinct_local_libraries(tmp_path_
     assert admin.put('/api/settings', json={'name': '隔离', 'profile': PROFILE}).is_success
     previous = ''
     assignments = []
-    for prefix in ('first', 'second'):
-        member = client('member')
+    for prefix, username in [('first', 'member'), ('second', 'peer')]:
+        member = client(username)
         folder = tmp / prefix
         repo = KnowledgeRepo.open(folder, auto_import=False)
         line = prefix + '-row'

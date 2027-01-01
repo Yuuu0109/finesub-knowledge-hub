@@ -24,8 +24,9 @@ const code = ref("");
       <button v-else class="button small" :disabled="busy" @click="emit('switch', item.id)">切换</button>
     </div>
     <form class="join-form" autocomplete="off" @submit.prevent="emit('join', code.trim())">
-      <label>邀请码
-        <input v-model.trim="code" required maxlength="128" :disabled="busy" autocomplete="off" placeholder="输入团队邀请码" @input="emit('clear')" />
+      <label>团队口令
+        <input v-model.trim="code" required pattern=".*\S.*" data-format-hint="请输入团队口令"
+          maxlength="128" :disabled="busy" autocomplete="off" placeholder="输入团队口令" @input="emit('clear')" />
       </label>
       <FormValidation :error="error" />
       <div class="modal-actions">

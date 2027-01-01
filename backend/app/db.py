@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import (JSON, BigInteger, Boolean, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint,
-                        create_engine, event, func, inspect, select, text, union)
+                        create_engine, event, inspect, select, text, union)
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -49,9 +49,6 @@ class Base(DeclarativeBase):
 
 class User(Base):
     __tablename__ = 'users'
-    # Advisory signal deduplication only. Never used for access or authorization.
-    review_as_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    review_as_team_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     username: Mapped[str] = mapped_column(String(80), unique=True)
     name: Mapped[str] = mapped_column(String(80))
@@ -74,21 +71,6 @@ class LoginSession(Base):
     expires: Mapped[int] = mapped_column(Integer)
 
 
-class AccessGate(Base):
-    __tablename__ = 'access_gate'
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    passphrase_hash: Mapped[str] = mapped_column(Text)
-
-
-class AccessSession(Base):
-    __tablename__ = 'access_sessions'
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
-    team_id: Mapped[str] = mapped_column(String(32), default=DEFAULT_TEAM_ID, index=True)
-    csrf: Mapped[str] = mapped_column(String(64))
-    expires: Mapped[int] = mapped_column(Integer)
-
-
 class AccountSession(Base):
     __tablename__ = 'account_sessions'
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -106,8 +88,6 @@ class Team(Base):
     serial: Mapped[int] = mapped_column(Integer, default=0)
     profile: Mapped[str] = mapped_column(String(40), default='legacy-preserve')
     latest_release: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    passphrase_hash: Mapped[str] = mapped_column(Text, default='')
-    legacy_access: Mapped[bool] = mapped_column(Boolean, default=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[str] = mapped_column(String(40), default=now)
 
@@ -720,7 +700,7 @@ def team_author_ids():
     """Direct (team_id, user_id) contributions, independent of membership and permissions."""
     from .structured_push import StructuredPush
 
-    # Names, review_as_id, assignees, recipients and audit strings do not prove
+    # Names, assignees, recipients and audit strings do not prove
     # that a particular user contributed to a team.
     return union(
         *(select(model.team_id, model.author_id.label('user_id'))
@@ -729,13 +709,7 @@ def team_author_ids():
             Revision, Revision.id == model.revision_id) for model in (Review, QuickVote, Decision)))
 
 
-def _backfill_legacy_members(db):
-    """Keep original author IDs. Only a valid old access session conveys membership."""
-    if db.get_bind().dialect.name == 'postgresql':
-        from sqlalchemy.dialects.postgresql import insert
-    else:
-        from sqlalchemy.dialects.sqlite import insert
-
+def _archive_orphan_grants(db):
     # Legacy global demotion left a dormant TeamAdmin row behind. Such a
     # grant must not spring back to life when the account later joins by code.
     # New team-only appointments always have a matching TeamMember.
@@ -749,28 +723,6 @@ def _backfill_legacy_members(db):
                      detail={'grant_id': grant.id, 'created_at': grant.created_at}))
         db.delete(grant)
 
-    # A disabled row is an explicit decision. Never change it, even if a
-    # session is still present or another process is migrating at the same time.
-    write = insert(TeamMember.__table__).on_conflict_do_nothing(index_elements=['team_id', 'user_id'])
-    team = func.coalesce(func.nullif(AccessSession.team_id, ''), DEFAULT_TEAM_ID)
-    sessions = select(team.label('team_id'), AccessSession.user_id).where(
-        AccessSession.expires > int(time.time())).distinct()
-    # Insert active rows first. A history-only association stays inactive,
-    # including if the same user has a session in a different team.
-    for active, pairs in ((True, sessions.subquery()), (False, team_author_ids().subquery())):
-        query = (select(pairs.c.team_id, pairs.c.user_id)
-                 .join(Team, Team.id == pairs.c.team_id).join(User, User.id == pairs.c.user_id)
-                 .outerjoin(TeamMember, (TeamMember.team_id == pairs.c.team_id) &
-                            (TeamMember.user_id == pairs.c.user_id))
-                 .where(TeamMember.id.is_(None), User.role == 'member', User.password == '')
-                 .order_by(pairs.c.team_id, pairs.c.user_id))
-        if active:
-            # legacy_access only controls new passphrase entries.
-            query = query.where(Team.active.is_(True), User.active.is_(True))
-        for rows in db.execute(query).partitions(500):
-            db.connection().execute(write, [
-                dict(team_id=team_id, user_id=user_id, active=active) for team_id, user_id in rows])
-
 
 def _seed_workspace():
     for attempt in range(1, 4):
@@ -783,10 +735,8 @@ def _seed_workspace():
                     db.flush()
                 team = db.get(Team, DEFAULT_TEAM_ID)
                 if not team:
-                    gate = db.get(AccessGate, 1)
                     db.add(Team(id=DEFAULT_TEAM_ID, slug=DEFAULT_TEAM_ID, name=ws.name,
-                                serial=ws.serial, profile=ws.profile, latest_release=ws.latest_release,
-                                passphrase_hash=gate.passphrase_hash if gate else '', active=True))
+                                serial=ws.serial, profile=ws.profile, latest_release=ws.latest_release))
                     db.flush()
                     # Migrate single-team admins once, in the transaction that seeds the default team.
                     # After that, an empty grant set can be an intentional revocation.
@@ -812,4 +762,4 @@ def init_db():
         _migrate_entries_unique_constraint()
         _seed_workspace()
         with Session.begin() as db:
-            _backfill_legacy_members(db)
+            _archive_orphan_grants(db)

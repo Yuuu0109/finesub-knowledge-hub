@@ -11,33 +11,28 @@ import httpx
 if os.getenv('REVIEW_ACCEPTANCE') != '1':
     raise SystemExit('Only run in the explicitly named acceptance deployment with REVIEW_ACCEPTANCE=1')
 
-from app.db import AccessGate, DEFAULT_TEAM_ID, Session, TeamAdmin, User
+from app.db import DEFAULT_TEAM_ID, Session, TeamAdmin, TeamMember, User
 from app.security import hash_password
 
 suffix = secrets.token_hex(4)
-password = secrets.token_urlsafe(20)
+passwords = {role: secrets.token_urlsafe(20) for role in ('admin', 'member')}
 with Session.begin() as db:
-    gate = db.get(AccessGate, 1)
-    if gate:
-        gate.passphrase_hash = hash_password(password)
-    else:
-        db.add(AccessGate(id=1, passphrase_hash=hash_password(password)))
-    admin_user = User(username=f'admin-{suffix}', name='验收管理员', role='admin', password=hash_password(password))
-    db.add_all([admin_user,
-                User(username=f'member-{suffix}', name='验收成员', role='member', password=hash_password(password))])
+    admin_user = User(username=f'admin-{suffix}', name='验收管理员', role='admin', password=hash_password(passwords['admin']))
+    member_user = User(username=f'member-{suffix}', name='验收成员', role='member', password=hash_password(passwords['member']))
+    db.add_all([admin_user, member_user])
     db.flush()
-    db.add(TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=admin_user.id))
+    db.add_all([TeamAdmin(team_id=DEFAULT_TEAM_ID, user_id=admin_user.id),
+                TeamMember(team_id=DEFAULT_TEAM_ID, user_id=member_user.id)])
 
 
 def auth(role):
-    c = httpx.Client(base_url='http://127.0.0.1:8765', timeout=15)
-    result = c.post('/api/auth/enter', json={'passphrase': password})
+    c = httpx.Client(base_url='http://127.0.0.1:8765', timeout=15, trust_env=False)
+    result = c.post('/api/auth/sign-in', json={'username': f'{role}-{suffix}', 'password': passwords[role]})
     result.raise_for_status()
-    c.headers['X-CSRF-Token'] = result.json()['csrf']
-    if role == 'admin':
-        result = c.post('/api/auth/login', json={'username': f'{role}-{suffix}', 'password': password})
-        result.raise_for_status()
-        c.headers['X-CSRF-Token'] = result.json()['csrf']
+    identity = result.json()
+    assert identity['account'] is True and identity['user']['role'] == role
+    assert identity['user']['username'] == f'{role}-{suffix}' and identity['team']['id'] == DEFAULT_TEAM_ID
+    c.headers['X-CSRF-Token'] = identity['csrf']
     return c
 
 

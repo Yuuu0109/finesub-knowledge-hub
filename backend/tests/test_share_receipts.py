@@ -15,7 +15,7 @@ from app.structured_push import StructuredPush
 from app.worker import run_once
 from test_contributions import send, stamps
 from test_push_native import fixture_bundle
-from test_teams import TEAM_B_PASS, enter_team, promote_super_admin
+from test_teams import enter_team, invited_member, promote_super_admin
 from test_workflow import approve, client, isolated_database, latest
 
 PROFILE = 'finesub-0.10.0'
@@ -65,7 +65,7 @@ def receipt(member, push):
 
 
 def test_two_authors_approved_on_same_subject_get_stable_official_assignments(tmp_path):
-    admin, first, second = client(), client('member'), client('member')
+    admin, first, second = client(), client('member'), client('peer')
     assert admin.put('/api/settings', json={'name': '隔离', 'profile': PROFILE}).is_success
     a = submit(admin, first, bundle())
     endpoint = '/api/contributions/receipts/' + a['id']
@@ -170,7 +170,7 @@ def _rollback(admin, target, parent):
 
 
 def test_misheard_and_links_are_published_once_and_reversible_without_new_receipts(tmp_path):
-    admin, first, second = client(), client('member'), client('member')
+    admin, first, second = client(), client('member'), client('peer')
     assert admin.put('/api/settings', json={'name': '隔离', 'profile': PROFILE}).is_success
     baseline = fixture_bundle()
     baseline['items'] = [item for item in baseline['items'] if item['field'] != 'misheard']
@@ -244,9 +244,10 @@ def test_private_corpus_is_scoped_to_team_and_committed_only_after_archive(monke
 
     promote_super_admin()
     created = admin.post('/api/teams', json={'slug': 'team-b', 'name': '第二组',
-                                            'profile': PROFILE, 'passphrase': TEAM_B_PASS})
+                                            'profile': PROFILE})
     assert created.is_success, created.text
-    other_admin, other = enter_team('team-b', TEAM_B_PASS, 'admin'), enter_team('team-b', TEAM_B_PASS)
+    other_admin = enter_team('team-b', 'admin')
+    other = invited_member(other_admin)
     b = submit(other_admin, other, bundle())
     publish_one(other_admin, b)
     two = receipt(other, b)

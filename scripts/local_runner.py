@@ -581,15 +581,23 @@ class ReviewClient:
             with self.opener.open(req, timeout=60) as resp:
                 return json.loads(resp.read().decode('utf-8'))
         except urllib.error.HTTPError as exc:
+            if path.startswith('/auth/'):
+                # Validation responses may echo rejected credential fields.
+                exc.close()
+                raise RuntimeError(f'HTTP {exc.code} {path}：账号或权限校验失败') from exc
             detail = exc.read().decode('utf-8', errors='replace')
             raise RuntimeError(f'HTTP {exc.code} {path}: {detail[:300]}') from exc
 
-    def login(self, team: str, passphrase: str, username: str, password: str) -> None:
+    def login(self, team: str, username: str, password: str) -> None:
         ref = team.strip()
         credentials = {'username': username, 'password': password}
 
         def authenticate(path, payload):
             result = self.call('POST', path, payload)
+            user = result.get('user') or {}
+            if (result.get('account') is not True or not user.get('id')
+                    or user.get('username') != username.strip().lower() or user.get('active') is False):
+                raise RuntimeError('无法确认目标团队的个人账号')
             self.csrf = result.get('csrf') or ''
             if not self.csrf:
                 raise RuntimeError('服务器未返回登录校验令牌')
@@ -599,7 +607,7 @@ class ReviewClient:
             matches = [t for t in teams if ref in (t.get('id'), t.get('slug'))]
             if not ref or len(matches) != 1 or not matches[0].get('id') or matches[0].get('active') is False:
                 raise RuntimeError('无法唯一确定目标团队，请检查 --team 指定的团队标识或 ID')
-            if matches[0].get('can_manage') is False:
+            if matches[0].get('can_manage') is not True:
                 raise RuntimeError('当前账号无权管理目标团队')
             return matches[0]['id']
 
@@ -612,29 +620,19 @@ class ReviewClient:
         self.csrf = ''
         try:
             bootstrap = self.call('GET', '/bootstrap')
-            account = bootstrap.get('account_auth') is True
-            if account:
-                identity = authenticate('/auth/sign-in', credentials)
-                user_id = identity['user']['id']
-                expected = target_id(identity.get('teams') or [])
-                if (identity.get('team') or {}).get('id') != expected:
-                    identity = authenticate('/auth/switch', {'team_id': expected})
-                check_team(identity, expected)
-                if not identity.get('account') or identity['user']['id'] != user_id:
-                    raise RuntimeError('切换团队后登录账号已变化')
-                # A user can be a member in the initial team and manage the target.
-                if identity['user'].get('role') != 'admin':
-                    identity = authenticate('/auth/login', credentials)
-            else:
-                if not passphrase:
-                    raise RuntimeError('旧版服务器需要团队访问口令，请设置 --passphrase 或 REVIEW_PASSPHRASE')
-                teams = bootstrap.get('teams')
-                expected = target_id(teams) if teams else None
-                entered = authenticate('/auth/enter', {'team': ref, 'passphrase': passphrase})
-                expected = expected or target_id([entered.get('team') or {}])
-                check_team(entered, expected)
+            if bootstrap.get('account_auth') is not True:
+                raise RuntimeError('服务器不支持个人账号登录，请先升级服务端')
+            identity = authenticate('/auth/sign-in', credentials)
+            user_id = identity['user']['id']
+            expected = target_id(identity.get('teams') or [])
+            if (identity.get('team') or {}).get('id') != expected:
+                identity = authenticate('/auth/switch', {'team_id': expected})
+            check_team(identity, expected)
+            if identity['user']['id'] != user_id:
+                raise RuntimeError('切换团队后登录账号已变化')
+            # A user can be a member in the initial team and manage the target.
+            if identity['user'].get('role') != 'admin':
                 identity = authenticate('/auth/login', credentials)
-                user_id = identity['user']['id']
 
             # Confirm the effective cookie session before the first lease.
             for result in (identity, self.call('GET', '/auth/me')):
@@ -642,7 +640,7 @@ class ReviewClient:
                 user = result.get('user') or {}
                 if (not user_id or user.get('id') != user_id or user.get('role') != 'admin'
                         or user.get('username') != username.strip().lower() or user.get('active') is False
-                        or result.get('csrf') != self.csrf or (account and not result.get('account'))):
+                        or result.get('csrf') != self.csrf or result.get('account') is not True):
                     raise RuntimeError('无法确认当前账号在目标团队的管理员权限')
         except Exception:
             self.jar.clear()
@@ -898,7 +896,6 @@ def main(argv=None) -> int:
     cs.add_argument('--server', required=True)
     cs.add_argument('--session', required=True)
     cs.add_argument('--team', default='default')
-    cs.add_argument('--passphrase', default=os.getenv('REVIEW_PASSPHRASE', ''))
     cs.add_argument('--username', default='admin')
     cs.add_argument('--password', default=os.getenv('REVIEW_ADMIN_PASSWORD', ''))
     cs.add_argument('--batch-size', type=int, default=5)
@@ -917,7 +914,15 @@ def main(argv=None) -> int:
     lm.add_argument('--model-scope', choices=['shareable', 'all'],
                     help='允许发给模型的资料。shareable 允许团队发布内容和完整可分享的个人条目，all 还包括私人资料')
 
-    args = parser.parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == 'cloud-sync':
+        # argparse normally echoes rejected arguments, including credentials
+        # passed by an outdated launcher.
+        args, unknown = parser.parse_known_args(argv)
+        if unknown:
+            parser.error('cloud-sync 含不支持的参数，请用 cloud-sync --help 核对')
+    else:
+        args = parser.parse_args(argv)
     try:
         if args.command == 'local-merge' and args.provider != 'none' and args.model_scope is None:
             raise ValueError('启用模型前请用 --model-scope 指定允许提供的资料范围')
@@ -928,7 +933,7 @@ def main(argv=None) -> int:
             if provider is None:
                 raise ValueError('cloud-sync 必须选择有效模型提供方')
             c = ReviewClient(args.server)
-            c.login(args.team, args.passphrase, args.username, args.password)
+            c.login(args.team, args.username, args.password)
             result = run_cloud_sync(c, args.session, provider, batch_size=args.batch_size)
         else:
             result = run_local_merge(

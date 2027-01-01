@@ -12,6 +12,20 @@ import (
 	"time"
 )
 
+func TestStructuredPushRequiresAccount(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/api/auth/me" {
+			t.Errorf("unexpected request: %v", req.URL)
+		}
+		_, _ = w.Write([]byte(`{"account":false,"team":{"id":"team"},"user":{"id":"user"}}`))
+	}))
+	defer server.Close()
+	s := &shellService{client: server.Client()}
+	if _, err := s.authenticatedMember(context.Background(), server.URL); err == nil {
+		t.Fatal("accepted a session without an account")
+	}
+}
+
 func TestStructuredPushNativeRoundTrip(t *testing.T) {
 	app, work := nativeEditorFixture(t)
 	root := filepath.Dir(work)
@@ -71,7 +85,7 @@ repo.refresh_rendered()
 		}
 		switch req.URL.Path {
 		case "/api/auth/me":
-			_ = json.NewEncoder(w).Encode(map[string]any{"team": map[string]string{"id": team}, "user": map[string]string{"id": user}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"account": true, "team": map[string]string{"id": team}, "user": map[string]string{"id": user}})
 		case "/api/contributions/receipts/" + pushID:
 			_, _ = w.Write(reply)
 		default:
