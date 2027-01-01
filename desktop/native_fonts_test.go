@@ -49,6 +49,9 @@ func TestNativeFontLicense(t *testing.T) {
 	a.local.panel = localConfigPanel
 	a.local.config.set(LocalLLMConfigView{Provider: "codex", Model: "draft"})
 	tt := ui.NewTester(a.view, 900, 640)
+	if tt.HasText("SIL OPEN FONT LICENSE") {
+		t.Fatal("license should be hidden until requested")
+	}
 	localClick(t, tt, "字体许可")
 	saveNativeImage(t, tt, "font-license-900")
 	if !slices.ContainsFunc(tt.Texts(), func(s string) bool {
@@ -56,11 +59,14 @@ func TestNativeFontLicense(t *testing.T) {
 	}) {
 		t.Fatal("missing embedded copyright or license")
 	}
-	if tt.HasText("保存配置") || tt.HasText("检查更新") {
-		t.Fatal("the license should have its own page")
+	dialog, ok := tt.Find("JetBrains Mono NL 字体许可")
+	if !ok {
+		t.Fatal("expected a license dialog")
 	}
-	localClick(t, tt, "本机模型")
-	if tt.HasText("SIL OPEN FONT LICENSE") || !tt.HasText("保存配置") || a.local.config.input.Model != "draft" {
-		t.Fatal("switching back should restore the unchanged model form")
+	// Both dialogs label their close button "关闭". Target the inner one.
+	tt.ClickAt(dialog.X+dialog.W-34, dialog.Y+32)
+	if tt.HasText("SIL OPEN FONT LICENSE") || a.local.panel != localConfigPanel ||
+		!tt.HasText("保存配置") || a.local.config.input.Model != "draft" {
+		t.Fatal("closing the license should return to the unchanged model form", dialog, a.local.panel)
 	}
 }

@@ -109,10 +109,19 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			localClick(t, tt, "输入模型名称")
 			tt.Key(ui.Cmd, ui.KeyA)
 			tt.Type("unsaved-model")
+			license, ok := tt.Find("字体许可")
+			save, hasSave := tt.Find("保存配置")
+			if !ok || !hasSave || license.X < tab.X-12 || license.X+license.W > tab.X+tab.W ||
+				license.Y+license.H < save.Y || license.Y+license.H > float32(size[1]-24) {
+				t.Fatalf("expected font license at bottom left: %+v, tab %+v, save %+v", license, tab, save)
+			}
 			check := func(name, action string) {
 				t.Helper()
 				if pos, found := tt.Find("本机模型"); !found || pos != tab {
 					t.Errorf("tabs moved on %s: %+v => %+v", name, tab, pos)
+				}
+				if pos, found := tt.Find("字体许可"); !found || pos != license {
+					t.Errorf("font license moved on %s: %+v => %+v", name, license, pos)
 				}
 				if r, found := tt.Find(action); !found || r.Y <= tab.Y || r.Y+r.H > float32(size[1]-24) {
 					t.Fatalf("missing or clipped %s: %+v", action, r)
@@ -144,13 +153,17 @@ func TestNativeLocalConfigPages(t *testing.T) {
 				t.Fatal("a cached update must still allow a fresh check")
 			}
 			localClick(t, tt, "字体许可")
-			check("license", "JetBrains Mono NL")
 			r, ok := tt.Find("字体许可正文")
-			if !ok {
-				t.Fatal("missing license scroll area")
+			if !ok || r.H <= 0 || r.Y < 0 || r.Y+r.H > float32(size[1]) || !tt.HasText("SIL OPEN FONT LICENSE") {
+				t.Fatalf("missing or clipped license scroll area: %+v", r)
 			}
+			saveNativeImage(t, tt, fmt.Sprintf("config-license-%d", size[0]))
 			tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 10000)
-			check("license-end", "JetBrains Mono NL")
+			saveNativeImage(t, tt, fmt.Sprintf("config-license-end-%d", size[0]))
+			tt.Key(0, ui.KeyEscape)
+			if a.local.panel != localConfigPanel || tt.HasText("字体许可正文") || !tt.HasText("下载并安装") {
+				t.Fatal("Escape should close only the license and return to software updates")
+			}
 			localClick(t, tt, "本机模型")
 			if a.local.config.input.Model != "unsaved-model" || !tt.HasText("保存配置") {
 				t.Fatal("changing pages lost the model draft")

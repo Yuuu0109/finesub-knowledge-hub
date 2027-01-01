@@ -109,9 +109,8 @@ func (a *nativeApp) localConfigPages(c *ui.Context) {
 		models = iota
 		drafts
 		updates
-		license
 	)
-	names := [...]string{models: "本机模型", drafts: "草稿迁移", updates: "软件更新", license: "字体许可"}
+	names := [...]string{models: "本机模型", drafts: "草稿迁移", updates: "软件更新"}
 	_, h := c.Size()
 	pages := ui.Column(c).FillWidth().Height(min(h-140, 510)).Gap(14)
 	tab := &a.local.configTab
@@ -141,8 +140,20 @@ func (a *nativeApp) localConfigPages(c *ui.Context) {
 				a.viewDraftMigration(c)
 			case updates:
 				a.viewConfigUpdate(c)
-			case license:
-				viewFontLicense(c)
+			}
+		})
+		localPanelBar(c, func() {
+			busy := a.busy != ""
+			fontLicenseButton(c, busy)
+			if *tab != models || !a.local.config.loaded {
+				return
+			}
+			ui.Spacer(c)
+			if secondaryButton(c, "检测连接").Disabled(busy).Clicked() {
+				a.runLocalConfig(false)
+			}
+			if primaryButton(c, "保存配置").Disabled(busy).Clicked() {
+				a.runLocalConfig(true)
 			}
 		})
 	})
@@ -200,15 +211,6 @@ func (a *nativeApp) viewLocalModelForm(c *ui.Context) {
 			}
 		})
 	}
-	localPanelBar(c, func() {
-		ui.Spacer(c)
-		if secondaryButton(c, "检测连接").Disabled(busy).Clicked() {
-			a.runLocalConfig(false)
-		}
-		if primaryButton(c, "保存配置").Disabled(busy).Clicked() {
-			a.runLocalConfig(true)
-		}
-	})
 }
 
 func (a *nativeApp) localModelFields(c *ui.Context) {
