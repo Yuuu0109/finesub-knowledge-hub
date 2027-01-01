@@ -138,11 +138,17 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			}
 			localClick(t, tt, "关于")
 			const homepage = "https://github.com/Yuuu0109/finesub-knowledge-hub"
-			check("about", "当前版本  "+version, homepage, "检查更新", "字体许可")
+			const github = "GitHub 项目主页"
+			check("about", "当前版本  "+version, github, "检查更新", "字体许可")
+			icon, _ := tt.Find(github)
+			license, _ := tt.Find("字体许可")
+			if tt.HasText(homepage) || icon.W != icon.H || icon.W < 34 || icon.Y != license.Y || icon.X <= float32(size[0])/2 {
+				t.Fatal("expected an icon in the right corner of the About footer", icon, license)
+			}
 			if len(tt.OpenedURLs()) != 0 {
 				t.Fatal("opening About should not launch a browser")
 			}
-			localClick(t, tt, homepage)
+			localClick(t, tt, github)
 			if got := tt.OpenedURLs(); len(got) != 1 || got[0] != homepage {
 				t.Fatalf("expected one visit to the GitHub project, got %v", got)
 			}
@@ -155,10 +161,10 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			}
 			a.updates.message = strings.Repeat("无法连接更新服务器，请检查网络。\n", 40)
 			tt.Frame()
-			check("error", homepage, "检查更新", "字体许可")
+			check("error", github, "检查更新", "字体许可")
 			a.updates.info = &UpdateInfo{Version: "1.0", Notes: strings.Repeat("一条更新记录\n", 80)}
 			tt.Frame()
-			check("release", homepage, "下载并安装", "重新检查", "字体许可")
+			check("release", github, "下载并安装", "重新检查", "字体许可")
 			localClick(t, tt, "字体许可")
 			r, ok := tt.Find("字体许可正文")
 			if !ok || r.H <= 0 || r.Y < 0 || r.Y+r.H > float32(size[1]) || !tt.HasText("SIL OPEN FONT LICENSE") {

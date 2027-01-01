@@ -161,7 +161,6 @@ func (a *nativeApp) viewAbout(c *ui.Context) {
 		}
 		heading(c, appName)
 		muted(c, "当前版本  "+version)
-		ui.Link(c, projectURL, projectURL).Underline().SingleLine()
 		a.updateStatus(c)
 		u := &a.updates
 		if !u.checking && !u.installing {
@@ -174,7 +173,14 @@ func (a *nativeApp) viewAbout(c *ui.Context) {
 			})
 		}
 	})
-	localPanelBar(c, func() { fontLicenseButton(c, a.busy != "") })
+	localPanelBar(c, func() {
+		fontLicenseButton(c, a.busy != "")
+		ui.Spacer(c)
+		flatButton(c, "GitHub 项目主页").Role(ui.RoleLink).Tooltip("在 GitHub 打开项目主页").
+			Size(34, 34).Center().Cursor(ui.CursorPointer).Disabled(a.busy != "").
+			Children(func() { symbol(c, "github", 22) }).
+			OnClick(func() { c.OpenURL(projectURL) })
+	})
 }
 
 func (a *nativeApp) viewUpdate(c *ui.Context) {
