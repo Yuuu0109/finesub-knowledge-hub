@@ -388,6 +388,90 @@ def save_editor_entry(repo, info, current):
     return {'state': 'saved', 'entry': saved}
 
 
+def seed_editor_style(ops, parent):
+    from finesub.llm.knowledge.node.importer import classify_line
+    from finesub.llm.knowledge.node.presets import preset_for_category
+    from finesub.llm.knowledge.style import factory_style_lines
+
+    preset = preset_for_category('style')
+    try:
+        sections = factory_style_lines()
+    except (ImportError, OSError) as exc:
+        raise ValueError('无法读取 FineSub 出厂风格，请检查 Nonoka X 或取消勾选出厂风格') from exc
+    if not sections.get('约定'):
+        raise ValueError('未找到 FineSub 出厂风格，请检查 Nonoka X 运行环境')
+    # Bind to the new subject directly. append_lines interprets names starting
+    # with @ as handles, and its default ordering differs from the editor's.
+    for section, lines in sections.items():
+        for order, line in enumerate(lines):
+            kind, payload = classify_line(line, preset.section(section), preset=preset)
+            if kind != 'note':
+                raise ValueError(f'FineSub 出厂风格的「{section}」未通过校验')
+            ops.append(dict(op='create', kind=kind, payload=payload, parent=parent,
+                            section=section, order_key=order))
+
+
+def create_editor_entry(repo, info):
+    from finesub.llm.knowledge.node.apply import apply_envelope
+    from finesub.llm.knowledge.node.edit import edit_subject
+    from finesub.llm.knowledge.node.envelope import Envelope
+    from finesub.llm.knowledge.node.model import entry_name_problem
+    from finesub.llm.knowledge.node.proposals import COMMON_ENTRY_TYPES, intro_problem, translate_model_proposals
+
+    category, kind = info.get('category'), info.get('kind', '')
+    name, intro = info.get('name'), info.get('intro')
+    seed = info.get('seedStyle', False)
+    if category not in ('common', 'streamer', 'style') or info.get('content'):
+        raise ValueError('请选择分类并使用原生模板新建词条')
+    if category == 'common' and kind == '':
+        kind = '其他'
+    if kind not in (COMMON_ENTRY_TYPES if category == 'common' else ('',)):
+        raise ValueError('请检查通用知识的条目类型')
+    if not isinstance(seed, bool) or (seed and category != 'style'):
+        raise ValueError('只有翻译风格可以使用出厂风格')
+    if not isinstance(name, str) or entry_name_problem(name):
+        raise ValueError('名称应为 1 到 100 个字符，不能含竖线、控制符或以分类路径开头')
+    if (not isinstance(intro, str) or intro_problem(intro) or intro.strip().startswith('<!--')
+            or len(intro.splitlines()) != 1 or '\x00' in intro):
+        raise ValueError('请填写一行简介，不能以 # 或注释开头')
+
+    # Use FineSub's create_entry for the native identity row, section order
+    # and namespace checks. Apply as a user edit, not as transcript evidence.
+    proposal = dict(op='create_entry', category=category, entry=name, intro=intro.strip(),
+                    entry_type=kind, reason='用户在本机编辑器中手动新建词条')
+    ops, report, drafts, bindings = translate_model_proposals(
+        [proposal], repo=repo, knowledge_read_rev=repo.rev, allow_categories=(category,), bindings=[])
+    if report.skipped or len(drafts) != 1:
+        if repo.resolve_in(name, category):
+            raise ValueError('名称与已有词条的名称或别名重复，请换一个名称')
+        raise ValueError('未通过 FineSub 新建词条校验，请检查名称和简介')
+    handle = next(iter(drafts))
+    for op in ops:
+        op.pop('_meta', None)
+    if seed:
+        seed_editor_style(ops, handle)
+    check_rendered_edits(repo, Path(info['source']))
+    envelope = Envelope(task_id='knowledge-edit', assignment_id='hub', context_epoch=0,
+                        knowledge_read_rev=repo.rev, ops=ops, handle_bindings=bindings,
+                        draft_bindings=list(drafts))
+    result = apply_envelope(repo.store, envelope, revision_kind='user', note='FineSub Knowledge Hub 本机新建')
+    if (not result.rev or result.rolled_back or result.rejected_ops or result.parked
+            or result.conflicts or handle not in result.created):
+        raise ValueError('原生知识库未接受新词条，未保存')
+    saved = editor_entry(repo, result.created[handle])
+    subject = repo.store.node(saved['id'])
+    if len(saved['content'].encode()) > 1_000_000:
+        raise ValueError('词条内容超过 1 MB，请缩短简介')
+    check = edit_subject(repo, subject, saved['content'], refresh=False, on_invalid='reject')
+    if (saved['name'] != name or saved['category'] != category or saved['intro'] != intro.strip()
+            or subject.visibility != 'local'
+            or subject.payload.get('entry_type') != kind or check.changed or check.rejected
+            or check.staged or repo.refresh_rendered().dirty):
+        raise ValueError('新词条回读不一致，未保存')
+    # The first entry gives a previously empty database its persistent ID.
+    return {'state': 'saved', 'entry': saved, 'savedLibraryId': editor_library_id(repo)}
+
+
 def editor(resources, info):
     root = load_engine(resources)
     schema = snapshot_database(Path(info['source']), root)
@@ -396,7 +480,7 @@ def editor(resources, info):
 
     operation = info['operation']
     read_only = '请先使用 Nonoka X 升级知识库，再编辑词条' if schema != SCHEMA_VERSION else ''
-    if operation == 'editor_save' and read_only:
+    if operation in ('editor_save', 'editor_create') and read_only:
         raise ValueError(read_only)
     repo = KnowledgeRepo.open(root, auto_import=False)
     try:
@@ -405,12 +489,14 @@ def editor(resources, info):
             result = {'entries': [editor_summary(s) for s in repo.subjects()]}
             if read_only:
                 result['readOnlyReason'] = read_only
+        elif operation == 'editor_create':
+            result = create_editor_entry(repo, info)
         else:
             current = editor_entry(repo, info['id'])
             result = current if operation == 'editor_read' else save_editor_entry(repo, info, current)
     finally:
         KnowledgeRepo.forget(root)
-    if result.get('state') == 'saved' and result['entry']['version'] != info['version']:
+    if result.get('state') == 'saved' and result['entry']['version'] != info.get('version'):
         finish_database(root / 'knowledge.sqlite')
     result['libraryId'] = library_id
     Path('editor.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
@@ -464,7 +550,7 @@ def package_database(root, info, rev):
 if __name__ == '__main__':
     try:
         request = json.load(sys.stdin)
-        if request.get('operation') in ('editor_list', 'editor_read', 'editor_save'):
+        if request.get('operation') in ('editor_list', 'editor_read', 'editor_save', 'editor_create'):
             editor(Path(sys.argv[1]), request)
         elif request.get('operation') in ('push_list', 'push_bind'):
             sys.path.insert(0, str(Path.cwd()))

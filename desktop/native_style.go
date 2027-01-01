@@ -107,6 +107,27 @@ func textField(c *ui.Context, value *string) ui.Element {
 	return ui.TextInput(c, value).Height(34).Padding(0, 11)
 }
 
+func dialogTabs(c *ui.Context, tab *int, label string, disabled bool, names ...string) bool {
+	parts := ui.SegmentedBase(c, tab, len(names))
+	parts.Track.Label(label).FillWidth().Padding(3).Gap(3).Radius(9).Background(sidebarColor).Children(func() {
+		for i, name := range names {
+			item := parts.Segment(i).Label(name).Grow(1).Height(32).Radius(7).Disabled(disabled)
+			if *tab == i {
+				item.Background(paper).TextColor(c.Theme().Accent)
+			} else if item.Hovered() {
+				item.Background(surfaceSoft)
+			}
+			item.Children(func() {
+				text := ui.Text(c, name).SingleLine()
+				if *tab == i {
+					text.FontWeight(600)
+				}
+			})
+		}
+	})
+	return parts.Track.Changed()
+}
+
 func panel(c *ui.Context) ui.Element {
 	return ui.Column(c).Radius(8).Background(paper).Border(1, rule)
 }

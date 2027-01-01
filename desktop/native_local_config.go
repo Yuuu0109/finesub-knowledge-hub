@@ -115,23 +115,7 @@ func (a *nativeApp) localConfigPages(c *ui.Context) {
 	pages := ui.Column(c).FillWidth().Height(min(h-140, 510)).Gap(14)
 	tab := &a.local.configTab
 	pages.Children(func() {
-		parts := ui.SegmentedBase(c, tab, len(names))
-		parts.Track.Label("配置分类").FillWidth().Padding(3).Gap(3).Radius(9).Background(sidebarColor).Children(func() {
-			for i, name := range names {
-				item := parts.Segment(i).Label(name).Grow(1).Height(32).Radius(7).Disabled(a.busy != "")
-				if *tab == i {
-					item.Background(paper).TextColor(c.Theme().Accent)
-				} else if item.Hovered() {
-					item.Background(surfaceSoft)
-				}
-				item.Children(func() {
-					text := ui.Text(c, name).SingleLine()
-					if *tab == i {
-						text.FontWeight(600)
-					}
-				})
-			}
-		})
+		dialogTabs(c, tab, "配置分类", a.busy != "", names[:]...)
 		ui.Column(c.Key(*tab)).FillWidth().Grow(1).MinHeight(0).Gap(12).Children(func() {
 			switch *tab {
 			case models:

@@ -110,6 +110,9 @@ func (a *nativeApp) viewEditor(c *ui.Context) {
 			a.rememberEditorWidth()
 		}
 	}
+	if e.create != nil {
+		a.viewEditorCreate(c)
+	}
 }
 
 func (a *nativeApp) editorPicker(c *ui.Context) {
@@ -136,6 +139,9 @@ func (a *nativeApp) editorPicker(c *ui.Context) {
 	}).Label("切换编辑的知识库").Tooltip(name + "（仅切换编辑对象）").
 		MinWidth(176).MaxWidth(min(320, contentWidth(c)*0.34)).Height(36).
 		Disabled(a.busy != "" || len(e.slots) == 0)
+	secondaryButton(c, "新建词条").Height(36).Shrink(0).
+		Disabled(a.busy != "" || e.library.LibraryKey == "" || e.library.ReadOnlyReason != "").
+		OnClick(a.openEditorCreate)
 }
 
 func (a *nativeApp) editorEntries(c *ui.Context) {
@@ -314,7 +320,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 	if c.Shortcut(ui.Cmd, ui.KeyS) && !d.help && !d.conflict {
 		a.saveEditor(false)
 	}
-	ui.AlertDialog(c, &d.help, "编辑格式", "保留原有章节结构。修改一级标题会更改词条名称，移除整章会一并移除该章内容。\n术语行按原有顺序填写。\n原名 | 中文定名 | 别名 | 描述", "知道了")
+	ui.AlertDialog(c, &d.help, "编辑格式", editorFormatHelp(d.entry.Category), "知道了")
 	switch ui.AlertDialog(c, &d.conflict, "词条已在其他地方修改", "本次修改尚未写入知识库，可以先对比最新内容和草稿。", "保留草稿", "重新加载", "查看差异") {
 	case 1:
 		a.reloadEditor()

@@ -37,6 +37,7 @@ type editorState struct {
 	slot     string
 	library  LocalEntryList
 	document *editorDocument
+	create   *editorCreateForm
 	pending  map[string]bool
 	width    float32
 	widthAt  time.Time
@@ -357,15 +358,21 @@ func (e *editorState) updateSummary(entry LocalEntry) {
 	}
 }
 
+var editorCategories = [...]string{"", "streamer", "common", "style"}
+
+func entryMatchesQuery(entry LocalEntry, query string) bool {
+	return query == "" || strings.Contains(strings.ToLower(entry.Name), query) || strings.Contains(strings.ToLower(entry.Intro), query)
+}
+
 func (e *editorState) filterEditorEntries() {
-	category := [...]string{"", "streamer", "common", "style"}[e.category]
+	category := editorCategories[e.category]
 	query := strings.ToLower(strings.TrimSpace(e.query))
 	e.selected, e.visible = -1, e.visible[:0]
 	for i, entry := range e.library.Entries {
 		if category != "" && category != entry.Category {
 			continue
 		}
-		if query != "" && !strings.Contains(strings.ToLower(entry.Name), query) && !strings.Contains(strings.ToLower(entry.Intro), query) {
+		if !entryMatchesQuery(entry, query) {
 			continue
 		}
 		if e.document != nil && e.document.entry.ID == entry.ID {
