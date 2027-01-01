@@ -36,7 +36,7 @@ type LearningSummary struct {
 	Duplicates int `json:"duplicates"`
 }
 
-// Only the preview is exposed to the WebView. A round owns immutable inputs
+// Only the preview is exposed to the UI. A round owns immutable inputs
 // so retries and later sources can never change an earlier decision.
 type mergeState struct {
 	includeLocal     bool

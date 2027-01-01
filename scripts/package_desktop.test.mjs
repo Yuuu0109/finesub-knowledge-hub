@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs, { cp, mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isInstallerArtifact, pruneDesktopPackages, stageDesktopRelease } from "./package_desktop.mjs";
+import { isInstallerArtifact, pruneDesktopPackages, stageDesktopRelease, verifyPortableExecutable } from "./package_desktop.mjs";
 
 test("identifies Windows and Linux installer artifacts", () => {
   assert.equal(isInstallerArtifact("finesub-review-setup-0.4.1-amd64.exe"), true);
@@ -71,9 +71,8 @@ async function fixture(t, version = "0.10.0") {
   const root = await mkdtemp(join(tmpdir(), "finesub-preview-test-"));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 4 }));
   const source = join(root, "build");
-  for (const dir of [source, join(root, "desktop"), join(root, "frontend")]) await mkdir(dir);
+  for (const dir of [source, join(root, "desktop")]) await mkdir(dir);
   await writeFile(join(root, "desktop/mygo.json"), JSON.stringify({ version }));
-  await writeFile(join(root, "frontend/package.json"), JSON.stringify({ version }));
   await writeFile(join(root, "CHANGELOG.md"), "## " + version + " — test\nrelease notes\n");
   return { root, source, version, output: join(root, "output") };
 }
@@ -85,10 +84,23 @@ function previewBytes(version, marker) {
   data.write("PE\0\0", 128);
   data.writeUInt16LE(0x8664, 132);
   data.writeUInt16LE(0x20b, 152);
-  data.write("assets/index-" + marker, 256);
+  data.writeUInt16LE(2, 128 + 24 + 68);
+  data.write("main.(*nativeApp).view-" + marker, 256);
   data.write("ProductVersion\0" + version + "\0", 512, "utf16le");
   return data;
 }
+
+test("portable build needs a native window and no stale embedded application", () => {
+  const exe = previewBytes("0.5.0", "native");
+  verifyPortableExecutable(exe);
+  exe.writeUInt16LE(3, 128 + 24 + 68);
+  assert.throws(() => verifyPortableExecutable(exe), /Windows GUI/);
+  exe.writeUInt16LE(2, 128 + 24 + 68);
+  exe.write("assets/index-", 768);
+  assert.throws(() => verifyPortableExecutable(exe), /Vite/);
+  exe.fill(0, 256, 300);
+  assert.throws(() => verifyPortableExecutable(exe), /native window/);
+});
 
 test("preview updates in place and removes only verified prior previews after success", async t => {
   const { root, source, version, output } = await fixture(t);

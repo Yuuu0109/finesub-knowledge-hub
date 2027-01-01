@@ -1,0 +1,364 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type ingestBatch struct {
+	page                   int
+	batches                []object
+	active, preview        object
+	upload, paused         bool
+	name, category, source string
+	files                  ingestFiles
+	chosen                 map[string]bool
+}
+
+func (b *ingestBatch) eligible() ([]string, bool) {
+	var ids []string
+	blocked := false
+	items := rows(b.active, "items")
+	for _, item := range items {
+		if yes(item, "grouped") && str(item, "error") != "" {
+			blocked = true
+		}
+	}
+	for _, item := range items {
+		if str(item, "error") == "" && str(item, "classification") != "duplicate" && !(blocked && yes(item, "grouped")) {
+			ids = append(ids, str(item, "id"))
+		}
+	}
+	return ids, blocked
+}
+
+func (b *ingestBatch) toggleGroup(on bool) {
+	for _, item := range rows(b.active, "items") {
+		if !yes(item, "grouped") || str(item, "classification") == "duplicate" || str(item, "error") != "" {
+			continue
+		}
+		id := str(item, "id")
+		if on {
+			b.chosen[id] = true
+		} else {
+			delete(b.chosen, id)
+		}
+	}
+}
+
+func (a *nativeApp) loadImportPage(n int, id string) {
+	b := &a.ingest.batch
+	var list []object
+	a.get("/imports?page="+strconv.Itoa(n), &list, func() {
+		b.page, b.batches = n, list
+		if id != "" {
+			a.openImport(id)
+		} else {
+			b.active = nil
+			a.param = ""
+		}
+	})
+}
+
+func (a *nativeApp) openImport(id string) {
+	b := &a.ingest.batch
+	api := a.api
+	var data object
+	a.task("正在读取批次", func() error {
+		return api.call("GET", "/imports/"+url.PathEscape(id), nil, &data)
+	}, func(err error) {
+		if err != nil {
+			b.paused = true
+			a.fail(err)
+			return
+		}
+		b.paused = false
+		reset := str(b.active, "id") != id || str(b.active, "status") != str(data, "status")
+		a.param = id
+		b.active = data
+		for i, item := range b.batches {
+			if str(item, "id") == id {
+				b.batches[i] = data
+			}
+		}
+		if reset {
+			b.chosen = map[string]bool{}
+			ids, _ := b.eligible()
+			for _, itemID := range ids {
+				b.chosen[itemID] = true
+			}
+		}
+	})
+}
+
+func (a *nativeApp) ingestImportFiles(paths []string) {
+	var f ingestFiles
+	a.run("正在读取文件", func() error {
+		var err error
+		f, err = readImportUpload(paths)
+		return err
+	}, func() {
+		b := &a.ingest.batch
+		b.files = f
+		if b.name == "" {
+			if len(f.files) == 1 {
+				name := filepath.Base(f.files[0].Name)
+				b.name = strings.TrimSuffix(name, filepath.Ext(name))
+			} else {
+				b.name = "知识库导入 · " + time.Now().Format("2006-01-02")
+			}
+		}
+	})
+}
+
+func (a *nativeApp) viewImportUpload(c *ui.Context) {
+	b := &a.ingest.batch
+	page(c, func() {
+		card(c, func() {
+			heading(c, "导入待审核知识")
+			ui.TextInput(c, &b.name).Label("批次名称").Placeholder("批次名称")
+			zone := ui.Column(c).Gap(10).Padding(14).Radius(10).Border(1, c.Theme().Border)
+			if files := zone.DroppedFiles(); len(files) > 0 && a.busy == "" {
+				a.ingestImportFiles(files)
+			}
+			if zone.FileDragOver() {
+				zone.Border(2, c.Theme().Accent)
+			}
+			zone.Children(func() {
+				muted(c, "拖入 ZIP、Markdown 或 JSONL，每批最多 200 个文件、30 MB")
+				bar(c, func() {
+					if action(c, "选择文件") {
+						a.pickIngestFiles("选择批次文件", false, true, contributionExt, nil)
+					}
+					if action(c, "选择目录") {
+						a.pickIngestFiles("选择批次目录", true, true, nil, nil)
+					}
+					muted(c, b.files.description())
+				})
+				if len(b.files.files) > 1 {
+					ui.List(c, nil, len(b.files.files), func(i int) { muted(c, b.files.files[i].Name) }).MaxHeight(124).Gap(4)
+				}
+			})
+			bar(c, func() { muted(c, "单独 Markdown 文件所属分类"); ingestCategory(c, &b.category, true) })
+			ui.TextArea(c, &b.source).Label("来源与备注").Placeholder("来源与备注").Height(84)
+			bar(c, func() {
+				ui.Button(c, "取消").OnClick(func() { b.upload = false; b.files = ingestFiles{} })
+				ui.PrimaryButton(c, "上传并预检").Disabled(len(b.files.files) == 0 || strings.TrimSpace(b.name) == "").OnClick(func() {
+					form := uploadForm{Files: b.files.files, Fields: map[string]string{"name": b.name, "source": b.source, "category": b.category}}
+					var result object
+					a.post("/imports", form, &result, func() {
+						*b = ingestBatch{}
+						a.toast("文件已上传，正在执行预检")
+						a.loadImportPage(1, str(result, "id"))
+					})
+				})
+			})
+		})
+	})
+}
+
+func (a *nativeApp) downloadImport(asset object) {
+	api, svc := a.api, a.svc
+	id, digest := str(asset, "id"), str(asset, "digest")
+	var data []byte
+	var name string
+	a.run("正在下载原始文件", func() error {
+		var err error
+		data, name, err = api.download("/assets/" + url.PathEscape(id) + "/download")
+		if err != nil {
+			return err
+		}
+		if digest != "" && !strings.EqualFold(sha256Hex(data), digest) {
+			return errors.New("原始文件校验失败，未保存")
+		}
+		return nil
+	}, func() {
+		path, err := svc.SaveDownload(name, data)
+		if err != nil {
+			a.fail(err)
+		} else if path != "" {
+			a.toast("已保存到 " + path)
+		}
+	})
+}
+
+func (a *nativeApp) viewImports(c *ui.Context) {
+	b := &a.ingest.batch
+	if b.upload {
+		a.viewImportUpload(c)
+		return
+	}
+	if b.preview != nil {
+		bar(c, func() {
+			ui.Text(c, str(b.preview, "path")).Grow(1).Bold()
+			if action(c, "返回批次") {
+				b.preview = nil
+			}
+		})
+		if b.preview != nil {
+			lines := ingestStrings(b.preview["diff"])
+			ui.List(c, nil, len(lines), func(i int) {
+				line := lines[i]
+				t := ui.Text(c, line).Selectable()
+				if strings.HasPrefix(line, "+") {
+					t.TextColor(ui.RGB(23, 112, 76))
+				} else if strings.HasPrefix(line, "-") {
+					t.TextColor(ui.RGB(177, 65, 50))
+				}
+			}).Grow(1).Gap(4)
+			if len(lines) == 0 {
+				muted(c, "与基础版本相同")
+			}
+		}
+		return
+	}
+	bar(c, func() {
+		if primary(c, "上传待审核知识") {
+			b.upload = true
+			b.category = "common"
+		}
+		if action(c, "刷新") {
+			a.loadImportPage(max(1, b.page), str(b.active, "id"))
+		}
+		ui.Spacer(c)
+		ingestPager(c, b.page, len(b.batches) == 30, func(n int) { a.loadImportPage(n, "") })
+	})
+	ui.Row(c).Grow(1).Gap(14).AlignItems(ui.Stretch).Children(func() {
+		ui.Scroll(c).Width(180).Gap(8).Children(func() {
+			if len(b.batches) == 0 {
+				muted(c, "暂无导入批次")
+			}
+			for _, entry := range b.batches {
+				id := str(entry, "id")
+				btn := ui.Button(c.Key(id), "").Padding(10).Justify(ui.Start)
+				if id == str(b.active, "id") {
+					btn.Border(1, c.Theme().Accent)
+				}
+				btn.Children(func() {
+					ui.Column(c).Grow(1).Gap(5).Children(func() {
+						ui.Text(c, str(entry, "name")).MaxLines(2).Bold()
+						muted(c, label(str(entry, "status")))
+					})
+				}).OnClick(func() { a.openImport(id) })
+			}
+		})
+		ui.Scroll(c.Key(str(b.active, "id"))).Grow(1).Gap(12).Children(func() {
+			if b.active == nil {
+				muted(c, "选择一个导入批次")
+				return
+			}
+			card(c, func() { a.viewImportDetail(c) })
+		})
+	})
+}
+
+func (a *nativeApp) viewImportDetail(c *ui.Context) {
+	b := &a.ingest.batch
+	data := b.active
+	id, status := str(data, "id"), str(data, "status")
+	ingestCardTitle(c, str(data, "name")+" · "+label(status), str(data, "source"))
+	switch status {
+	case "confirmed":
+		bar(c, func() {
+			if action(c, "查看词条") {
+				a.goTo("entries", "", "batch_id="+url.QueryEscape(id))
+			}
+			if primary(c, "去发布") {
+				a.goTo("releases")
+			}
+		})
+	case "queued", "processing":
+		if b.paused {
+			muted(c, "状态读取失败，点击刷新继续。")
+		} else {
+			muted(c, "正在执行导入预检")
+		}
+	case "failed":
+		job := obj(data, "job")
+		paragraph(c, str(job, "error"))
+		if str(job, "id") != "" && action(c, "重试导入") {
+			a.post("/jobs/"+url.PathEscape(str(job, "id"))+"/retry", nil, nil, func() { a.openImport(id) })
+		}
+	}
+	ingestMessages(c, data)
+	items := rows(data, "items")
+	counts := map[string]int{}
+	for _, item := range items {
+		counts[str(item, "classification")]++
+	}
+	var summary []string
+	for _, kind := range []string{"new", "changed", "duplicate", "invalid", "renamed", "deleted"} {
+		if counts[kind] > 0 {
+			summary = append(summary, fmt.Sprintf("%s %d", label(kind), counts[kind]))
+		}
+	}
+	if len(summary) > 0 {
+		muted(c, strings.Join(summary, "  ·  "))
+	}
+	ids, blocked := b.eligible()
+	if status == "preview" {
+		if len(items) == 0 {
+			muted(c, "没有可导入的知识正文")
+		}
+		if blocked {
+			paragraph(c, "关联变更组校验失败，请修正后重新上传。")
+		}
+		if len(ids) > 0 {
+			ingestToggleAll(c, fmt.Sprintf("全选有效项 · 已选 %d", len(b.chosen)), b.chosen, ids)
+			bar(c, func() {
+				confirm := func(direct bool) {
+					var selected []string
+					for _, itemID := range ids {
+						if b.chosen[itemID] {
+							selected = append(selected, itemID)
+						}
+					}
+					a.ingestCommit("/imports/"+url.PathEscape(id)+"/confirm", "item_ids", selected, direct, func() { b.active = nil; a.openImport(id) })
+				}
+				ui.Button(c, "导入待审").Disabled(len(b.chosen) == 0).OnClick(func() { confirm(false) })
+				ui.PrimaryButton(c, "直接通过入库").Disabled(len(b.chosen) == 0).OnClick(func() { confirm(true) })
+			})
+		}
+	}
+	if len(items) > 0 {
+		ui.List(c, nil, len(items), func(i int) {
+			item := items[i]
+			itemID := str(item, "id")
+			bar(c, func() {
+				if status == "preview" {
+					disabled := str(item, "error") != "" || str(item, "classification") == "duplicate" || blocked && yes(item, "grouped")
+					if ingestCheck(c, b.chosen, itemID, label(str(item, "classification")), disabled) && yes(item, "grouped") {
+						b.toggleGroup(b.chosen[itemID])
+					}
+				} else {
+					muted(c, label(str(item, "classification")))
+				}
+				ui.Text(c, str(item, "path")).Grow(1)
+				if action(c, "预览") {
+					var preview object
+					a.get("/import-items/"+url.PathEscape(itemID), &preview, func() { b.preview = preview })
+				}
+			})
+			if yes(item, "grouped") {
+				muted(c, "关联变更组")
+			}
+			ingestMessages(c, item)
+		}).MaxHeight(400).Gap(12)
+	}
+	if assets := rows(data, "assets"); len(assets) > 0 {
+		ui.Text(c, "原始上传文件").Bold()
+		for _, asset := range assets {
+			bar(c, func() {
+				ui.Text(c, str(asset, "filename")).Grow(1)
+				ui.Button(c, "下载").OnClick(func() { a.downloadImport(asset) })
+			})
+		}
+	}
+}

@@ -20,8 +20,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/egoist/mygo"
 )
 
 const mergeSystemInstructions = `你是 FineSub 知识库语义汇总助手。
@@ -136,12 +134,8 @@ type LLMTestResult struct {
 	CLIPath string `json:"cliPath,omitempty"`
 }
 
-var MergeProgress = mygo.NewEvent[MergeRunnerState]("desktop-merge-progress")
-
-// mergeRunnerBroadcast can be swapped in unit tests to avoid needing a live MyGo runtime.
-var mergeRunnerBroadcast = func(state MergeRunnerState) {
-	MergeProgress.Broadcast(state)
-}
+// The native workbench reads the last state from the runner. Tests can observe updates.
+var mergeRunnerBroadcast = func(MergeRunnerState) {}
 
 type mergeScope struct {
 	origin, teamID, userID string

@@ -8,7 +8,7 @@
  *   3. the Ed25519 signature of the archive's SHA-256 verifies against the
  *      public key in mygo.json — the key compiled into the app;
  *   4. a tampered archive does not verify;
- *   5. the portable executable is a Windows x64 PE that embeds the frontend;
+ *   5. the portable executable is a Windows x64 GUI application with a native MyGo window;
  *   6. SHA256SUMS lists the artifacts, with the right digests.
  *
  * Usage: node scripts/verify_desktop.mjs [folder] [--portable-only] [--allow-previous-version]
@@ -79,7 +79,7 @@ assert.ok(!verify(null, tamperedDigest, key, signature), "A tampered archive sti
 // 5. The portable executable itself.
 const exeName = legacy ? "FineSub Review.exe" : "FineSub Knowledge Hub.exe";
 const exe = await readFile(join(folder, exeName));
-verifyPortableExecutable(exe);
+verifyPortableExecutable(exe, { legacy });
 
 // MyGo swaps files by name, then relaunches the original path. Check the
 // actual signed bytes, including the portable names GitHub gives downloads.
@@ -150,7 +150,7 @@ if (portableOnly) {
 }
 console.log(`verified ${manifest.version} from ${folder}`);
 console.log(`  archive   ${archiveName} (${(archive.length / 1048576).toFixed(1)} MiB, signature ok)`);
-console.log(`  portable  ${exeName} (${(exe.length / 1048576).toFixed(1)} MiB, Windows x64 PE, frontend embedded)`);
+console.log(`  portable  ${exeName} (${(exe.length / 1048576).toFixed(1)} MiB, Windows x64 GUI, ${legacy ? "legacy" : "native MyGo UI"})`);
 console.log(`  checksums ${listed.size} entries in SHA256SUMS`);
 console.log(`  files     ${artifacts.join(", ")}`);
 

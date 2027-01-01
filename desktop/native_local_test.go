@@ -1,0 +1,290 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func localUIFixture(t *testing.T) *nativeApp {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("APPDATA", root)
+	oldConfig, oldSlots, oldSource := localConfigDir, nonokaSlotsDirOv, pendingSource
+	localConfigDir, nonokaSlotsDirOv, pendingSource = filepath.Join(root, "client"), filepath.Join(root, "slots"), nil
+	t.Cleanup(func() { localConfigDir, nonokaSlotsDirOv, pendingSource = oldConfig, oldSlots, oldSource })
+	return &nativeApp{svc: &shellService{}, route: "local"}
+}
+
+func localClick(t *testing.T, tt *ui.Tester, title string) {
+	t.Helper()
+	if err := tt.Click(title); err != nil {
+		t.Fatalf("%s failed: %v; rendered %q", title, err, tt.Texts())
+	}
+}
+
+func TestNativeLocalHomeAndPreviews(t *testing.T) {
+	a := localUIFixture(t)
+	a.enterLocal()
+	tt := ui.NewTester(a.view, 900, 640)
+	if !tt.HasText("未找到本机知识库") || !tt.HasText("选择文件夹") {
+		t.Fatal(tt.Texts())
+	}
+	localClick(t, tt, "合并知识库")
+	if a.local.panel != localMergePanel || !tt.HasText("选择并预览") || a.local.merge.base != originDB {
+		t.Fatal(tt.Texts())
+	}
+	tt.ClickAt(12, 20)
+	if a.local.panel == "" {
+		t.Fatal("backdrop closed dialog")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if a.local.panel != "" {
+		t.Fatalf("Escape left panel %q", a.local.panel)
+	}
+	localClick(t, tt, "更多")
+	tt.ChooseMenuItem("替换知识库")
+	if a.local.panel != localReplacePanel || a.local.merge.merge || a.local.merge.base != "" {
+		t.Fatal(tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	a.openTeamMerge(NonokaPackageInput{ReleaseID: "test", ReleaseName: "测试版本"})
+	tt.Frame()
+	if !a.local.merge.includeLocal || !tt.HasText("预览合并") || a.local.merge.base != originLive {
+		t.Fatal(tt.Texts())
+	}
+}
+
+func TestNativeLocalConfigSecrets(t *testing.T) {
+	a := localUIFixture(t)
+	f := &a.local.config
+	a.local.panel = localConfigPanel
+	f.set(LocalLLMConfigView{Provider: "openai_compat", APIKeyProvider: "openai_compat", HasAPIKey: true, APIKeyMask: "掩码", Timeout: 180})
+	f.input.APIKey = "draft-only"
+	tt := ui.NewTester(a.view, 1280, 860)
+	if !f.hasSavedKey() || !tt.HasText("清除已保存的 API Key") {
+		t.Fatal(tt.Texts())
+	}
+	localClick(t, tt, "模型接口地址")
+	tt.Type("https://example.test")
+	if f.hasSavedKey() || f.input.APIKey != "" || tt.HasText("清除已保存的 API Key") {
+		t.Fatal("endpoint inherited old credentials")
+	}
+	f.input.APIKey = "fresh"
+	f.input.Model = "manual"
+	f.changeProvider("agy")
+	if f.input.APIKey != "" || f.drafts["openai_compat"].APIKey != "" {
+		t.Fatal("provider inherited credentials")
+	}
+	f.changeProvider("openai_compat")
+	if f.input.Model != "manual" || f.input.APIKey != "" {
+		t.Fatal("provider draft restore failed")
+	}
+	f.timeout = "901"
+	a.runLocalConfig(true)
+	if !a.problem {
+		t.Fatal("invalid timeout accepted")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if f.loaded || f.input.APIKey != "" || len(f.drafts) != 0 {
+		t.Fatal("closing left a draft")
+	}
+}
+
+func TestNativeLocalCopySelection(t *testing.T) {
+	var f localStorageForm
+	f.set(NonokaStorageView{Slots: []NonokaStorageItem{
+		{Name: "a", Label: "同名", Active: true},
+		{Name: "b", Label: "同名", Revision: "r2", CanDelete: true, CanClean: true, Bytes: 2048},
+		{Name: "c", Label: "同名", Revision: "r3", CanDelete: true, Modified: true, Previous: true, Bytes: 4096},
+		{Name: "personal", Label: "个人库"},
+		{Name: "missing", Label: "未知", Incomplete: true},
+	}})
+	f.order = "按占用从大到小"
+	if f.ordered()[0].display != "同名（3）" {
+		t.Fatal(f.ordered()[0])
+	}
+	for i := range f.slots {
+		f.slots[i].selected = true
+	}
+	req, body := localCleanupPlan(f.selection(true), true)
+	if !req.Quick || len(req.Items) != 1 || req.Items[0].Revision != "r2" || !strings.Contains(body, "同名（2）") {
+		t.Fatal(req, body)
+	}
+	req, body = localCleanupPlan(f.selection(false), false)
+	if req.Quick || len(req.Items) != 2 || req.Items[1].Revision != "r3" || !strings.Contains(body, "无法恢复") || !strings.Contains(body, "无法切回上一个") {
+		t.Fatal(req, body)
+	}
+}
+
+func TestNativeLocalModelPickerAndManualInput(t *testing.T) {
+	a := localUIFixture(t)
+	a.enterLocal()
+	tt := ui.NewTester(a.view, 900, 640)
+	localClick(t, tt, "本机配置")
+	f := &a.local.config
+	f.models = []LLMModelOption{{ID: "first"}, {ID: "second", Name: "中文别名"}}
+	tt.Frame()
+	localClick(t, tt, "选择模型")
+	localClick(t, tt, "second · 中文别名")
+	if f.input.Model != "second" {
+		t.Fatal("picker stored display text instead of model ID", f.input.Model)
+	}
+	localClick(t, tt, "保存配置")
+	tt.Key(0, ui.KeyEscape)
+	localClick(t, tt, "本机配置")
+	if f.input.Model != "second" {
+		t.Fatal("saved model was not restored")
+	}
+	localClick(t, tt, "输入模型名称")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("manual")
+	if f.input.Model != "manual" {
+		t.Fatal("manual input lost", f.input.Model)
+	}
+}
+
+func TestNativeLocalSwitchAndRename(t *testing.T) {
+	a := localUIFixture(t)
+	work, slots := installCleanupCopies(t)
+	nonokaSlotsDirOv = slots
+	if err := saveLocalConfigLocked(LocalConfig{NonokaDir: work}); err != nil {
+		t.Fatal(err)
+	}
+	a.enterLocal()
+	tt := ui.NewTester(a.view, 1280, 860)
+	localClick(t, tt, "切换到 个人知识库")
+	if a.local.status.Active != "personal" || a.local.status.Previous != "team-b" {
+		t.Fatal(a.local.status, a.message)
+	}
+	localClick(t, tt, localStoragePanel)
+	localClick(t, tt, "重命名 个人知识库")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("测试个人库")
+	localClick(t, tt, "保存")
+	tt.Key(0, ui.KeyEscape)
+	localClick(t, tt, "刷新本地知识库")
+	if a.local.status.ActiveLabel != "测试个人库" || a.local.status.Active != "personal" {
+		t.Fatal(a.local.status, a.message)
+	}
+}
+
+func TestNativeLocalCopyRemovalThroughDialog(t *testing.T) {
+	a := localUIFixture(t)
+	work, slots := installCleanupCopies(t)
+	nonokaSlotsDirOv = slots
+	if err := saveLocalConfigLocked(LocalConfig{NonokaDir: work}); err != nil {
+		t.Fatal(err)
+	}
+	a.enterLocal()
+	if a.local.status.Active != "team-b" {
+		t.Fatal(a.local.status)
+	}
+	tt := ui.NewTester(a.view, 1280, 860)
+	localClick(t, tt, localStoragePanel)
+	localClick(t, tt, "一键清理")
+	if a.dialog.yes == nil || !strings.Contains(a.dialog.body, "无法切回上一个") {
+		t.Fatal("missing previous-library warning", a.dialog.body)
+	}
+	localClick(t, tt, "取消")
+	if len(a.local.status.Slots) != 3 {
+		t.Fatal("cancel removed data")
+	}
+	localClick(t, tt, "一键清理")
+	localClick(t, tt, "确认")
+	if len(a.local.status.Slots) != 2 || a.local.status.Previous != "" || a.local.status.Active != "team-b" {
+		t.Fatalf("%+v / %s", a.local.status, a.message)
+	}
+	if _, err := os.Stat(filepath.Join(slots, "team-a")); !os.IsNotExist(err) {
+		t.Fatal("inactive copy survived", err)
+	}
+	if _, err := os.Stat(filepath.Join(slots, "personal", "live", "knowledge.sqlite")); err != nil {
+		t.Fatal("personal library affected", err)
+	}
+}
+
+func TestNativeLocalExtractOnlyPassesChosenArchive(t *testing.T) {
+	a := localUIFixture(t)
+	calls := 0
+	for i := 0; i < 2; i++ {
+		a.openLocalExtract(func(data []byte) {
+			if string(data) != "safe" {
+				t.Fatal("wrong bytes")
+			}
+			calls++
+		})
+		pkg := nonokaSourcePackage{summary: NonokaSourceSummary{ID: "test", Exported: 1, Bytes: 4}, raw: []byte("safe")}
+		pendingSource = &pkg
+		a.local.extract.summary = &pkg.summary
+		tt := ui.NewTester(a.view, 900, 640)
+		if i == 0 {
+			tt.Key(0, ui.KeyEscape)
+		} else {
+			localClick(t, tt, "用于汇总")
+		}
+		if calls != i || pendingSource != nil || a.local.panel != "" {
+			t.Fatal("draft transfer or disposal failed", calls, a.local.panel)
+		}
+	}
+}
+
+func TestNativeLocalConflictDecisions(t *testing.T) {
+	a := localUIFixture(t)
+	a.openLocalMerge(true, nil)
+	p := &localKnowledgePlan{preview: LocalKnowledgePreview{ID: "one", Base: "基础", Source: "来源", PreservesHistory: true, ModelEligible: 1, Conflicts: []string{"a", "b"}}, conflicts: map[string]LocalConflict{
+		"a": {Base: sourceDocument{Body: "原文"}, Incoming: sourceDocument{Body: "新文"}, Suggested: &sourceDocument{Body: "建议"}},
+		"b": {Base: sourceDocument{Body: "原文二"}, Incoming: sourceDocument{Body: "新文二"}},
+	}}
+	a.svc.localPlan = p
+	a.loadLocalPreview("预览", func() (*LocalKnowledgePreview, error) { return &p.preview, nil })
+	f := &a.local.merge
+	tt := ui.NewTester(a.view, 1280, 860)
+	if !f.canUseModel() || f.selected != "a" {
+		t.Fatal(tt.Texts())
+	}
+	localClick(t, tt, "采用建议")
+	if f.canUseModel() || f.choices["a"] != "suggested" {
+		t.Fatal("model action ignored user choice")
+	}
+	localClick(t, tt, "下一个待选")
+	localClick(t, tt, "保留基础库")
+	if remaining, _ := f.remaining(); remaining != 0 || f.choices["b"] != "base" {
+		t.Fatal("lost conflict decision")
+	}
+	localClick(t, tt, "另存完整库")
+	if a.dialog.yes == nil || !strings.Contains(a.dialog.body, "历史和私人内容") {
+		t.Fatal("missing private content warning")
+	}
+	localClick(t, tt, "取消")
+	a.loadLocalPreview("取消追加", func() (*LocalKnowledgePreview, error) { return nil, nil })
+	if f.plan != &p.preview || len(f.choices) != 2 {
+		t.Fatal("cancellation invalidated preview")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if a.svc.localPlan != nil {
+		t.Fatal("closed preview still active")
+	}
+}
+
+func TestNativeLocalArchivePrivateExport(t *testing.T) {
+	a := localUIFixture(t)
+	archived := LearningArchive{Source: "测试来源库", Archived: 21, Duplicates: 3}
+	a.local.panel = localArchivePanel
+	a.local.archive = localArchiveForm{current: &archived, details: ArchivePage{Total: 21, Items: []ArchiveDetail{{Kind: "学习记录", Reason: "未匹配", Value: "私有"}}}}
+	tt := ui.NewTester(a.view, 1280, 860)
+	if !tt.HasText("第 1 / 2 页") || !tt.HasText("私有") {
+		t.Fatal(tt.Texts())
+	}
+	localClick(t, tt, "另存来源 SQLite")
+	if a.dialog.yes == nil || !strings.Contains(a.dialog.body, "私人内容") {
+		t.Fatal("missing export warning")
+	}
+	localClick(t, tt, "取消")
+	localClick(t, tt, "返回列表")
+	if a.local.archive.current != nil {
+		t.Fatal("archive details left open")
+	}
+}

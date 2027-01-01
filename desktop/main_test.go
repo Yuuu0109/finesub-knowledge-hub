@@ -112,7 +112,10 @@ func TestOpenExternalRefusesNonWebSchemes(t *testing.T) {
 // the two options below are what the page's own title bar relies on, and a
 // change to either breaks dragging or resizing without any test noticing.
 func TestWindowIsFramelessButKeepsItsEdges(t *testing.T) {
-	opts := windowOptions()
+	opts := windowOptions(&nativeApp{})
+	if opts.Content == nil || opts.URL != "" {
+		t.Fatal("expected native UI content without a page URL")
+	}
 
 	if opts.Frameless {
 		t.Error("the window is frameless, which drops its top resizing edge on Windows")
@@ -130,37 +133,6 @@ func TestWindowIsFramelessButKeepsItsEdges(t *testing.T) {
 	// The page fills the window, so the page must keep the resize limits.
 	if opts.MinWidth <= 0 || opts.MinHeight <= 0 {
 		t.Errorf("MinWidth/MinHeight = %d/%d, want both above zero", opts.MinWidth, opts.MinHeight)
-	}
-}
-
-// The frontend must be served with the app's policy, and that policy must
-// still let the app's own bundle and styles through.
-func TestFrontendServesSecurityHeaders(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><title>t</title>"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	files := mygo.FileServer(os.DirFS(dir))
-	recorder := httptest.NewRecorder()
-	withSecurityHeaders(files).ServeHTTP(recorder, httptest.NewRequest("GET", "/", nil))
-
-	if got := recorder.Header().Get("Content-Security-Policy"); got != contentSecurityPolicy {
-		t.Fatalf("Content-Security-Policy = %q, want %q", got, contentSecurityPolicy)
-	}
-	if got := recorder.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Fatalf("X-Content-Type-Options = %q", got)
-	}
-	// The policy must not block the app's own script and styles.
-	for _, directive := range []string{"script-src 'self'", "style-src 'self'",
-		"connect-src 'self'", "object-src 'none'", "base-uri 'self'"} {
-		if !strings.Contains(contentSecurityPolicy, directive) {
-			t.Errorf("policy lacks %q", directive)
-		}
-	}
-	// The bridge is window.chrome.webview.postMessage, which is not a network
-	// fetch, so the policy needs no ipc: origin.
-	if strings.Contains(contentSecurityPolicy, "ipc:") {
-		t.Error("policy allows an ipc: origin, but the bridge does not use one")
 	}
 }
 
@@ -337,10 +309,7 @@ func TestCheckUpdateFailureClearsPending(t *testing.T) {
 	}
 }
 
-// A check that finds nothing newer must return nil, not a zero UpdateInfo: the
-// page reads the answer as an object, and a zero struct is a truthy object in
-// JavaScript, so it would offer "新版本 " with an empty version number and a
-// download button instead of saying the app is up to date.
+// A non-nil UpdateInfo enables the download button.
 func TestCheckUpdateReturnsNilWhenUpToDate(t *testing.T) {
 	resetUpdateState(t)
 	updateCacheDir = t.TempDir()
@@ -723,31 +692,6 @@ func resetUpdateState(t *testing.T) {
 		updateMu.Unlock()
 	})
 }
-
-func TestAllowedNavigation(t *testing.T) {
-	for _, url := range []string{
-		"mygo://localhost/",
-		"http://mygo.localhost/",
-		"http://localhost:5173/",
-		"http://127.0.0.1:5173/#/review",
-		"about:blank",
-	} {
-		if !allowedNavigation(url) {
-			t.Errorf("allowedNavigation(%q) = false, want true", url)
-		}
-	}
-	for _, url := range []string{
-		"https://example.com/",
-		"http://example.com/phish",
-		"file:///C:/Windows/System32/calc.exe",
-		"javascript:alert(1)",
-	} {
-		if allowedNavigation(url) {
-			t.Errorf("allowedNavigation(%q) = true, want false", url)
-		}
-	}
-}
-
 
 func TestUpgradeInvalidatesPreviousBuildCache(t *testing.T) {
 	resetUpdateState(t)

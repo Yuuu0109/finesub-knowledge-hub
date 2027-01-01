@@ -1,6 +1,6 @@
 # FineSub Knowledge Hub
 
-FineSub 知识库中心，供字幕组配置、整理和共享翻译知识。Windows 桌面端从「我的知识库」开始，可以离线提取、合并和切换 Nonoka 知识库。登录后可在同一客户端使用团队知识库。云端提供 API 和后台任务，界面随桌面程序发布。
+FineSub 知识库中心，供字幕组配置、整理和共享翻译知识。Windows 桌面端由 MyGo 原生绘制，从「我的知识库」开始，可以离线提取、合并和切换 Nonoka 知识库。登录后可在同一客户端使用团队知识库。云端提供 API 和后台任务，界面随桌面程序发布。
 
 | 目标 | 入口 |
 | --- | --- |
@@ -9,7 +9,7 @@ FineSub 知识库中心，供字幕组配置、整理和共享翻译知识。Win
 | 导出可分享资料、在本机融合团队包 | [命令行与格式兼容](scripts/COMPATIBILITY.md) |
 | 试用独立 FineSub 0.10 的原生签名快照 | [同步与冲突处理](TEAM_REVIEW.md#原生签名快照与隐私) |
 
-原项目名为 FineSub Review。Windows 桌面端首次启动时会[自动迁移旧目录](DESKTOP.md#050-改名与升级兼容)，保留已保存的库、会话和草稿。桌面更新与服务端部署分开进行。
+原项目名为 FineSub Review。Windows 桌面端首次启动时会[自动迁移旧目录](DESKTOP.md#050-改名与升级兼容)，保留已保存的库和会话。未提交的旧版草稿需要[单独交接](DESKTOP.md#编辑与旧稿交接)。桌面更新与服务端部署分开进行。
 
 **旧站升级前**，请备份数据库，并提醒成员提交或另存浏览器里的草稿。浏览器草稿不会自动转到桌面端。升级后原网页入口和书签将返回 404，客户端继续使用原地址下的 `/api` 接口。
 
@@ -165,7 +165,7 @@ curl -fsS https://公网IP/api/health
 
 配置依据：[Caddy 默认 SNI](https://caddyserver.com/docs/caddyfile/options#default-sni)。
 
-来源文档：[Vue](https://vuejs.org/guide/quick-start.html)、[FastAPI 上传](https://fastapi.tiangolo.com/tutorial/request-files/)、[SQLAlchemy](https://docs.sqlalchemy.org/en/20/orm/quickstart.html)、[Docker Compose](https://docs.docker.com/compose/)、[Caddy 反向代理](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)。
+来源文档：[MyGo 原生界面](https://mygo.run/docs/ui)、[FastAPI 上传](https://fastapi.tiangolo.com/tutorial/request-files/)、[SQLAlchemy](https://docs.sqlalchemy.org/en/20/orm/quickstart.html)、[Docker Compose](https://docs.docker.com/compose/)、[Caddy 反向代理](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)。
 
 ## 数据、备份与恢复
 

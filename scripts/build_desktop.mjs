@@ -1,6 +1,6 @@
 // MyGo adds the contents of resources/windows-amd64 to the root of the
 // signed archive. Keep the separate portable download a single executable.
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { copyFile, mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
@@ -9,8 +9,6 @@ const env = { ...process.env };
 delete env.MYGO_UPDATER_PRIVATE_KEY;
 delete env.GH_TOKEN;
 const options = { cwd, env, stdio: 'inherit' };
-execSync('pnpm --dir ../frontend build', options);
-execFileSync(process.execPath, ['../scripts/embed_frontend.mjs'], options);
 
 const resources = join(cwd, 'resources/windows-amd64');
 await mkdir(resources, { recursive: true });

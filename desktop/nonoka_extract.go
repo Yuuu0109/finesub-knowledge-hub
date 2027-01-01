@@ -393,7 +393,7 @@ func chooseSource(origin, title string) (string, error) {
 	return paths[0], nil
 }
 
-// ExtractNonokaSource never accepts a filesystem path from the WebView.
+// ExtractNonokaSource never accepts a filesystem path from the UI.
 func (s *shellService) ExtractNonokaSource(origin string, includeLocal bool) (*NonokaSourceSummary, error) {
 	path, err := chooseSource(origin, "")
 	if err != nil || path == "" {

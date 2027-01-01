@@ -18,17 +18,16 @@ target/
 output/
 
 # Desktop shell (desktop/): build products and verification screenshots.
-# The 16 MB executable must never be committed; CI builds it from source.
+# CI builds the portable executable from source.
 desktop/*.exe
 desktop/resources/windows-amd64/*.exe
 desktop/*.png
 desktop/build/
 desktop/mygo-update.key
+desktop/.mygo/
 desktop/mygo.ts
-# The frontend copied in for embedding; .gitkeep stays so `go:embed all:ui`
-# compiles in a checkout that has no build.
-desktop/ui/*
-!desktop/ui/.gitkeep
-
+desktop/mygo_windows_amd64.syso
+# Ignore stale embedding output from earlier checkouts.
+desktop/ui/
 
 release-notes.txt

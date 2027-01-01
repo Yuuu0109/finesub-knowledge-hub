@@ -4,7 +4,7 @@
  * `mygo build` writes both the portable executable / updater archive and the
  * Windows NSIS installer (`*-setup-*.exe`, `install.ps1`) into
  * `desktop/build/windows-amd64/`. This script:
- *   - checks that `desktop/mygo.json` and `frontend/package.json` agree on version;
+ *   - checks that `desktop/mygo.json` and the Go executable agree on version;
  *   - confirms `CHANGELOG.md` has a section for the version;
  *   - stages only the portable executable and in-app updater assets into a clean
  *     `output/desktop-<version>/` folder, excluding installers and install scripts;
@@ -23,7 +23,7 @@ import { pathToFileURL } from "node:url";
 const exeName = "FineSub Knowledge Hub.exe";
 const sumsName = "SHA256SUMS";
 
-export function verifyPortableExecutable(exe) {
+export function verifyPortableExecutable(exe, { legacy = false } = {}) {
   assert.ok(exe.length >= 1024 * 1024, `${exeName} is only ${exe.length} bytes`);
   assert.equal(exe.subarray(0, 2).toString(), "MZ", `${exeName} is not a Windows executable`);
   const pe = exe.readUInt32LE(60);
@@ -32,23 +32,12 @@ export function verifyPortableExecutable(exe) {
   assert.equal(exe.readUInt16LE(pe + 4), 0x8664, `${exeName} is not Windows x64`);
   assert.equal(exe.readUInt16LE(pe + 24), 0x20b, `${exeName} is not PE32+`);
 
-  // The shell embeds its pages: it serves them itself through a mygo:// handler so
-  // it can attach the CSP, and a portable copy must carry them inside the binary.
-  //
-  // The markers must be strings only the frontend brings. "FineSub" is NOT one of
-  // them: it appears in main.go's appName const and in the window title, so it is
-  // present even in a build with no pages at all — a check on it would never fail,
-  // which is worse than no check. These two were verified against a build whose
-  // ui/ held only .gitkeep:
-  //   assets/  the directory Vite emits its output into
-  //   index-   Vite's content-hashed entry name, e.g. assets/index-B8OPzfxW.js
-  const frontendMarkers = ["assets/", "index-"];
-  const missing = frontendMarkers.filter((marker) => !exe.includes(Buffer.from(marker, "utf8")));
-  assert.equal(
-    missing.length,
-    0,
-    `${exeName} does not embed the frontend (missing ${missing.join(", ")}); run node scripts/embed_frontend.mjs before go build`,
-  );
+  assert.ok(pe + 94 <= exe.length, "Truncated PE optional header");
+  assert.equal(exe.readUInt16LE(pe + 24 + 68), 2, "Expected a Windows GUI executable");
+  if (legacy) return; // Only the separately verified 0.4.1 archive predates native UI.
+  // The Go symbol names are retained for tracebacks even with -s -w.
+  assert.ok(exe.includes(Buffer.from("main.(*nativeApp).view")), "Missing MyGo native window");
+  assert.ok(!exe.includes(Buffer.from("assets/index-")), "Unexpected embedded Vite entry");
 }
 
 export function isInstallerArtifact(name) {
@@ -124,11 +113,6 @@ export async function stageDesktopRelease({
   const version = config.version;
   if (!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(version)) {
     throw new Error("Invalid release version");
-  }
-
-  const pkg = JSON.parse(await readFile(join(root, "frontend/package.json"), "utf8"));
-  if (pkg.version !== version) {
-    throw new Error(`frontend/package.json is ${pkg.version} but desktop/mygo.json is ${version}`);
   }
 
   // mygo build reads the release notes from this section, so a missing one means
