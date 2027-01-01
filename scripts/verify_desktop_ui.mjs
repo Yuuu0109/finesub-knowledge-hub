@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { DEFAULT_SERVER as serverAddress } from '../frontend/src/server.ts';
 import { checkCompactActions, checkFieldSizes, checkNumericFont, controlStyle } from './ui_assertions.mjs';
 import { verifyStorageUI } from './verify_storage_ui.mjs';
-import { verifyEditorUI } from './verify_editor_ui.mjs';
+import { rawFont, verifyEditorUI, workspaceFonts } from './verify_editor_ui.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = resolve(import.meta.dirname, '..'), dist = join(root, 'frontend/dist');
@@ -255,6 +255,10 @@ try {
               '/api/quick/queue': { total: 0, risk: 0, count: 0, items: [] },
               '/api/dashboard': { total: 128, counts: { pending: 24, needs_changes: 6 }, pending_publish: 12, reviews: 86, recent_batches: [] },
               '/api/entries': { items: [entry], total: 1 },
+              '/api/entries/entry-1': {
+                entry: { ...entry, current_revision: entry.id, content: '# 木漏れ日\n\n树叶间洒落的阳光。' },
+                diff: ['+树叶间洒落的阳光。'],
+              },
             };
             if (path === '/api/entries' && window.scenario.holdEntries) await gate('finishEntries');
             if (path in data) { answer(200, 'OK', data[path]); return; }
@@ -953,7 +957,8 @@ try {
   assert.ok(await page.evaluate(() => !window.extractCalls.some(([method]) => method === 'shell.ReadNonokaSource')));
   checks.push('连接前可提取当前库和目录，取消、隐私选择、保存及关闭均不发出上传请求');
   checks.push(await verifyStorageUI(page, evidence));
-  checks.push(await verifyEditorUI(page, evidence));
+  const editor = await verifyEditorUI(page, evidence);
+  checks.push(editor.check);
   // Opening the settings entry during the startup check must reuse the pending request.
   assert.equal(await updateButton.count(), 0);
   await click('本机配置');
@@ -1189,14 +1194,27 @@ try {
   await page.keyboard.press('Enter');
   await page.getByRole('heading', { name: '知识条目', exact: true }).waitFor();
   await page.waitForFunction(() => window.requests.some(p => p.includes('/api/entries?') && new URLSearchParams(p.split('?')[1]).get('q') === '木漏れ日'));
-  await page.getByRole('button', { name: '木漏れ日', exact: true }).waitFor();
+  const selectedEntry = page.getByRole('button', { name: '木漏れ日', exact: true });
+  await selectedEntry.waitFor();
+  await page.locator('.editor-panel .markdown').getByText('树叶间洒落的阳光。').waitFor();
+  assert.equal(await selectedEntry.getAttribute('aria-current'), 'true');
+  assert.deepEqual(await workspaceFonts(page), editor.fonts);
+  await checkNumericFont(page.locator('.document-footer span').last());
+  await click('原文');
+  assert.deepEqual(await rawFont(page), editor.originalFont);
+  await click('正文');
+  checks.push('团队库和编辑页的搜索、分类、词条、标题、页签、正文、原文及底栏排版一致');
   for (const [width, height] of [[1280, 860], [900, 640]]) {
     await page.setViewportSize({ width, height });
-    await checkFieldSizes(page.locator('.filter-bar :is(.search-field, select, .button)'));
+    await checkFieldSizes(page.locator('.index-panel :is(.search-field, select)'));
     await checkDesktopBrand();
     assert.equal(await nav.getByRole('button', { name: '团队知识库' }).getAttribute('aria-current'), 'page');
     await page.keyboard.press('Control+k');
-    assert.equal(await page.getByRole('textbox', { name: '搜索知识库', exact: true }).evaluate(el => el === document.activeElement), true);
+    assert.equal(await page.getByLabel('搜索词条', { exact: true }).evaluate(el => el === document.activeElement), true);
+    for (const panel of ['.index-panel', '.editor-panel']) {
+      assert.ok(await page.locator(panel).evaluate(el =>
+        el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight));
+    }
     const overflow = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth,
       elements: [...document.querySelectorAll('body *')].filter(el => el.getBoundingClientRect().right > innerWidth + 1)
         .map(el => ({ tag: el.tagName, className: String(el.className), right: el.getBoundingClientRect().right })).slice(0, 25) }));

@@ -173,7 +173,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.document-toolbar, .finder, .legend {
+.finder, .legend {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -181,7 +181,6 @@ onBeforeUnmount(() => {
   background: var(--surface-2);
   border-bottom: 1px solid var(--line-1);
 }
-.tabs button { padding-block: 12px; font-size: var(--text-sm); }
 .tools { display: flex; align-items: center; gap: 4px; }
 .tools select {
   width: 84px;
@@ -198,34 +197,15 @@ onBeforeUnmount(() => {
 .editor-body, .preview, .comparison { flex: 1; min-height: 0; overflow: auto; }
 .editor-body {
   resize: none;
-  font-family: var(--font-mono);
-  font-size: var(--text-base);
-  line-height: 1.9;
   border: 0;
   border-radius: 0;
-  padding: 20px 24px;
-  tab-size: 4;
-  color: var(--ink-1);
 }
 .editor-body:focus { box-shadow: none; }
 .editor-body:focus-visible { outline: 1px solid var(--line-2); outline-offset: -1px; }
-.preview :deep(.markdown), .preview :deep(blockquote) { border-left: 0; }
 .comparison { display: flex; flex-direction: column; }
 .legend { padding-block: 8px; gap: 16px; font-size: var(--text-xs); }
-.document-footer {
-  border-top: 1px solid var(--line-1);
-  padding: 0 20px;
-  min-height: 43px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-}
 @media (max-width: 1060px) {
-  .document-toolbar, .finder { padding-inline: 12px; }
-  .document-toolbar .tabs { gap: 14px; }
+  .finder { padding-inline: 12px; }
   .tools { gap: 0; }
-  .editor-body { padding: 16px; }
 }
 </style>

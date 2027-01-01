@@ -112,7 +112,8 @@ try {
   await page.getByText('当前导入批次', { exact: true }).waitFor();
   await button('通用知识').click();
   await page.waitForURL(/category=common/);
-  await checkCompactActions(page.locator('.filter-bar'));
+  await checkCompactActions(page.locator('.index-panel .filters'));
+  await page.locator('.editor-panel .markdown').getByText('节目中需要核实的用语。').waitFor();
   await page.getByRole('button', { name: '开始审核', exact: true }).click();
   await button('通过').waitFor();
   checks.push('真实文件上传、worker 预检、确认导入、按批次进入审核');
@@ -205,11 +206,15 @@ try {
   await page.waitForURL(url => url.href !== secondUrl);
   await button('通过').waitFor();
   checks.push('管理员裁决与成员记录后继续同一筛选队列');
+  const lastTitle = await page.locator('.review-heading h1').innerText();
   await button('返回').click();
   assert.match(page.url(), /batch_id=/);
   assert.equal(await button('通用知识').getAttribute('aria-pressed'), 'true');
+  assert.equal(await button(lastTitle).getAttribute('aria-current'), 'true');
   await Promise.all([page.waitForResponse(r => r.url().includes('reviewed=no') && r.status() === 200), page.getByLabel('我的审核记录').selectOption('no')]);
-  await page.screenshot({ path: join(evidence, 'queue-desktop.png'), fullPage: true });
+  await page.waitForURL(/reviewed=no/);
+  await page.locator('.editor-panel .markdown').waitFor();
+  await capture('queue-desktop.png');
   await button('共享与同步').click();
   await page.getByLabel(/选择全部可发布变更/).check();
   await page.getByRole('button', { name: /创建发布 ·/ }).click();

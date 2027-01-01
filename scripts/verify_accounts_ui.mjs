@@ -113,12 +113,14 @@ function fixture() {
       current = null;
       return { ok: true };
     }
-    if (key === 'GET /entries') {
+    if (key === 'GET /entries' || key === 'GET /entries/' + team?.id) {
       if (!team) return { error: 403, detail: '请先加入或选择团队' };
-      return { items: [{
+      const entry = {
         id: team.id, entry_id: team.id, title: team === first ? '海岸词条' : '山间词条',
         category: 'common', status: 'approved', number: 1, created_at: now,
-      }], total: 1 };
+      };
+      return key === 'GET /entries' ? { items: [entry], total: 1 }
+        : { entry: { ...entry, content: entry.title + '正文', current_revision: entry.id }, diff: [] };
     }
     assert.ok(team, '无团队时请求了 ' + key);
     if (key === 'POST /auth/logout' || key === 'POST /auth/login') {

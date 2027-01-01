@@ -106,8 +106,10 @@ function dropDraft(key: string) {
 }
 
 function backToQueue() {
-  if (props.queueQuery) go("entries", "", queue.toString());
-  else go("quick");
+  if (!props.queueQuery) return go("quick");
+  const list = new URLSearchParams(queue);
+  list.set("selected", props.entryId);
+  go("entries", "", list.toString());
 }
 
 function discardEdit() {

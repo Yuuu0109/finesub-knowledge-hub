@@ -87,7 +87,21 @@ function installEditorBridge({ version, original, alternate }) {
   };
 }
 
+const typography = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing'];
+export async function workspaceFonts(page) {
+  const selectors = [
+    '.filters input', '.queue-tabs [aria-pressed=true]', '.entries [aria-current=true]',
+    '.index-footer', '.panel-heading h1', '.tabs .active', '.markdown h1', '.markdown p', '.document-footer',
+  ];
+  const fonts = {};
+  for (const selector of selectors)
+    fonts[selector] = await controlStyle(page.locator('.knowledge-workspace ' + selector).first(), typography);
+  return fonts;
+}
+export const rawFont = page => controlStyle(page.locator('.editor-panel .editor-body'), typography);
+
 export async function verifyEditorUI(host, evidence) {
+  let fonts, originalFont;
   const origin = new URL(host.url()).origin;
   const context = await host.context().browser().newContext({ viewport: { width: 1200, height: 900 } });
   const page = await context.newPage();
@@ -362,7 +376,9 @@ export async function verifyEditorUI(host, evidence) {
       el.selectionStart < el.value.indexOf('## 出场记录')));
 
     await body.fill(draft);
+    originalFont = await rawFont(page);
     await button('预览').click();
+    fonts = await workspaceFonts(page);
     await page.locator('.markdown').getByText('第二场在户外主持。').waitFor();
     assert.match(await page.locator('.markdown').innerText(), /晴海老师。/);
     assert.doesNotMatch(await page.locator('.markdown').innerText(), /引擎提示|隐藏标题|<!--|-->/);
@@ -461,5 +477,8 @@ export async function verifyEditorUI(host, evidence) {
   } finally {
     await context.close();
   }
-  return '本机首页菜单、侧栏导航、独立选择编辑副本与保存、词条搜索、分栏、正文定位、预览对比、位置与多窗口草稿恢复、切库隔离、快捷保存及失败重试、改名删节确认、冲突与放弃草稿';
+  return {
+    fonts, originalFont,
+    check: '本机首页菜单、侧栏导航、独立选择编辑副本与保存、词条搜索、分栏、正文定位、预览对比、位置与多窗口草稿恢复、切库隔离、快捷保存及失败重试、改名删节确认、冲突与放弃草稿',
+  };
 }

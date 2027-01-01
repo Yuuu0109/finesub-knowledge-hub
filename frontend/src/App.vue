@@ -52,8 +52,8 @@ const loginBusy = ref(false),
 const route = ref(location.hash.slice(2) || home),
   noticeOpen = ref(false),
   globalSearch = ref(""),
-  submittedSearch = ref(""),
   searchInput = ref<HTMLInputElement>();
+const entries = ref<{ searchInput?: HTMLInputElement }>();
 const toastMessage = ref(""),
   toastError = ref(false);
 let toastTimer: ReturnType<typeof setTimeout>,
@@ -68,6 +68,7 @@ const page = computed(() => {
   return hasTeam.value && target ? target : home;
 }),
   selectedId = computed(() => routePath.value.split("/")[1] || "");
+const browsingTeam = computed(() => page.value === "entries" || page.value === "mine");
 const ingestPages = new Set(["ingest", "contribute", "merge", "imports"]);
 const teamNav = [
   { id: "entries", label: "团队知识库", icon: "book" },
@@ -116,13 +117,13 @@ function hashChanged() {
 function focusSearch(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !event.altKey && !document.querySelector("dialog[open]")) {
     event.preventDefault();
-    searchInput.value?.focus();
-    searchInput.value?.select();
+    const input = searchInput.value ?? entries.value?.searchInput;
+    input?.focus();
+    input?.select();
   }
 }
 function search() {
-  submittedSearch.value = globalSearch.value.trim();
-  go("entries", "", new URLSearchParams({ q: submittedSearch.value }).toString());
+  go("entries", "", new URLSearchParams({ q: globalSearch.value.trim() }).toString());
 }
 async function refresh() {
   if (!hasTeam.value) return;
@@ -153,7 +154,7 @@ function resetCloud() {
   upgradeRequested.value = false;
   notices.value = [];
   noticeOpen.value = false;
-  globalSearch.value = submittedSearch.value = "";
+  globalSearch.value = "";
   settings.value = { name: "FineSub 知识库" };
   people.value = [];
   toastMessage.value = "";
@@ -511,6 +512,15 @@ onUnmounted(() => {
         <div class="topbar-title">
           <strong>{{ title }}</strong>
           <div v-if="editingLocal" id="editor-library-picker"></div>
+          <div v-else-if="browsingTeam" class="heading-actions">
+            <button class="button small" @click="go('quick')"
+              :title="user?.role === 'admin' ? '处理待确认的改动' : '查看改动并反馈'">
+              <Icon name="check" :size="16" />改动审核
+            </button>
+            <button class="button primary small" @click="go('contribute')">
+              <Icon name="upload" :size="16" />提交改动
+            </button>
+          </div>
         </div>
         <div v-if="user && hasTeam" class="topbar-actions">
           <button
@@ -522,7 +532,7 @@ onUnmounted(() => {
             管理员登录
           </button>
           <form
-            v-if="!editingLocal"
+            v-if="!editingLocal && !browsingTeam"
             class="global-search"
             @submit.prevent="search"
           >
@@ -559,7 +569,7 @@ onUnmounted(() => {
         v-else-if="user"
         :key="cloudKey"
         class="page"
-        :class="{ 'review-layout': page === 'review' }"
+        :class="{ 'review-layout': page === 'review', 'editor-page': browsingTeam }"
       >
         <Triage v-if="(page === 'quick' || page === 'dashboard') && user.role === 'admin'" />
         <QuickReview v-else-if="page === 'quick' || page === 'dashboard'" />
@@ -569,10 +579,10 @@ onUnmounted(() => {
           :batch-id="page === 'imports' ? selectedId : ''"
         />
         <Entries
-          v-else-if="page === 'entries' || page === 'mine'"
+          v-else-if="browsingTeam"
+          ref="entries"
           :key="route"
           :mine="page === 'mine'"
-          :search="submittedSearch"
           :initial-status="page === 'entries' ? selectedId : ''"
           :initial-query="routeQuery"
         /><ReviewPage
