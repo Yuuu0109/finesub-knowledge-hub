@@ -52,7 +52,7 @@ func TestNativeFontLicense(t *testing.T) {
 	if tt.HasText("字体许可") {
 		t.Fatal("the model form should not contain the license button")
 	}
-	localClick(t, tt, "关于本项目")
+	localClick(t, tt, "关于")
 	if tt.HasText("SIL OPEN FONT LICENSE") {
 		t.Fatal("license should be hidden until requested")
 	}

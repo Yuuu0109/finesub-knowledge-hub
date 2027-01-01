@@ -136,12 +136,14 @@ func (a *nativeApp) routeForRestart() resumeRoute {
 // About shares update state with the title-bar notification and shows
 // check results inline.
 func (a *nativeApp) viewAbout(c *ui.Context) {
+	const projectURL = "https://github.com/Yuuu0109/finesub-knowledge-hub"
 	ui.Column(c).FillWidth().Grow(1).Center().Gap(12).Children(func() {
 		if logoErr == nil {
 			ui.Image(c, logo).Size(64, 64).Shrink(0)
 		}
 		heading(c, appName)
 		muted(c, "当前版本  "+version)
+		ui.Link(c, projectURL, projectURL).Underline().SingleLine()
 		a.updateStatus(c)
 		u := &a.updates
 		if !u.checking && !u.installing {
