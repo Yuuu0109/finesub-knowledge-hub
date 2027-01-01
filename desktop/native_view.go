@@ -203,68 +203,101 @@ func (a *nativeApp) sidebar(c *ui.Context) {
 }
 
 func (a *nativeApp) sidebarFooter(c *ui.Context) {
-	ui.Column(c).FillWidth().Shrink(0).Gap(4).Padding(10, 0, 12, 0).Children(func() {
-		if a.user != nil {
-			name := str(a.team, "name")
-			if name == "" {
-				name = "加入团队"
-			}
-			a.nav(c, "teams", "users", name)
-			if a.team != nil && a.admin() {
-				a.nav(c, "settings", "shield-check", "管理设置")
-			} else if yes(a.team, "can_manage") {
-				a.sidebarItem(c, "admin-login", "shield-check", "管理员登录").
-					FillWidth().OnClick(a.openLogin)
-			}
-		}
-		ui.Row(c.Key("local-settings")).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
-			a.sidebarItem(c, "config", "sliders-horizontal", localConfigPanel).
-				Grow(1).MinWidth(0).Disabled(a.busy != "").OnClick(a.openLocalConfig)
-			a.sidebarUpdate(c)
-		})
-		if a.user == nil {
-			a.sidebarItem(c, "login", "users", "登录").FillWidth().OnClick(a.openLogin)
-			return
-		}
-		ui.Row(c.Key("profile")).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
-			a.accountButton(c)
-		})
+	ui.Row(c.Key("profile")).FillWidth().Shrink(0).AlignItems(ui.Center).Gap(4).Padding(10, 0, 12, 0).Children(func() {
+		a.accountButton(c)
+		a.sidebarUpdate(c)
 	})
 }
 
 func (a *nativeApp) accountButton(c *ui.Context) {
-	name := strings.TrimSpace(str(a.user, "name"))
-	if name == "" {
-		name = str(a.user, "username")
+	name, role := "未登录", ""
+	if a.user != nil {
+		name = strings.TrimSpace(str(a.user, "name"))
+		if name == "" {
+			name = str(a.user, "username")
+		}
+		if name == "" {
+			name = "用户"
+		}
+		role = "个人账号"
+		if a.team != nil {
+			role = accountRole(a.user)
+		}
 	}
-	if name == "" {
-		name = "账号设置"
+	b := flatButton(c, "用户菜单").Grow(1).MinWidth(0).Height(54).Gap(9).Padding(0, 6).Disabled(a.busy != "")
+	open := ui.Local(b, "open", func() bool { return false })
+	if b.Clicked() {
+		*open = !*open
 	}
-	initial, _ := utf8.DecodeRuneInString(name)
-	role := "个人账号"
-	if a.team != nil {
-		role = accountRole(a.user)
-	}
-	b := flatButton(c, "账号设置").Tooltip("账号设置 · "+name).Grow(1).MinWidth(0).Height(54).Gap(10).Padding(0, 4)
-	if a.route == "account" {
-		b.Background(paper).Border(1, rule)
+	if *open {
+		b.Background(paper)
 	} else if b.Hovered() {
 		b.Background(paper.Alpha(0.53))
 	}
-	b.Children(func() {
-		ui.Box(c).Size(34, 34).Shrink(0).Radius(17).Center().Background(avatarColor).Children(func() {
-			ui.Text(c, strings.ToUpper(string(initial))).FontSize(14).FontWeight(600).TextColor(c.Theme().AccentHover)
+	b.Expanded(*open).Children(func() {
+		ui.Box(c).Size(34, 34).Shrink(0).Radius(17).Center().Background(avatarColor).TextColor(c.Theme().AccentHover).Children(func() {
+			if a.user == nil {
+				symbol(c, "user-round", 19)
+				return
+			}
+			initial, _ := utf8.DecodeRuneInString(name)
+			ui.Text(c, strings.ToUpper(string(initial))).FontSize(14).FontWeight(600)
 		})
 		ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-			ui.Text(c, name).FontSize(13).FontWeight(600).TextColor(c.Theme().Text).SingleLine()
-			ui.Text(c, role).FontSize(12).TextColor(c.Theme().TextMuted).SingleLine()
+			ui.Text(c, name).FontSize(13).FontWeight(600).TextColor(c.Theme().Text).SingleLine().Tooltip(name)
+			if role != "" {
+				ui.Text(c, role).FontSize(12).TextColor(c.Theme().TextMuted).SingleLine()
+			}
 		})
-	}).OnClick(func() { a.goTo("account") })
-	title := "退出账号"
-	if a.admin() {
-		title = "退出管理员登录"
+		if a.updates.info == nil {
+			chevron := ui.Box(c).Size(18, 18).Shrink(0).Center().TextColor(c.Theme().TextMuted)
+			if *open {
+				chevron.Rotate(180)
+			}
+			chevron.Children(func() { symbol(c, "chevron-up", 16) })
+		}
+	})
+	ui.PopoverBase(c, b, open, func(panel ui.Element) {
+		panel.Width(218).Margin(6, 0, 0, 0).Padding(6).Gap(2).Radius(13).Background(paper).
+			Border(1, rule).Shadow(0, 4, 16, 0, warmTheme.Text.Alpha(0.14)).FocusGroup(ui.Vertical)
+		a.userMenu(c, open)
+	})
+}
+
+func (a *nativeApp) userMenu(c *ui.Context, open *bool) {
+	item := func(key, icon, title string, run func()) ui.Element {
+		b := a.sidebarItem(c, key, icon, title).FillWidth().Height(40).Padding(0, 10)
+		if b.Hovered() {
+			b.Background(c.Theme().SurfaceHover)
+		}
+		return b.OnClick(func() {
+			*open = false
+			run()
+		})
 	}
-	flatButton(c, title).Tooltip(title).Size(34, 34).Shrink(0).Center().TextColor(c.Theme().TextMuted).Children(func() { symbol(c, "log-out", 17) }).OnClick(a.signOut)
+	if a.user == nil {
+		item("login", "user-round", "登录", a.openLogin).AutoFocus()
+	} else {
+		name := str(a.team, "name")
+		if name == "" {
+			name = "加入团队"
+		}
+		item("teams", "users", name, func() { a.goTo("teams") }).AutoFocus()
+		if a.team != nil && a.admin() {
+			item("settings", "shield-check", "管理设置", func() { a.goTo("settings") })
+		} else if yes(a.team, "can_manage") {
+			item("admin-login", "shield-check", "管理员登录", a.openLogin)
+		}
+	}
+	item("config", "sliders-horizontal", localConfigPanel, a.openLocalConfig)
+	if a.user != nil {
+		item("account", "user-round", "账号设置", func() { a.goTo("account") })
+		title := "退出账号"
+		if a.admin() {
+			title = "退出管理员登录"
+		}
+		item("sign-out", "log-out", title, a.signOut)
+	}
 }
 
 func (a *nativeApp) topBar(c *ui.Context) {

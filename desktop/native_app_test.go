@@ -298,33 +298,49 @@ func TestNativeShellLayout(t *testing.T) {
 			for _, text := range []string{"合并知识库", "更多知识库操作", "切换到 " + copyName} {
 				bounds(text)
 			}
-			checkSidebar := func(management, exit string) {
+			nav, trigger := bounds("共享与同步"), bounds("用户菜单")
+			if trigger.X >= nav.X+nav.W || trigger.X+trigger.W > nav.X+nav.W+16 ||
+				trigger.Y < nav.Y+nav.H || trigger.Y+trigger.H < float32(h)-40 || !tt.HasText("普通成员") {
+				t.Fatal("用户菜单入口应保留在侧栏左下角", nav, trigger)
+			}
+			checkClosed := func() {
 				t.Helper()
-				last := bounds("共享与同步")
-				team := bounds("切换团队")
-				account := bounds("账号设置")
+				for _, label := range []string{"切换团队", "管理员登录", "管理设置", "设置", "账号设置", "退出账号", "退出管理员登录"} {
+					if _, found := tt.Find(label); found {
+						t.Fatalf("用户菜单收起时仍显示 %s", label)
+					}
+				}
+			}
+			openMenu := func(management, exit string) {
+				t.Helper()
+				checkClosed()
+				localClick(t, tt, "用户菜单")
 				rows := []string{"切换团队"}
 				if management != "" {
 					rows = append(rows, management)
 				}
-				for _, label := range []string{"管理员登录", "管理设置"} {
-					if _, found := tt.Find(label); found != (label == management) {
-						t.Fatalf("管理入口与权限不符，应显示 %q，实际 %q 可见 %v", management, label, found)
+				for _, label := range []string{"管理员登录", "管理设置", "退出账号", "退出管理员登录", "登录", "加入团队"} {
+					if _, found := tt.Find(label); found != (label == management || label == exit) {
+						t.Fatalf("菜单入口与权限不符，%q 可见 %v", label, found)
 					}
 				}
-				for _, label := range append(rows, "设置") {
+				var bottom float32
+				for _, label := range append(rows, "设置", "账号设置", exit) {
 					row := bounds(label)
-					if row.X != last.X || row.W != last.W || row.Y < last.Y+last.H || row.Y+row.H > account.Y {
-						t.Fatalf("%s 未与左下角导航对齐或发生重叠：%+v %+v %+v", label, last, row, account)
+					if row.Y < bottom || row.Y+row.H > trigger.Y || row.X >= trigger.X+trigger.W {
+						t.Fatalf("%s 未在用户菜单入口上方依次排列：%+v %+v", label, row, trigger)
 					}
-					last = row
-				}
-				out := bounds(exit)
-				if account.X != team.X || account.Y < float32(h)-80 || account.X+account.W > out.X || out.X+out.W > team.X+team.W+1 || out.Y < account.Y || out.Y+out.H > account.Y+account.H {
-					t.Fatal("账号和退出按钮应并排显示在左下角", account, out)
+					bottom = row.Y + row.H
 				}
 			}
-			checkSidebar("管理员登录", "退出账号")
+			openMenu("管理员登录", "退出账号")
+			saveNativeImage(t, tt, fmt.Sprintf("user-menu-%d", w))
+			tt.Key(0, ui.KeyEscape)
+			openMenu("管理员登录", "退出账号")
+			tt.ClickAt(float32(w)-10, float32(h)-10)
+			openMenu("管理员登录", "退出账号")
+			localClick(t, tt, "用户菜单")
+			openMenu("管理员登录", "退出账号")
 			localClick(t, tt, "管理员登录")
 			if !a.account.loginOpen || !tt.HasText("管理员账号") || tt.HasText("注册账号") || a.route != "local" {
 				t.Fatal("应在原页面确认管理员身份", tt.Texts())
@@ -335,7 +351,7 @@ func TestNativeShellLayout(t *testing.T) {
 			}
 			a.team["can_manage"] = false
 			tt.Frame()
-			checkSidebar("", "退出账号")
+			checkClosed()
 			search, shortcut := bounds("搜索知识库"), bounds("Ctrl K")
 			if bell := bounds("查看通知"); search.X+search.W > bell.X || bell.Y < 42 || bell.Y+bell.H > 104 {
 				t.Fatal("搜索框与通知应并排显示在顶栏", search, bell)
@@ -348,16 +364,22 @@ func TestNativeShellLayout(t *testing.T) {
 			if !a.searchFocused || a.search != "校对" {
 				t.Fatal("Ctrl K 未聚焦知识库搜索框")
 			}
+			openMenu("", "退出账号")
 			if err := tt.Click("账号设置"); err != nil || a.route != "account" {
 				t.Fatalf("personal settings %s %v", a.route, err)
 			}
+			if _, ok := tt.Find("退出账号"); ok {
+				t.Fatal("选择账号设置后菜单未收起")
+			}
+			a.route = "local"
 			a.team["can_manage"] = true
 			a.user["role"] = "admin"
 			tt.Frame()
-			checkSidebar("管理设置", "退出管理员登录")
+			openMenu("管理设置", "退出管理员登录")
 			if err := tt.Click("管理设置"); err != nil || a.route != "settings" || a.account.tab != "knowledge" {
 				t.Fatalf("管理设置 %s %v", a.route, err)
 			}
+			localClick(t, tt, "用户菜单")
 			if err := tt.Click("切换团队"); err != nil || a.route != "teams" {
 				t.Fatalf("切换团队 %s %v", a.route, err)
 			}
@@ -370,19 +392,34 @@ func TestNativeSidebarWithoutTeam(t *testing.T) {
 	a.local.loaded = true
 	a.account.ready, a.account.initialized = true, true
 	tt := ui.NewTester(a.view, 900, 640)
-	for _, label := range []string{"加入团队", "管理员登录", "管理设置", "账号设置", "退出账号", "查看通知"} {
+	nav := reviewVisible(t, tt, "编辑知识库")
+	trigger := reviewVisible(t, tt, "用户菜单")
+	if !tt.HasText("未登录") || trigger.X >= nav.X+nav.W || trigger.Y+trigger.H < 600 {
+		t.Fatal("未登录时应保留左下角用户菜单", trigger)
+	}
+	for _, label := range []string{"登录", "设置"} {
+		if _, ok := tt.Find(label); ok {
+			t.Fatalf("未展开用户菜单时出现了 %s", label)
+		}
+	}
+	localClick(t, tt, "用户菜单")
+	for _, label := range []string{"加入团队", "切换团队", "管理员登录", "管理设置", "账号设置", "退出账号", "查看通知"} {
 		if _, ok := tt.Find(label); ok {
 			t.Fatalf("未登录时出现了 %s", label)
 		}
 	}
-	nav := reviewVisible(t, tt, "编辑知识库")
 	config := reviewVisible(t, tt, "设置")
 	login := reviewVisible(t, tt, "登录")
-	if config.X != nav.X || config.W != nav.W || login.X != nav.X || login.W != nav.W ||
-		nav.Y+nav.H > config.Y || config.Y+config.H > login.Y || login.Y < 640-80 {
-		t.Fatal("设置与登录应依次排列在侧栏左下角", nav, config, login)
+	if login.Y+login.H > config.Y || config.Y+config.H > trigger.Y {
+		t.Fatal("登录与设置应依次排列在用户菜单入口上方", login, config, trigger)
 	}
-	localClick(t, tt, "登录")
+	saveNativeImage(t, tt, "user-menu-guest-900")
+	tt.Key(0, ui.KeyDown)
+	if !tt.Focused("设置") {
+		t.Fatal("方向键应在菜单内移动焦点")
+	}
+	tt.Key(0, ui.KeyUp)
+	tt.Key(0, ui.KeyEnter)
 	if !a.account.loginOpen || !tt.HasText("账号登录") || !tt.HasText("注册账号") || a.route != "local" {
 		t.Fatal("登录应在当前页面打开账号弹窗", tt.Texts())
 	}
@@ -390,17 +427,32 @@ func TestNativeSidebarWithoutTeam(t *testing.T) {
 	if a.account.loginOpen || a.user != nil || a.route != "local" {
 		t.Fatal("关闭登录弹窗后应保持未登录状态")
 	}
+	if _, ok := tt.Find("设置"); ok {
+		t.Fatal("选择登录后应收起用户菜单")
+	}
 	a.user = object{"role": "member", "username": "reader"}
 	tt.Frame()
-	if _, ok := tt.Find("登录"); ok {
-		t.Fatal("登录后应以账号入口替换登录按钮")
-	}
-	if _, ok := tt.Find("管理设置"); ok || !tt.HasText("个人账号") || !tt.HasText("reader") {
+	if tt.HasText("未登录") || !tt.HasText("个人账号") || !tt.HasText("reader") {
 		t.Fatal("未加入团队时应显示个人账号", tt.Texts())
+	}
+	localClick(t, tt, "用户菜单")
+	for _, label := range []string{"登录", "管理员登录", "管理设置", "切换团队"} {
+		if _, ok := tt.Find(label); ok {
+			t.Fatalf("个人账号不应出现 %s", label)
+		}
+	}
+	var bottom float32
+	for _, label := range []string{"加入团队", "设置", "账号设置", "退出账号"} {
+		row := reviewVisible(t, tt, label)
+		if row.Y < bottom || row.Y+row.H > trigger.Y {
+			t.Fatalf("个人账号菜单项 %s 重叠或越界：%+v", label, row)
+		}
+		bottom = row.Y + row.H
 	}
 	if err := tt.Click("加入团队"); err != nil || a.route != "teams" {
 		t.Fatalf("加入团队 %s %v", a.route, err)
 	}
+	localClick(t, tt, "用户菜单")
 	if err := tt.Click("账号设置"); err != nil || a.route != "account" {
 		t.Fatalf("个人账号设置 %s %v", a.route, err)
 	}
@@ -414,6 +466,7 @@ func TestNativeShellAndTeamRelease(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	saveNativeImage(t, tt, "home")
+	localClick(t, tt, "用户菜单")
 	if err := tt.Click("设置"); err != nil || !tt.HasText("模型提供方") || tt.HasText("检查更新") {
 		t.Fatal(err, tt.Texts())
 	}
@@ -493,8 +546,8 @@ func TestNativeConfirmationAndUpdate(t *testing.T) {
 	}
 	a.busy = "处理中"
 	tt.SetSize(920, 640)
-	_ = tt.Click("设置")
-	if a.local.panel != "" {
+	_ = tt.Click("用户菜单")
+	if _, open := tt.Find("设置"); open || a.local.panel != "" {
 		t.Fatal("interaction during mutation")
 	}
 	a.busy = ""

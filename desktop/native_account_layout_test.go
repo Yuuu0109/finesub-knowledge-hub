@@ -36,6 +36,7 @@ func TestNativeAccountLayout(t *testing.T) {
 					t.Fatalf("%s %v", label, err)
 				}
 			}
+			click("用户菜单")
 			click("登录")
 			if !s.loginOpen || a.route != "local" {
 				t.Fatal("登录应在当前页面弹出")
@@ -46,6 +47,7 @@ func TestNativeAccountLayout(t *testing.T) {
 			if s.loginOpen || s.login != (loginFields{}) || a.route != "local" {
 				t.Fatal("关闭按钮须清理登录表单并停留在原工作区")
 			}
+			click("用户菜单")
 			click("登录")
 			click("注册账号")
 			s.login.username = "reader"
@@ -60,9 +62,11 @@ func TestNativeAccountLayout(t *testing.T) {
 			a.team = object{"id": "team", "slug": "default", "name": "海岸字幕组", "profile": "finesub-0.10.0", "active": true, "current": true, "can_manage": true, "admin_ids": []string{}}
 			a.teams = []object{a.team, {"id": "other", "name": long, "slug": "other", "active": true, "profile": "finesub-0.9.0", "admin_ids": []string{}}}
 			tt.Frame()
+			click("用户菜单")
 			click("账号设置")
 			s.nickname, s.password = "未保存昵称", "unsaved-value"
 			capture("personal", "保存昵称", "修改密码并重新登录")
+			click("用户菜单")
 			click("管理员登录")
 			if !s.loginOpen || s.login != (loginFields{}) {
 				t.Fatal("管理员登录意外带入其他表单")

@@ -146,6 +146,7 @@ func TestNativeEditorLoginBlocksShortcuts(t *testing.T) {
 	a.showEditorDocument(d)
 	a.account.ready = true
 	tt := editorTester(a, 900)
+	localClick(t, tt, "用户菜单")
 	if err := tt.Click("登录"); err != nil || !a.account.loginOpen {
 		t.Fatal("login dialog", err)
 	}
