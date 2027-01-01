@@ -27,18 +27,36 @@ func TestNativeSidebarUpdate(t *testing.T) {
 		t.Fatal("unexpected update without a new version")
 	}
 	a.updates.info = &UpdateInfo{Version: next}
+	checkIcon := func() {
+		t.Helper()
+		profile := reviewVisible(t, tt, "用户菜单")
+		icon := reviewVisible(t, tt, "发现新版本")
+		nav := reviewVisible(t, tt, "编辑知识库")
+		if icon.X < profile.X+profile.W || icon.X+icon.W > nav.X+nav.W+1 ||
+			icon.Y < profile.Y || icon.Y+icon.H > profile.Y+profile.H {
+			t.Fatal("update action must be next to the profile button", profile, icon)
+		}
+		if _, found := tt.Find("设置"); found {
+			t.Fatal("update should be available with the menu closed")
+		}
+	}
 	for _, size := range [][2]int{{900, 640}, {1280, 860}} {
 		tt.SetSize(size[0], size[1])
 		tt.Frame()
-		config := reviewVisible(t, tt, "设置")
-		icon := reviewVisible(t, tt, "发现新版本")
-		login := reviewVisible(t, tt, "登录")
-		if icon.X < config.X+config.W || icon.X+icon.W > login.X+login.W+1 ||
-			icon.Y < config.Y || icon.Y+icon.H > config.Y+config.H || icon.Y+icon.H > login.Y {
-			t.Fatal("update icon must be beside settings in the lower left", config, icon, login)
-		}
+		checkIcon()
 		saveNativeImage(t, tt, fmt.Sprintf("sidebar-update-%d", size[0]))
 	}
+	a.user = object{"name": "测试用户", "role": "member"}
+	a.team = object{"name": "翻译与校对组", "can_manage": true}
+	tt.SetSize(900, 640)
+	checkIcon()
+	localClick(t, tt, "用户菜单")
+	if installs != 0 || !tt.HasText("退出账号") {
+		t.Fatal("opening the user menu should not install the update")
+	}
+	saveNativeImage(t, tt, "user-menu-with-update")
+	tt.Key(0, ui.KeyEscape)
+	checkIcon()
 	// A click must follow the same draft guard as an update from About.
 	a.ingest.merge.editing = object{"deterministic_draft": "原文"}
 	a.ingest.merge.draft = "未保存修改"
@@ -48,8 +66,9 @@ func TestNativeSidebarUpdate(t *testing.T) {
 	}
 	a.ingest.merge.draft = "原文"
 	a.message = ""
+	localClick(t, tt, "用户菜单")
 	localClick(t, tt, "发现新版本")
-	if installs != 1 || !a.updates.open || !a.updates.info.Prepared || !tt.HasText("立即重启") {
+	if installs != 1 || !a.updates.open || !a.updates.info.Prepared || !tt.HasText("立即重启") || tt.HasText("退出账号") {
 		t.Fatal("one click must install and offer a restart", installs, a.updates)
 	}
 	tt.Key(0, ui.KeyEscape)

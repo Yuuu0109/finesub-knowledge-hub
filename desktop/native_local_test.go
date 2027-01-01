@@ -102,6 +102,7 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			a := localUIFixture(t)
 			a.local.loaded = true
 			tt := ui.NewTester(a.view, size[0], size[1])
+			localClick(t, tt, "用户菜单")
 			localClick(t, tt, "设置")
 			if a.local.panel != "设置" || tt.HasText("本机配置") {
 				t.Fatal("sidebar and settings dialog must use the same title")
@@ -199,6 +200,7 @@ func TestNativeLocalConfigPages(t *testing.T) {
 			}
 			localClick(t, tt, "关于")
 			tt.Key(0, ui.KeyEscape)
+			localClick(t, tt, "用户菜单")
 			localClick(t, tt, "设置")
 			if !tt.HasText("保存配置") || a.local.config.input.Model == "unsaved-model" || a.updates.info == nil {
 				t.Fatal("reopening should reset the form, preserve updates and start with model settings")
@@ -273,6 +275,7 @@ func TestNativeLocalModelPickerAndManualInput(t *testing.T) {
 	a := localUIFixture(t)
 	a.enterLocal()
 	tt := ui.NewTester(a.view, 900, 640)
+	localClick(t, tt, "用户菜单")
 	localClick(t, tt, "设置")
 	f := &a.local.config
 	f.models = []LLMModelOption{{ID: "first"}, {ID: "second", Name: "中文别名"}}
@@ -284,6 +287,7 @@ func TestNativeLocalModelPickerAndManualInput(t *testing.T) {
 	}
 	localClick(t, tt, "保存配置")
 	tt.Key(0, ui.KeyEscape)
+	localClick(t, tt, "用户菜单")
 	localClick(t, tt, "设置")
 	if f.input.Model != "second" {
 		t.Fatal("saved model was not restored")

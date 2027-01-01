@@ -32,6 +32,7 @@ func TestNativeAccountFastAPI(t *testing.T) {
 	click(admin, manager, "完成")
 	member := newNativeAccountTest(t, admin.api.server)
 	reader := ui.NewTester(member.view, 900, 640)
+	click(member, reader, "用户菜单")
 	click(member, reader, "登录")
 	click(member, reader, "注册账号")
 	member.account.login.username = "ReAdEr"
@@ -66,5 +67,19 @@ func TestNativeAccountFastAPI(t *testing.T) {
 	click(member, reader, "切换")
 	if str(member.team, "id") != team {
 		t.Fatal("恢复成员后无法重新切换至该团队")
+	}
+	click(admin, manager, "用户菜单")
+	click(admin, manager, "退出管理员登录")
+	if admin.admin() || admin.user == nil || str(admin.team, "id") != team {
+		t.Fatal("退出管理员登录应保留个人账号与团队")
+	}
+	click(admin, manager, "用户菜单")
+	if _, ok := manager.Find("管理员登录"); !ok {
+		t.Fatal("退出管理身份后应恢复管理员登录入口")
+	}
+	click(member, reader, "用户菜单")
+	click(member, reader, "退出账号")
+	if member.user != nil || member.team != nil || !reader.HasText("未登录") {
+		t.Fatal("退出账号应恢复未登录入口")
 	}
 }
