@@ -114,7 +114,7 @@ _PROJECT_CACHE_MAX = 4096
 _REAL_INVOKE = _invoke
 
 
-def project(profile, entries, *, src=None):
+def project(profile, entries, *, src=None, use_cache=True):
     """Parse a batch without creating a database, never executing an uploaded engine.
 
     Keys are (category, original text). Only pure parser output is cached.
@@ -129,7 +129,7 @@ def project(profile, entries, *, src=None):
     result = {}
     missing = []
     cache_keys = {}
-    if _invoke is _REAL_INVOKE:
+    if use_cache and _invoke is _REAL_INVOKE:
         scope = projection_scope(profile, src)
         src = scope[0]
         cache_keys = {key: (profile, scope, key[0], compat.digest(key[1])) for key in unique}

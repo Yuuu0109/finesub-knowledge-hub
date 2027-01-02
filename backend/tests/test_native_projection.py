@@ -1,4 +1,5 @@
 """The same synthetic knowledge through ingestion, comparison and publication."""
+from collections import OrderedDict
 import os
 from pathlib import Path
 import shutil
@@ -6,7 +7,7 @@ import shutil
 import pytest
 
 from app import delta, merge_engine as engine, native
-from test_contributions import send
+from test_contributions import send, stamps
 from test_merges import _indexed_session
 from test_workflow import approve, client, isolated_database, latest, publish, upload
 
@@ -137,6 +138,23 @@ def test_import_and_contribution_ignore_notes_but_check_native_names(profile):
     decision = admin.post(f'/api/entries/{other["entry_id"]}/decision',
                           json={'revision_id': other['id'], 'status': 'approved', 'reason': '测试'})
     assert decision.status_code == 422 and '名称或别名冲突' in decision.text
+
+
+def test_contribution_preview_and_submit_leave_projection_cache_unchanged(profile, monkeypatch):
+    admin, member = client(), client('member')
+    assert admin.put('/api/settings', json={'name': '隔离', 'profile': profile}).is_success
+    cache = OrderedDict()
+    monkeypatch.setattr(native, '_PROJECT_CACHE', cache)
+    native.project(profile, [('common', BASE)])
+    assert cache
+    before = cache.copy()
+
+    draft = BASE.replace('领航员', '水手')
+    selected = stamps(send(member, draft, name='月湾.md'))
+    assert selected and cache == before
+    submitted = send(member, draft, name='月湾.md', stamps=selected)
+    assert submitted.json()['created'] == 1
+    assert cache == before
 
 
 def test_projection_does_not_load_an_unconfigured_source(monkeypatch):

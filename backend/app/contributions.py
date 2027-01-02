@@ -107,9 +107,12 @@ def plan(db, user, ws, base_id, baseline, documents, kinds, origin, source):
     items, duplicates = [], 0
     if len(documents) > compat.MAX_FILES:
         raise ValueError('一次最多提交 2000 个条目')
-    projections = native.project(ws.profile, (
+    # Both preview and submit parse uncommitted uploads. Keep their projections
+    # request-local, including when the submission is rejected later.
+    entries = (
         (path.split('/')[0], text) for path, content in documents.items() if content is not None
-        for text in (content, getattr(baseline.get(path), 'content', ''), getattr(current.get(path), 'content', ''))))
+        for text in (content, getattr(baseline.get(path), 'content', ''), getattr(current.get(path), 'content', '')))
+    projections = native.project(ws.profile, entries, use_cache=False)
     for path, content in documents.items():
         path = compat.safe_path(path)
         category = path.split('/')[0]
