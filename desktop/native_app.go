@@ -21,6 +21,7 @@ type nativeApp struct {
 
 	route, param, query string
 	busy, message       string
+	cancelLibraryRead   context.CancelFunc
 	messageUntil        time.Time
 	problem             bool
 	dialog              confirmation
@@ -49,7 +50,7 @@ func newNativeApp(svc *shellService) *nativeApp {
 
 func (a *nativeApp) start() {
 	a.win.OnClose(func(e *mygo.CloseEvent) {
-		if !a.canLeave() {
+		if !a.canClose() {
 			e.PreventDefault()
 			if a.busy == "" {
 				if reason := a.unsavedFormReason(); reason != "" {
@@ -286,6 +287,27 @@ func (a *nativeApp) canLeave() bool {
 		a.toast(a.busy + "，请稍候")
 		return false
 	}
+	return a.prepareLeave()
+}
+
+// Only local reads may be interrupted by closing the window. Writes and
+// updates must finish, and unsaved forms and drafts still take precedence.
+func (a *nativeApp) canClose() bool {
+	if a.cancelLibraryRead == nil {
+		if !a.canLeave() {
+			return false
+		}
+	} else {
+		if !a.prepareLeave() {
+			return false
+		}
+		a.cancelLibraryRead()
+	}
+	a.editor.cancelEntryRead()
+	return true
+}
+
+func (a *nativeApp) prepareLeave() bool {
 	if reason := a.unsavedFormReason(); reason != "" {
 		a.toast(reason)
 		return false
@@ -340,6 +362,7 @@ func (a *nativeApp) goTo(route string, args ...string) {
 		a.closeLogin()
 	}
 	a.review.cancelRead()
+	a.editor.cancelEntryRead()
 	switch route {
 	case "dashboard":
 		route = "quick"

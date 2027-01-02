@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -37,10 +38,25 @@ func (a *nativeApp) enterLocal() {
 	a.refreshLocal()
 }
 
+func (a *nativeApp) readLibrary(work func(context.Context) error, finish func(error)) {
+	if a.busy != "" {
+		return
+	}
+	ctx, cancel := context.WithCancel(a.editorContext())
+	a.cancelLibraryRead = cancel
+	a.task("正在读取知识库", func() error { return work(ctx) }, func(err error) {
+		defer cancel()
+		a.cancelLibraryRead = nil
+		if ctx.Err() == nil {
+			finish(err)
+		}
+	})
+}
+
 func (a *nativeApp) refreshLocal() {
 	var status NonokaStatusView
 	svc := a.svc
-	a.task("正在读取知识库", func() error {
+	a.readLibrary(func(context.Context) error {
 		var err error
 		status, err = svc.NonokaStatus()
 		return err

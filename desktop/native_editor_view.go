@@ -229,7 +229,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 		if !loading && d.dirty() {
 			status.TextColor(t.Warning)
 		}
-		primaryButton(c, "保存").Shrink(0).Tooltip("保存到本机 (Ctrl+S)").Disabled(!d.dirty() || readOnly || loading || a.busy != "").OnClick(func() { a.saveEditor(false) })
+		primaryButton(c, "保存").Shrink(0).Tooltip("保存到本机 (Ctrl+S)").Disabled(!d.dirty() || readOnly || !e.selectionMatchesDocument() || a.busy != "").OnClick(func() { a.saveEditor(false) })
 	})
 	if d.message != "" {
 		ui.Text(c, d.message).TextColor(t.Danger).Padding(4, 12).MaxLines(2).Tooltip(d.message)

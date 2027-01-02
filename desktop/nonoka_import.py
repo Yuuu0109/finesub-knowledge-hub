@@ -658,18 +658,21 @@ def editor_daemon(resources):
     from finesub.llm.knowledge.node.repo import KnowledgeRepo
     from finesub.llm.knowledge.node.schema import SCHEMA_VERSION
 
-    cached = None
+    root = cached = None
     counter = 0
 
     def drop_cached():
-        nonlocal cached
-        if cached is not None:
+        nonlocal root, cached
+        if root is not None:
             try:
-                KnowledgeRepo.forget(cached['root'])
+                KnowledgeRepo.forget(root)
             except Exception:
                 pass
-            shutil.rmtree(cached['root'], ignore_errors=True)
-            cached = None
+            try:
+                shutil.rmtree(root)
+            except FileNotFoundError:
+                pass
+            root = cached = None
 
     try:
         for raw in sys.stdin:
@@ -686,6 +689,7 @@ def editor_daemon(resources):
                 if cached is None or cached['source'] != str(source) or cached['sig'] != sig:
                     drop_cached()
                     counter += 1
+                    # Track the directory before validation or opening the repo can fail.
                     root = Path.cwd() / f'snap-{counter}'
                     schema = snapshot_database(source, root)
                     read_only = '请先使用 Nonoka X 升级知识库，再编辑词条' if schema != SCHEMA_VERSION else ''
@@ -694,7 +698,6 @@ def editor_daemon(resources):
                     cached = {
                         'source': str(source),
                         'sig': sig,
-                        'root': root,
                         'repo': repo,
                         'library_id': editor_library_id(repo),
                         'read_only': read_only,

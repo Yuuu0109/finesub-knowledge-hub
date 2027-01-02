@@ -187,4 +187,25 @@ func TestNativeEditorCreateEngineRoundTrip(t *testing.T) {
 	if !e.document.restored || e.document.entry.ID != first || e.document.content != draft {
 		t.Fatal("old draft was not preserved", tt.Texts())
 	}
+
+	// Interrupt a switch while this restored draft is still on screen.
+	click("全部")
+	if len(e.visible) < 2 || e.selected < 0 {
+		t.Fatal("missing entries after removing the category filter")
+	}
+	current, original := e.selected, e.document.entry
+	other := (current + 1) % len(e.visible)
+	e.selected, e.loadingID = other, e.library.Entries[e.visible[other]].ID
+	a.loadEditorLibrary("team-removed", false)
+	if e.message == "" || e.selected != current || e.loadingID != "" {
+		t.Fatal("failed switch left the wrong entry selected")
+	}
+	// Even a stale selection reaching the shortcut must not write the draft.
+	e.selected = other
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyS)
+	reopened, err := a.svc.ReadLocalEntry(e.slot, e.library.LibraryKey, first)
+	if err != nil || reopened != original || !e.document.dirty() {
+		t.Fatal("saved the previous document under a different selection", err)
+	}
 }

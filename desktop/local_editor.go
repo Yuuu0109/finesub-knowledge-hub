@@ -364,6 +364,10 @@ func runEditorDaemonRead(ctx context.Context, appDir, sourceDir string, savedCop
 		}
 		src, err := d.prepareSource(sourceDir, savedCopy)
 		if err != nil {
+			// No idle timer is armed here. Release the process and any
+			// previous snapshot immediately if staging the copy failed.
+			d.close()
+			activeEditorDaemon = nil
 			return localEditorReply{}, err
 		}
 		req := make(map[string]any, len(request)+1)
@@ -380,9 +384,11 @@ func runEditorDaemonRead(ctx context.Context, appDir, sourceDir string, savedCop
 			}
 			return localEditorReply{}, fmt.Errorf("本机词条编辑失败：%w", err)
 		}
-		d.idle = time.AfterFunc(editorDaemonIdleTimeout, func() {
+		var idle *time.Timer
+		idle = time.AfterFunc(editorDaemonIdleTimeout, func() {
 			editorDaemonMu.Lock()
-			if activeEditorDaemon == d {
+			// Stop can race a previous callback already waiting for the lock.
+			if activeEditorDaemon == d && d.idle == idle {
 				activeEditorDaemon = nil
 				editorDaemonMu.Unlock()
 				d.close()
@@ -390,6 +396,7 @@ func runEditorDaemonRead(ctx context.Context, appDir, sourceDir string, savedCop
 			}
 			editorDaemonMu.Unlock()
 		})
+		d.idle = idle
 		return reply, err
 	}
 	return localEditorReply{}, errors.New("无法读取本机词条处理结果")

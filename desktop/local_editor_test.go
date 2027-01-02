@@ -476,10 +476,54 @@ func TestLocalEditorReadInventoryStatCacheInvalidatesOnChange(t *testing.T) {
 	}
 }
 
-func TestLocalEditorShutdownCancelsActiveAndQueuedReads(t *testing.T) {
-	_, _, st := savedEditorFixture(t)
-	a := newNativeApp(&shellService{})
-	defer a.appCancel()
+func TestLocalEditorDaemonClosesOnCopyFailure(t *testing.T) {
+	closeEditorDaemon()
+	t.Cleanup(closeEditorDaemon)
+	released := false
+	d := &editorDaemon{
+		appDir: t.TempDir(), tempRoot: os.TempDir(), tmpDir: t.TempDir(),
+		idle: time.NewTimer(time.Hour), release: func() { released = true },
+	}
+	editorDaemonMu.Lock()
+	activeEditorDaemon = d
+	editorDaemonMu.Unlock()
+	_, err := runEditorDaemonRead(t.Context(), d.appDir, t.TempDir(), true, map[string]any{"operation": "editor_list"})
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected missing source database, got %v", err)
+	}
+	if activeEditorDaemon != nil || !released {
+		t.Error("copy failure left a daemon running without an idle timer")
+	}
+	if _, err := os.Stat(d.tmpDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("daemon temporary directory still exists: %v", err)
+	}
+}
+
+func TestLocalEditorNativeFailedSnapshotsAreRemoved(t *testing.T) {
+	app, work := nativeEditorFixture(t)
+	// SQLite can back up an empty file, but the resulting snapshot has no
+	// FineSub tables. Each retry must clean up before accepting more work.
+	writeLocalFixture(t, work, "knowledge.sqlite", nil)
+	for i := 1; i <= 3; i++ {
+		_, err := runEditorDaemonRead(t.Context(), app, work, false, map[string]any{"operation": "editor_list"})
+		if err == nil || !strings.Contains(err.Error(), "请选择 FineSub 或 Nonoka 的知识库文件") {
+			t.Fatalf("expected snapshot validation failure, got %v", err)
+		}
+		editorDaemonMu.Lock()
+		d := activeEditorDaemon
+		editorDaemonMu.Unlock()
+		if d == nil {
+			t.Fatal("validation failure unexpectedly stopped the daemon")
+		}
+		snapshots, err := filepath.Glob(filepath.Join(d.tmpDir, "snap-*"))
+		if err != nil || len(snapshots) != 0 {
+			t.Errorf("attempt %d retained %v: %v", i, snapshots, err)
+		}
+	}
+}
+
+func blockedEditorDaemon(t *testing.T) io.Reader {
+	t.Helper()
 	// A fake daemon accepts the request and never sends a reply until killed.
 	input, stdin := io.Pipe()
 	stdout, output := io.Pipe()
@@ -487,17 +531,26 @@ func TestLocalEditorShutdownCancelsActiveAndQueuedReads(t *testing.T) {
 		_ = input.Close()
 		_ = output.Close()
 	}
-	defer kill()
 	closeEditorDaemon()
+	t.Cleanup(closeEditorDaemon)
+	t.Cleanup(kill)
 	editorDaemonMu.Lock()
 	activeEditorDaemon = &editorDaemon{
 		appDir: filepath.Join(os.Getenv("APPDATA"), "Nonoka X"), tempRoot: os.TempDir(),
 		stdin: stdin, stdout: bufio.NewReader(stdout), kill: kill,
 	}
 	editorDaemonMu.Unlock()
+	return input
+}
+
+func TestLocalEditorShutdownCancelsActiveAndQueuedReads(t *testing.T) {
+	_, _, st := savedEditorFixture(t)
+	a := newNativeApp(&shellService{})
+	defer a.appCancel()
+	input := blockedEditorDaemon(t)
 	results := make(chan error, 2)
 	read := func(id string) {
-		_, err := a.readEditorDocument(st.Active, "test-library", id)
+		_, err := a.readEditorDocument(a.editorContext(), st.Active, "test-library", id)
 		results <- err
 	}
 	go read("one")
@@ -527,9 +580,7 @@ func TestLocalEditorShutdownCancelsActiveAndQueuedReads(t *testing.T) {
 	select {
 	case <-closed:
 	case <-time.After(3 * time.Second):
-		kill()
-		<-closed
-		t.Error("shutting down waited for a blocked read")
+		t.Fatal("shutting down waited for a blocked read")
 	}
 	for range 2 {
 		select {

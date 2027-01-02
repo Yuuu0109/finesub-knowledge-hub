@@ -187,8 +187,7 @@ func (a *nativeApp) createEditorEntry() {
 		return
 	}
 	svc := a.svc
-	e.readGen++
-	e.loadingID = ""
+	e.cancelEntryRead()
 	var result LocalEntryCreateResult
 	a.task("正在新建词条", func() error {
 		var err error
