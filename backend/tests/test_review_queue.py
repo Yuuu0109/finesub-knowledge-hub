@@ -133,3 +133,24 @@ def test_worker_rechecks_group_if_already_published_peer_changes_while_queued():
     assert release['status'] == 'failed'
     assert '关联变更组' in release['report']['errors'][0]
     assert not release['current']
+
+
+def test_release_status_endpoint_is_lightweight_and_tracks_transitions():
+    a = client()
+    upload(a)
+    item = latest(a)
+    approve(a, item)
+    queued = publish(a, [item], run=False)
+    during = a.get(f'/api/releases/status?ids={queued}')
+    assert during.is_success
+    body = during.json()
+    assert body['processing'] is True
+    assert body['latest_release'] is None
+    assert body['statuses'] == {queued: 'queued'}
+    assert run_once()
+    after = a.get(f'/api/releases/status?ids={queued}')
+    assert after.is_success
+    done = after.json()
+    assert done['processing'] is False
+    assert done['latest_release'] == queued
+    assert done['statuses'] == {queued: 'ready'}

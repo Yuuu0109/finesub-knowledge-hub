@@ -1,4 +1,6 @@
 """Pinned FineSub validation. Only the operator can choose executable source."""
+from collections import OrderedDict
+import copy
 import hashlib
 import io
 import json
@@ -8,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import zipfile
 
 from . import compat, node_markdown as grammar
@@ -88,6 +91,12 @@ def _invoke(profile, payload, *, src=None, target=None, parent_store=None):
         return {**engine, **report}
 
 
+_PROJECT_CACHE_LOCK = threading.Lock()
+_PROJECT_CACHE: OrderedDict[tuple[str, str, str, str], dict] = OrderedDict()
+_PROJECT_CACHE_MAX = 4096
+_REAL_INVOKE = _invoke
+
+
 def project(profile, entries, *, src=None):
     """Parse a batch without creating a database, never executing an uploaded engine.
 
@@ -100,20 +109,46 @@ def project(profile, entries, *, src=None):
                            if cat in grammar.CATEGORIES and content)
     if not unique:
         return {}
-    report = _invoke(profile, {'entries': list(unique)}, src=src)
-    result = dict(zip(unique, report['projections'], strict=True))
-    for (_, content), view in result.items():
-        # FineSub removes guidance before numbering lines. Evidence cites
-        # positions in the source, not the shorter parsed projection.
-        if 'error' in view:
-            continue
-        lines = grammar.clean_lines(content)
-        if view['intro']:
-            view['intro_line'] = next((number for number, line in lines[1:] if line.strip()), 2)
-        for row in view['rows']:
-            if not 1 <= row['line'] <= len(lines):
-                raise ValueError('原生解析行号与来源不一致，请核对文件换行和注释')
-            row['line'] = lines[row['line'] - 1][0]
+    use_cache = _invoke is _REAL_INVOKE
+    result = {}
+    missing = []
+    cache_scope = ''
+    if use_cache:
+        cache_scope = str(Path(src or os.environ[SOURCES[profile]]).resolve())
+        with _PROJECT_CACHE_LOCK:
+            for key in unique:
+                cache_key = (profile, cache_scope, key[0], compat.digest(key[1]))
+                cached = _PROJECT_CACHE.get(cache_key)
+                if cached is not None:
+                    _PROJECT_CACHE.move_to_end(cache_key)
+                    result[key] = copy.deepcopy(cached)
+                else:
+                    missing.append(key)
+    else:
+        missing = list(unique)
+    if missing:
+        report = _invoke(profile, {'entries': missing}, src=src)
+        fresh = dict(zip(missing, report['projections'], strict=True))
+        for (cat, content), view in fresh.items():
+            # FineSub removes guidance before numbering lines. Evidence cites
+            # positions in the source, not the shorter parsed projection.
+            if 'error' not in view:
+                lines = grammar.clean_lines(content)
+                if view['intro']:
+                    view['intro_line'] = next((number for number, line in lines[1:] if line.strip()), 2)
+                for row in view['rows']:
+                    if not 1 <= row['line'] <= len(lines):
+                        raise ValueError('原生解析行号与来源不一致，请核对文件换行和注释')
+                    row['line'] = lines[row['line'] - 1][0]
+            result[(cat, content)] = view
+        if use_cache:
+            with _PROJECT_CACHE_LOCK:
+                for key, view in fresh.items():
+                    cache_key = (profile, cache_scope, key[0], compat.digest(key[1]))
+                    _PROJECT_CACHE[cache_key] = copy.deepcopy(view)
+                    _PROJECT_CACHE.move_to_end(cache_key)
+                    while len(_PROJECT_CACHE) > _PROJECT_CACHE_MAX:
+                        _PROJECT_CACHE.popitem(last=False)
     return result
 
 

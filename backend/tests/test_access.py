@@ -90,18 +90,27 @@ def test_unexpired_legacy_access_and_admin_cookies_are_ignored():
 
 
 @pytest.mark.parametrize('action', ['sign-in', 'login'])
-def test_login_throttle_counts_failures_without_locking_out_the_right_password(action):
+def test_login_throttle_blocks_same_ip_before_password_check_without_locking_other_ips(action):
     browser = TestClient(app)
+    other_ip = TestClient(app, client=('203.0.113.10', 50000))
     if action == 'login':
         browser = client()
         browser.headers['X-CSRF-Token'] = browser.post('/api/auth/logout').json()['csrf']
+        other_ip = TestClient(app, client=('203.0.113.10', 50000))
+        res = other_ip.post('/api/auth/sign-in', json=ADMIN)
+        assert res.is_success
+        other_ip.headers['X-CSRF-Token'] = res.json()['csrf']
+        other_ip.headers['X-CSRF-Token'] = other_ip.post('/api/auth/logout').json()['csrf']
     path = '/api/auth/' + action
     for _ in range(10):
         assert browser.post(path, json={**ADMIN, 'password': 'incorrect'}).status_code == 401
     assert browser.post(path, json={**ADMIN, 'password': 'incorrect'}).status_code == 429
+    # Even the right password from the throttled IP must be blocked before password verification.
+    assert browser.post(path, json=ADMIN).status_code == 429
     if action == 'sign-in':
         assert not browser.cookies.get('review_access')
-    result = browser.post(path, json=ADMIN)
+    # Another IP is not locked out and can still authenticate normally.
+    result = other_ip.post(path, json=ADMIN)
     assert result.is_success and result.json()['user']['role'] == 'admin'
 
 
