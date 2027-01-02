@@ -166,6 +166,13 @@ func TestNativeEditorCreateEngineRoundTrip(t *testing.T) {
 		t.Fatal("duplicate name lost form values or changed active document", tt.Texts())
 	}
 	click("取消")
+	if e.create == nil || a.dialog.yes == nil {
+		t.Fatal("duplicate entry form was discarded without confirmation")
+	}
+	click("确认")
+	if e.create != nil || a.dialog.yes != nil || e.document != style {
+		t.Fatal("discarding the duplicate entry did not return to the original document")
+	}
 	changed := strings.Replace(style.content, "日常对话风格。", "修改后的风格。", 1)
 	style.body.Buffer.Set(changed)
 	tt.Frame()

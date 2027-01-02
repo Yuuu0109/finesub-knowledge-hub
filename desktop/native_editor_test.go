@@ -551,3 +551,22 @@ func TestNativeEditorSwitchEntryShowsDetailLoadingWithoutFullScreenModal(t *test
 		t.Fatal("full-screen modal overlay should not appear when switching entries")
 	}
 }
+
+func TestNativeEditorSaveShortcutDuringEntrySwitch(t *testing.T) {
+	a := editorAppFixture(t, "原文")
+	savedEditorFixture(t)
+	e := &a.editor
+	e.document.body.Buffer.Set("第一条未保存的修改")
+	if err := a.flushEditor(); err != nil {
+		t.Fatal(err)
+	}
+	e.loadingID, e.selected, e.readGen = "two", 1, 7
+	tt := editorTester(a, 1000)
+	tt.Key(ui.Cmd, ui.KeyS)
+	if e.loadingID != "two" || e.readGen != 7 || e.selected != 1 || e.message != "" {
+		t.Fatalf("save interrupted the pending selection: loading=%q gen=%d selected=%d message=%q", e.loadingID, e.readGen, e.selected, e.message)
+	}
+	if e.document.entry.ID != "one" || !e.document.dirty() || e.document.stored == nil || e.document.stored.Content != "第一条未保存的修改" {
+		t.Fatal("the previous entry's draft was not preserved")
+	}
+}

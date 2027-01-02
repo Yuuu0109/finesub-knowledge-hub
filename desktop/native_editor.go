@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -187,6 +188,13 @@ func (a *nativeApp) enterEditor() {
 	a.loadEditorLibrary("", true)
 }
 
+func (a *nativeApp) editorContext() context.Context {
+	if a.appCtx != nil {
+		return a.appCtx
+	}
+	return context.Background()
+}
+
 func (a *nativeApp) loadEditorLibrary(slot string, refresh bool) {
 	a.openEditorLibrary(slot, refresh, "")
 }
@@ -233,7 +241,7 @@ func (a *nativeApp) openEditorLibrary(slot string, refresh bool, expected string
 		if slot == "" && status.Active != "" {
 			return errors.New("本机使用的知识库已更改，请重新选择要编辑的知识库。")
 		}
-		library, err = svc.ListLocalEntries(slot)
+		library, err = svc.listLocalEntries(a.editorContext(), slot)
 		if err != nil {
 			return err
 		}
@@ -285,7 +293,7 @@ func (a *nativeApp) openEditorLibrary(slot string, refresh bool, expected string
 }
 
 func (a *nativeApp) readEditorDocument(slot, library, id string) (*editorDocument, error) {
-	entry, err := a.svc.ReadLocalEntry(slot, library, id)
+	entry, err := a.svc.readLocalEntry(a.editorContext(), slot, library, id)
 	if err != nil {
 		return nil, err
 	}
@@ -322,6 +330,9 @@ func (a *nativeApp) loadEditorEntry(id string, discard bool) {
 	}
 	run := func() {
 		doc, err := a.readEditorDocument(slot, library, id)
+		if a.editorContext().Err() != nil {
+			return
+		}
 		a.update(func() {
 			if e.readGen != gen || a.route != "local/edit" || e.slot != slot || e.library.LibraryKey != library {
 				return
@@ -406,7 +417,7 @@ func (e *editorState) filterEditorEntries() {
 func (a *nativeApp) saveEditor(confirmed bool) {
 	e := &a.editor
 	d := e.document
-	if d == nil || a.busy != "" || e.library.ReadOnlyReason != "" {
+	if d == nil || e.loadingID != "" || a.busy != "" || e.library.ReadOnlyReason != "" {
 		return
 	}
 	// Explicit save stays available even when the local draft store failed.

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -279,22 +280,23 @@ func (d *editorDaemon) prepareSource(sourceDir string, savedCopy bool) (string, 
 	return dest, nil
 }
 
-func (d *editorDaemon) call(request map[string]any) (localEditorReply, error, bool) {
+func (d *editorDaemon) call(ctx context.Context, request map[string]any) (localEditorReply, error, bool) {
 	var reply localEditorReply
 	line, err := json.Marshal(request)
 	if err != nil {
 		return reply, err, false
 	}
 	line = append(line, '\n')
-	if _, err := d.stdin.Write(line); err != nil {
-		return reply, err, true
-	}
 	type readResult struct {
 		data []byte
 		err  error
 	}
 	ch := make(chan readResult, 1)
 	go func() {
+		if _, err := d.stdin.Write(line); err != nil {
+			ch <- readResult{err: err}
+			return
+		}
 		data, err := d.stdout.ReadBytes('\n')
 		ch <- readResult{data, err}
 	}()
@@ -303,10 +305,18 @@ func (d *editorDaemon) call(request map[string]any) (localEditorReply, error, bo
 	var res readResult
 	select {
 	case res = <-ch:
+	case <-ctx.Done():
+		err = ctx.Err()
 	case <-timer.C:
+		err = errors.New("本机词条读取超时")
+	}
+	if err != nil {
+		// Killing the child unblocks either pipe. Join the I/O before Wait
+		// closes the descriptors or another request uses this daemon.
 		d.kill()
+		d.kill = nil
 		<-ch
-		return reply, errors.New("本机词条读取超时"), true
+		return reply, err, true
 	}
 	if res.err != nil {
 		return reply, res.err, true
@@ -328,11 +338,15 @@ func (d *editorDaemon) call(request map[string]any) (localEditorReply, error, bo
 	return envelope.Result, nil, false
 }
 
-func runEditorDaemonRead(appDir, sourceDir string, savedCopy bool, request map[string]any) (localEditorReply, error) {
+func runEditorDaemonRead(ctx context.Context, appDir, sourceDir string, savedCopy bool, request map[string]any) (localEditorReply, error) {
 	editorDaemonMu.Lock()
 	defer editorDaemonMu.Unlock()
 	tempRoot := os.TempDir()
 	for attempt := 0; attempt < 2; attempt++ {
+		// Shutdown cancels both queued reads and retries before taking this lock.
+		if err := ctx.Err(); err != nil {
+			return localEditorReply{}, err
+		}
 		if activeEditorDaemon != nil && (activeEditorDaemon.appDir != appDir || activeEditorDaemon.tempRoot != tempRoot) {
 			activeEditorDaemon.close()
 			activeEditorDaemon = nil
@@ -357,7 +371,7 @@ func runEditorDaemonRead(appDir, sourceDir string, savedCopy bool, request map[s
 			req[k] = v
 		}
 		req["source"] = src
-		reply, err, transportErr := d.call(req)
+		reply, err, transportErr := d.call(ctx, req)
 		if transportErr {
 			d.close()
 			activeEditorDaemon = nil
@@ -617,7 +631,7 @@ func (lib localEditorLibrary) run(tmp, dir, operation, libraryKey string, reques
 	return reply, lib.recheck()
 }
 
-func (lib localEditorLibrary) runRead(operation, libraryKey string, request map[string]any) (localEditorReply, error) {
+func (lib localEditorLibrary) runRead(ctx context.Context, operation, libraryKey string, request map[string]any) (localEditorReply, error) {
 	request["operation"] = operation
 	var reply localEditorReply
 	var err error
@@ -626,7 +640,7 @@ func (lib localEditorLibrary) runRead(operation, libraryKey string, request map[
 		if appDir == "" {
 			appDir = filepath.Join(os.Getenv("APPDATA"), "Nonoka X")
 		}
-		reply, err = runEditorDaemonRead(appDir, lib.dir, lib.savedLive != "", request)
+		reply, err = runEditorDaemonRead(ctx, appDir, lib.dir, lib.savedLive != "", request)
 	} else {
 		tmp, tmpErr := os.MkdirTemp("", "finesub-read-")
 		if tmpErr != nil {
@@ -656,13 +670,20 @@ func (lib localEditorLibrary) runRead(operation, libraryKey string, request map[
 }
 
 func (s *shellService) ListLocalEntries(slotName string) (LocalEntryList, error) {
+	return s.listLocalEntries(context.Background(), slotName)
+}
+
+func (s *shellService) listLocalEntries(ctx context.Context, slotName string) (LocalEntryList, error) {
 	nonokaMu.Lock()
 	defer nonokaMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return LocalEntryList{}, err
+	}
 	lib, err := resolveEditorLibraryMode(slotName, true)
 	if err != nil {
 		return LocalEntryList{}, err
 	}
-	reply, err := lib.runRead("editor_list", "", map[string]any{})
+	reply, err := lib.runRead(ctx, "editor_list", "", map[string]any{})
 	if err != nil {
 		return LocalEntryList{}, err
 	}
@@ -684,12 +705,19 @@ func (entry LocalEntry) validContent() bool {
 }
 
 func (s *shellService) ReadLocalEntry(slotName, libraryKey, id string) (LocalEntry, error) {
-	nonokaMu.Lock()
-	defer nonokaMu.Unlock()
-	return readLocalEntry(slotName, libraryKey, id)
+	return s.readLocalEntry(context.Background(), slotName, libraryKey, id)
 }
 
-func readLocalEntry(slotName, libraryKey, id string) (LocalEntry, error) {
+func (s *shellService) readLocalEntry(ctx context.Context, slotName, libraryKey, id string) (LocalEntry, error) {
+	nonokaMu.Lock()
+	defer nonokaMu.Unlock()
+	return readLocalEntryLocked(ctx, slotName, libraryKey, id)
+}
+
+func readLocalEntryLocked(ctx context.Context, slotName, libraryKey, id string) (LocalEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return LocalEntry{}, err
+	}
 	if libraryKey == "" || id == "" {
 		return LocalEntry{}, errors.New("请选择本机词条")
 	}
@@ -697,7 +725,7 @@ func readLocalEntry(slotName, libraryKey, id string) (LocalEntry, error) {
 	if err != nil {
 		return LocalEntry{}, err
 	}
-	reply, err := lib.runRead("editor_read", libraryKey, map[string]any{"id": id})
+	reply, err := lib.runRead(ctx, "editor_read", libraryKey, map[string]any{"id": id})
 	if err != nil {
 		return LocalEntry{}, err
 	}
@@ -889,7 +917,7 @@ func (s *shellService) SaveLocalEntry(input LocalEntrySaveInput) (LocalEntrySave
 }
 
 func localEditorConflict(input LocalEntrySaveInput) (LocalEntrySaveResult, error) {
-	latest, err := readLocalEntry(input.SlotName, input.LibraryKey, input.ID)
+	latest, err := readLocalEntryLocked(context.Background(), input.SlotName, input.LibraryKey, input.ID)
 	if err != nil {
 		return LocalEntrySaveResult{}, err
 	}

@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func savedEditorFixture(t *testing.T) (localEditorLibrary, string, NonokaSlotsState) {
@@ -469,5 +473,72 @@ func TestLocalEditorReadInventoryStatCacheInvalidatesOnChange(t *testing.T) {
 	writeLocalFixture(t, lib.dir, "rendered/common/tampered.md", []byte("# 外部修改\n"))
 	if _, err := resolveEditorLibraryMode(lib.slotName, true); err == nil {
 		t.Fatal("stat cache failed to detect on-disk change")
+	}
+}
+
+func TestLocalEditorShutdownCancelsActiveAndQueuedReads(t *testing.T) {
+	_, _, st := savedEditorFixture(t)
+	a := newNativeApp(&shellService{})
+	defer a.appCancel()
+	// A fake daemon accepts the request and never sends a reply until killed.
+	input, stdin := io.Pipe()
+	stdout, output := io.Pipe()
+	kill := func() {
+		_ = input.Close()
+		_ = output.Close()
+	}
+	defer kill()
+	closeEditorDaemon()
+	editorDaemonMu.Lock()
+	activeEditorDaemon = &editorDaemon{
+		appDir: filepath.Join(os.Getenv("APPDATA"), "Nonoka X"), tempRoot: os.TempDir(),
+		stdin: stdin, stdout: bufio.NewReader(stdout), kill: kill,
+	}
+	editorDaemonMu.Unlock()
+	results := make(chan error, 2)
+	read := func(id string) {
+		_, err := a.readEditorDocument(st.Active, "test-library", id)
+		results <- err
+	}
+	go read("one")
+	started := make(chan error, 1)
+	go func() {
+		_, err := bufio.NewReader(input).ReadBytes('\n')
+		started <- err
+	}()
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case err := <-results:
+		t.Fatalf("read failed before reaching the daemon: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("daemon did not receive the read request")
+	}
+	go read("two")
+	// OnClosed cancels the app before synchronously closing the daemon.
+	a.appCancel()
+	closed := make(chan struct{})
+	go func() {
+		closeEditorDaemon()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		kill()
+		<-closed
+		t.Error("shutting down waited for a blocked read")
+	}
+	for range 2 {
+		select {
+		case err := <-results:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("read retried or reopened the daemon after shutdown: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("queued read did not finish")
+		}
 	}
 }
