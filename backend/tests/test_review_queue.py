@@ -43,6 +43,29 @@ def test_cursor_does_not_skip_after_decision_and_preserves_scope():
     assert a.get('/api/entries?after=missing').status_code == 404
 
 
+def test_reopened_revision_has_a_new_decision_count_in_list_and_detail():
+    a, member = client(), client('member')
+    upload(a)
+    entry = latest(a)
+    path = f'/api/entries/{entry["entry_id"]}'
+
+    def check_pending(count):
+        pending = a.get('/api/entries?status=pending&limit=1').json()['items']
+        assert len(pending) == 1
+        for row in (pending[0], a.get(path).json()['entry']):
+            assert row['id'] == entry['id'] and row['status'] == 'pending'
+            assert row['decision_count'] == count
+
+    check_pending(0)
+    for count, verdict in enumerate(('changes', 'evidence'), 1):
+        approve(a, entry)
+        response = member.post(path + '/reviews', json={'revision_id': entry['id'], 'verdict': verdict, 'body': '需补充'})
+        assert response.json()['status'] == 'pending'
+        check_pending(count)
+        member.post(path + '/reviews', json={'revision_id': entry['id'], 'verdict': 'note', 'body': '普通备注'})
+        check_pending(count)
+
+
 def test_diff_can_compare_to_published_instead_of_previous_revision():
     a = client()
     upload(a)

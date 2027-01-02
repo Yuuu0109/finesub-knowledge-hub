@@ -107,22 +107,46 @@ func (a *nativeApp) loadReviewDetail(revision, compare string) {
 		d.preparePreview()
 		return nil
 	}, func() {
-		if r.anchor == "" {
-			r.anchor = d.Entry.ID
-			if d.Entry.Number > 1 && r.filters.reviewing() {
-				r.tab = 2
+		// Only discard input after the new version has loaded. A refresh,
+		// retry or conflict can change revisions just like the version picker.
+		changed := r.detail != nil && r.detail.Entry.ID != d.Entry.ID
+		show := func() {
+			if changed && revision != "" {
+				r.tab = 0
 			}
+			a.showReviewDetail(&d)
 		}
-		if r.detail == nil || r.detail.Entry.ID != d.Entry.ID {
-			r.reason = ""
-			r.note = ""
+		if changed && r.unsavedDetail() {
+			a.confirm("切换修订并放弃未提交内容？", "切换后，原修订的备注和裁决理由将丢失。", show)
+			return
 		}
-		r.detail = &d
-		a.startReviewEdit(d.Entry, false)
-		if r.edit.key == "" && r.tab == 3 {
-			r.tab = 0
-		}
+		show()
 	})
+}
+
+func (a *nativeApp) showReviewDetail(d *reviewDetail) {
+	r := &a.review
+	if r.anchor == "" {
+		r.anchor = d.Entry.ID
+		if d.Entry.Number > 1 && r.filters.reviewing() {
+			r.tab = 2
+		}
+	}
+	if r.seen == nil {
+		r.seen = reviewVisits{}
+	}
+	if r.detail != nil && !r.seen.visited(d.Entry, r.filters.Status) {
+		r.finished = false
+	}
+	r.seen[d.Entry.ID] = reviewVisit{d.Entry.Status, d.Entry.DecisionCount}
+	if r.detail == nil || r.detail.Entry.ID != d.Entry.ID {
+		r.reason, r.note = "", ""
+	}
+	r.detail = d
+	a.startReviewEdit(d.Entry, false)
+	if r.edit.key == "" && r.tab == 3 {
+		r.tab = 0
+	}
 }
 
 func (a *nativeApp) nextReview() {
@@ -142,14 +166,11 @@ func (a *nativeApp) nextReview() {
 		return
 	}
 	seen := maps.Clone(r.seen)
-	if seen == nil {
-		seen = map[string]bool{}
-	}
-	// Keep the original cursor for ordering. Saving a new revision in this
-	// view can also move the document we just read to the front of the queue.
-	seen[r.anchor] = true
+	// Keep the original cursor for ordering, even after saving a new revision.
+	// A decision can update the displayed status without a detail reload.
 	if r.detail != nil {
-		seen[r.detail.Entry.ID] = true
+		e := r.detail.Entry
+		seen[e.ID] = reviewVisit{e.Status, e.DecisionCount}
 	}
 	filters, anchor := r.filters, r.anchor
 	var next string
@@ -165,7 +186,7 @@ func (a *nativeApp) nextReview() {
 				return err
 			}
 			for _, item := range list.Items {
-				if !seen[item.ID] {
+				if !seen.visited(item, filters.Status) {
 					next = item.EntryID
 					return nil
 				}
@@ -185,6 +206,7 @@ func (a *nativeApp) nextReview() {
 		}
 	}, func() {
 		if next == "" {
+			r.seen = seen
 			r.finished = true
 			a.loadReviewDetail("", "previous")
 			return
@@ -245,21 +267,28 @@ func (a *nativeApp) saveReviewRevision() {
 	if e.Delete {
 		operation = "delete"
 	}
+	discardInputs := r.unsavedDetail()
 	save := func() {
 		a.reviewPost("revisions", object{"base_revision": e.BaseRevision, "content": e.Content, "source": e.Source, "operation": operation}, func() {
 			a.clearReviewEdit()
+			if discardInputs {
+				r.note, r.reason = "", ""
+			}
 			r.tab = 2
 			a.toast("新版本已保存")
 			a.loadReviewDetail("", "previous")
 		})
 	}
-	if e.Delete || r.detail.Entry.Push != nil {
+	if e.Delete || r.detail.Entry.Push != nil || discardInputs {
 		warning := ""
 		if e.Delete {
 			warning = "此修订将提议删除整个词条。"
 		}
 		if r.detail.Entry.Push != nil {
 			warning += reviewPushWarning
+		}
+		if discardInputs {
+			warning += "保存成功后将放弃原修订未提交的备注和裁决理由。"
 		}
 		a.confirm("保存新版本", warning, save)
 	} else {
@@ -313,22 +342,11 @@ func (a *nativeApp) reviewDetailView(c *ui.Context) {
 			choice := options[max(idx, 0)]
 			if selectField(c, &choice, options).Label("切换版本").Disabled(a.busy != "" || r.request != nil).Changed() {
 				nextRev := d.Versions[slices.Index(options, choice)].ID
-				kind := d.Comparison.Kind
-				switchVersion := func() {
-					r.tab = 0
-					a.loadReviewDetail(nextRev, kind)
-				}
-				if r.unsavedDetail() {
-					a.confirm("放弃未保存的内容？", "切换版本后，当前未提交的审核备注或裁决理由将丢失。", func() {
-						r.note, r.reason = "", ""
-						switchVersion()
-					})
-				} else {
-					switchVersion()
-				}
+				a.loadReviewDetail(nextRev, d.Comparison.Kind)
 			}
 		}
 		if secondaryButton(c, "刷新").Disabled(a.busy != "" || r.request != nil).Clicked() {
+			r.finished = false
 			a.loadReviewDetail("", "previous")
 		}
 		if secondaryButton(c, "下一条").Disabled(a.busy != "" || r.request != nil || r.finished).Clicked() {

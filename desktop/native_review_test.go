@@ -518,6 +518,147 @@ func TestNativeReviewQueueTracksRevisionsAndSkipsSeenPages(t *testing.T) {
 	}
 }
 
+func TestNativeReviewReopenedRevision(t *testing.T) {
+	for _, scenario := range []string{"本人通过后重开", "其他管理员通过后重开"} {
+		t.Run(scenario, func(t *testing.T) {
+			decisions := 0
+			a := reviewTestApp(t, "admin", func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case "/api/entries/A/decision":
+					fmt.Fprint(w, `{"status":"approved"}`)
+				case "/api/entries/A", "/api/entries/B":
+					id := strings.TrimPrefix(req.URL.Path, "/api/entries/")
+					n := 0
+					if id == "A" {
+						n = decisions
+					}
+					fmt.Fprintf(w, `{"entry":{"id":"%s1","entry_id":"%s","current_revision":"%s1","status":"pending","decision_count":%d}}`, id, id, id, n)
+				case "/api/entries":
+					switch req.URL.Query().Get("after") {
+					case "A1":
+						fmt.Fprint(w, `{"total":1,"items":[{"id":"B1","entry_id":"B","status":"pending"}]}`)
+					case "B1":
+						fmt.Fprint(w, `{"total":0,"items":[]}`)
+					default:
+						fmt.Fprintf(w, `{"total":2,"items":[{"id":"A1","entry_id":"A","status":"pending","decision_count":%d},{"id":"B1","entry_id":"B","status":"pending"}]}`, decisions)
+					}
+				default:
+					t.Errorf("unexpected request: %s", req.URL)
+				}
+			})
+			a.goTo("review", "A", "status=pending")
+			if scenario == "本人通过后重开" {
+				a.decideReview("approved")
+				// A server without decision_count still reports the status.
+			} else {
+				a.nextReview()
+				decisions++
+			}
+			if a.param != "B" {
+				t.Fatal(a.param, a.message)
+			}
+			a.nextReview()
+			if a.param != "A" || a.review.finished {
+				t.Fatal("同一修订重开后漏审", a.param, a.message)
+			}
+			a.nextReview()
+			if !a.review.finished {
+				t.Fatal("未发生新裁决时不应反复回绕")
+			}
+		})
+	}
+}
+
+func TestNativeReviewConflictProtectsInputs(t *testing.T) {
+	version := "a1"
+	a := reviewTestApp(t, "admin", func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/api/entries/A":
+			fmt.Fprintf(w, `{"entry":{"id":%q,"entry_id":"A","current_revision":%q,"status":"pending"}}`, version, version)
+		case "/api/entries/A/decision":
+			version = "a2"
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"detail":"内容版本已经变化，请刷新后重新裁决"}`)
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+	a.goTo("review", "A", "status=pending")
+	r := &a.review
+	r.autoNext, r.note, r.reason = false, "旧版备注", "旧版裁决理由"
+	tt := ui.NewTester(a.view, 1100, 760)
+	clickReviewTest(t, tt, "刷新")
+	if a.dialog.yes != nil || !r.unsavedDetail() {
+		t.Fatal("同一修订刷新不应干扰输入")
+	}
+	clickReviewTest(t, tt, "通过")
+	if version != "a2" || a.dialog.yes == nil || r.detail.Entry.ID != "a1" {
+		t.Fatal("裁决冲突后未经确认切换修订", r.detail.Entry.ID, a.message)
+	}
+	clickReviewTest(t, tt, "取消")
+	if r.note != "旧版备注" || r.reason != "旧版裁决理由" || r.detail.Entry.ID != "a1" {
+		t.Fatal("取消后丢失原版输入")
+	}
+	clickReviewTest(t, tt, "刷新")
+	if a.dialog.yes == nil {
+		t.Fatal("手动刷新切换版本也需确认")
+	}
+	clickReviewTest(t, tt, "确认")
+	if r.detail.Entry.ID != "a2" || r.unsavedDetail() {
+		t.Fatal("旧版输入被带入新版本")
+	}
+}
+
+func TestNativeReviewNewRevisionProtectsInputs(t *testing.T) {
+	posts := 0
+	a := reviewTestApp(t, "admin", func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/api/entries/A":
+			version := "a1"
+			if posts == 2 {
+				version = "a2"
+			}
+			fmt.Fprintf(w, `{"entry":{"id":%q,"entry_id":"A","current_revision":%q,"status":"pending"}}`, version, version)
+		case "/api/entries/A/revisions":
+			posts++
+			if posts == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, `{"id":"a2"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	a.goTo("review", "A", "status=pending")
+	r := &a.review
+	r.note, r.reason, r.edit.Content = "旧版备注", "旧版理由", "正文改动"
+	tt := ui.NewTester(a.view, 1100, 760)
+	a.saveReviewRevision()
+	if posts != 0 || !strings.Contains(a.dialog.body, "裁决理由") {
+		t.Fatal("保存新修订前需要明确确认放弃输入")
+	}
+	tt.Frame()
+	clickReviewTest(t, tt, "取消")
+	if posts != 0 || !r.edit.dirty() || r.note != "旧版备注" || r.reason != "旧版理由" {
+		t.Fatal("取消保存丢失输入")
+	}
+	for i := 1; i <= 2; i++ {
+		a.saveReviewRevision()
+		tt.Frame()
+		clickReviewTest(t, tt, "确认")
+		if posts != i || a.dialog.yes != nil {
+			t.Fatal("提交次数错误或二次确认", posts, a.message)
+		}
+		if i == 1 && (!r.edit.dirty() || r.note != "旧版备注" || r.reason != "旧版理由") {
+			t.Fatal("保存失败丢失输入")
+		}
+	}
+	if r.detail.Entry.ID != "a2" || r.unsavedDetail() || r.edit.dirty() {
+		t.Fatal("保存成功后未切换到新的修订")
+	}
+}
+
 func TestNativeReviewDecisionConfirmsBeforeDiscardingNote(t *testing.T) {
 	posts := 0
 	a := reviewTestApp(t, "admin", func(w http.ResponseWriter, req *http.Request) {

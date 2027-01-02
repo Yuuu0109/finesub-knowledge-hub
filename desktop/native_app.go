@@ -30,7 +30,7 @@ type nativeApp struct {
 	editor              editorState
 	review              reviewState
 	reviewAutoNextOff   bool
-	pendingReviewSeen   map[string]bool
+	pendingReviewSeen   reviewVisits
 	ingest              ingestState
 	account             accountState
 	releases            releaseState

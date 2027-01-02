@@ -25,6 +25,7 @@ type reviewEntry struct {
 	Group                                                                        string `json:"group_id"`
 	Number                                                                       int
 	Count                                                                        int `json:"review_count"`
+	DecisionCount                                                                int `json:"decision_count"`
 	Published                                                                    bool
 	Push                                                                         object `json:"push_summary"`
 }
@@ -56,6 +57,29 @@ type reviewList struct {
 	Total int
 }
 
+type reviewVisit struct {
+	status    string
+	decisions int
+}
+
+type reviewVisits map[string]reviewVisit
+
+func (v reviewVisits) visited(item reviewEntry, filterStatus string) bool {
+	last, ok := v[item.ID]
+	if !ok {
+		return false
+	}
+	if item.Status == "" {
+		item.Status = filterStatus
+	}
+	// A late objection reopens an approved revision without changing its ID.
+	// The count also catches an approval and reopening between two visits.
+	if item.Status != "pending" {
+		return true
+	}
+	return (last.status == "pending" || last.status == "") && item.DecisionCount <= last.decisions
+}
+
 type reviewState struct {
 	filters            reviewFilters
 	list               reviewList
@@ -73,7 +97,7 @@ type reviewState struct {
 	edit               reviewEdit
 	note, reason       string
 	autoNext, finished bool
-	seen               map[string]bool
+	seen               reviewVisits
 	deck               reviewDeck
 	triage             reviewTriage
 	profile            reviewProfile

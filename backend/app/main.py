@@ -410,11 +410,18 @@ def entries(request: Request, q: str = '', status: str = '', category: str = '',
         query = query.where(or_(Revision.created_at < cursor.created_at,
                                 and_(Revision.created_at == cursor.created_at, Revision.id > cursor.id)))
     total = db.scalar(select(func.count()).select_from(query.subquery()))
-    rows = db.execute(query.order_by(Revision.created_at.desc(), Revision.id).offset((page - 1) * limit).limit(limit)).all()
-    ids = [r.id for r, e in rows]
-    counts = quick.independent_counts(db, [r for r, _ in rows])
+    # An objection can reopen the same revision. Count decisions, not distinct
+    # reviewers, so a second objection from the same person is visible too.
+    decisions = select(func.count()).select_from(Decision).where(Decision.revision_id == Revision.id).scalar_subquery()
+    rows = db.execute(query.add_columns(decisions).order_by(Revision.created_at.desc(), Revision.id)
+                      .offset((page - 1) * limit).limit(limit)).all()
+    ids = [r.id for r, _, _ in rows]
+    counts = quick.independent_counts(db, [r for r, _, _ in rows])
     own_ids = set(db.scalars(select(Review.revision_id).where(Review.revision_id.in_(ids), Review.author_id == user.id, Review.verdict.notin_(('reply', 'note')))).all()) if ids else set()
-    return {'total': total, 'page': page, 'items': [{**revision_view(r), 'assignee_id': e.assignee_id, 'review_count': counts.get(r.id, 0), 'my_review': r.id in own_ids, 'published': e.published_revision == r.id} for r, e in rows]}
+    return {'total': total, 'page': page, 'items': [
+        {**revision_view(r), 'assignee_id': e.assignee_id, 'review_count': counts.get(r.id, 0),
+         'decision_count': n, 'my_review': r.id in own_ids, 'published': e.published_revision == r.id}
+        for r, e, n in rows]}
 
 
 @app.get('/api/entries/{entry_id}')
@@ -451,6 +458,7 @@ def entry_detail(entry_id: str, request: Request, revision_id: str = '', compare
         summaries = structured_push.review_summaries(db, team_id, [revision.id])
     return {'quick_votes': [{'part': v.part, 'choice': v.choice, 'reason': v.reason} for v in answers],
             'entry': {**revision_view(revision), 'content': revision.content, 'origin': revision.origin, 'current_revision': entry.current_revision, 'assignee_id': entry.assignee_id,
+                      'decision_count': sum(d.revision_id == revision.id for d in decisions),
                       **({'push_summary': summaries[revision.id]} if revision.id in summaries else {}),
                       'published': entry.published_revision == revision.id},
             'versions': [revision_view(r) for r in versions], 'diff': diff, 'warnings': warnings, 'errors': errors,
