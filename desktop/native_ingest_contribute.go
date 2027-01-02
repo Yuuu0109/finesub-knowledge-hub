@@ -44,6 +44,26 @@ func canShareProfile(profile string) bool {
 	return profile == "finesub-0.9.0" || profile == "finesub-0.10.0"
 }
 
+func (s *contributionState) unsaved() bool {
+	if s.submitted != "" {
+		return false
+	}
+	if s.preview != nil || len(s.files.files) > 0 || strings.TrimSpace(s.source) != "" || len(s.picked) > 0 {
+		return true
+	}
+	if s.mode == "delete" && strings.TrimSpace(s.path) != "" {
+		return true
+	}
+	if s.mode == "material" {
+		m := &s.material
+		if m.ticket != nil || strings.TrimSpace(m.url) != "" || strings.TrimSpace(m.text) != "" ||
+			strings.TrimSpace(m.attribution) != "" || strings.TrimSpace(m.revision) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *nativeApp) loadContribution() {
 	profile := str(a.settings, "profile")
 	if profile == "" {

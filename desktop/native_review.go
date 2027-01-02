@@ -72,9 +72,19 @@ type reviewState struct {
 	edit               reviewEdit
 	note, reason       string
 	autoNext, finished bool
+	seen               map[string]bool
 	deck               reviewDeck
 	triage             reviewTriage
 	profile            reviewProfile
+}
+
+func (r *reviewState) unsavedDetail() bool {
+	return strings.TrimSpace(r.note) != "" || strings.TrimSpace(r.reason) != ""
+}
+
+func (r *reviewState) unsavedQuick() bool {
+	return strings.TrimSpace(r.deck.reason) != "" || strings.TrimSpace(r.triage.reason) != "" ||
+		(r.triage.editing != nil && r.edit.dirty())
 }
 
 type reviewRequest struct {
@@ -136,6 +146,13 @@ func (f reviewFilters) nextPath(anchor string) string {
 	return "/entries?" + q.Encode()
 }
 
+func (f reviewFilters) firstPath() string {
+	q := f.values()
+	q.Del("page")
+	q.Set("limit", "1")
+	return "/entries?" + q.Encode()
+}
+
 func (f reviewFilters) reviewing() bool {
 	return f.Status == "pending" || f.Reviewed != "" || f.Mine || f.Group != "" || f.Batch != ""
 }
@@ -178,7 +195,9 @@ func (a *nativeApp) reviewRead(work func(teamAPI) error, done func()) {
 func (a *nativeApp) enterReview() {
 	r := &a.review
 	r.cancelRead()
-	*r = reviewState{autoNext: true, split: libraryDefaultWidth}
+	seen := a.pendingReviewSeen
+	a.pendingReviewSeen = nil
+	*r = reviewState{autoNext: !a.reviewAutoNextOff, split: libraryDefaultWidth, seen: seen}
 	r.md = markdown.Options{WrapCode: true, OnLink: func(address string) {
 		if err := a.svc.OpenExternal(address); err != nil {
 			a.fail(err)
@@ -284,8 +303,6 @@ func (a *nativeApp) loadReviewList(page int) {
 	r.searchAt = time.Time{}
 	r.filters.Page = max(1, page)
 	f, preferred := r.filters, r.selected
-	r.detail = nil
-	r.list = reviewList{}
 	var data reviewList
 	a.reviewRead(func(api teamAPI) error {
 		return api.call("GET", "/entries?"+f.values().Encode(), nil, &data)
@@ -298,6 +315,7 @@ func (a *nativeApp) loadReviewList(page int) {
 		r.list = data
 		if len(data.Items) == 0 {
 			r.selected = ""
+			r.detail = nil
 			a.query = f.values().Encode()
 			return
 		}
@@ -309,9 +327,8 @@ func (a *nativeApp) loadReviewList(page int) {
 
 func (a *nativeApp) reviewPreview(e reviewEntry) {
 	r := &a.review
+	changed := r.selected != e.EntryID
 	r.selected = e.EntryID
-	r.detail = nil
-	r.tab = 0
 	q := r.filters.values()
 	q.Set("selected", e.EntryID)
 	a.query = q.Encode()
@@ -325,7 +342,12 @@ func (a *nativeApp) reviewPreview(e reviewEntry) {
 		}
 		d.preparePreview()
 		return nil
-	}, func() { r.detail = &d })
+	}, func() {
+		if changed {
+			r.tab = 0
+		}
+		r.detail = &d
+	})
 }
 
 func (d *reviewDetail) preparePreview() {
@@ -439,8 +461,6 @@ func (a *nativeApp) teamEntries(c *ui.Context) {
 	changed, submitted := librarySearch(c, &f.Search, "搜索名称、别名或正文")
 	if changed {
 		r.cancelRead()
-		r.list = reviewList{}
-		r.detail = nil
 		r.searchAt = c.Now().Add(300 * time.Millisecond)
 	}
 	if submitted || !r.searchAt.IsZero() && !c.Now().Before(r.searchAt) {

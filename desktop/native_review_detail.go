@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -129,19 +130,48 @@ func (a *nativeApp) nextReview() {
 	if r.anchor == "" || r.request != nil {
 		return
 	}
+	if reason := a.unsavedFormReason(); reason != "" {
+		a.confirm("放弃未保存的内容？", reason, func() {
+			a.clearUnsavedForms()
+			a.nextReview()
+		})
+		return
+	}
 	if err := a.flushReview(); err != nil {
 		a.fail(err)
 		return
 	}
-	path := r.filters.nextPath(r.anchor)
+	seen := maps.Clone(r.seen)
+	if seen == nil {
+		seen = map[string]bool{}
+	}
+	if a.param != "" {
+		seen[a.param] = true
+	}
+	nextPath := r.filters.nextPath(r.anchor)
+	firstPath := r.filters.firstPath()
 	var list reviewList
-	a.reviewRead(func(api teamAPI) error { return api.call("GET", path, nil, &list) }, func() {
+	var wrapped bool
+	a.reviewRead(func(api teamAPI) error {
+		if err := api.call("GET", nextPath, nil, &list); err != nil {
+			return err
+		}
 		if len(list.Items) == 0 {
+			wrapped = true
+			return api.call("GET", firstPath, nil, &list)
+		}
+		return nil
+	}, func() {
+		if len(list.Items) == 0 || seen[list.Items[0].EntryID] {
 			r.finished = true
 			a.loadReviewDetail("", "previous")
 			return
 		}
+		a.pendingReviewSeen = seen
 		a.goTo("review", list.Items[0].EntryID, r.filters.values().Encode())
+		if wrapped {
+			a.toast("已回到队列开头继续审核")
+		}
 	})
 }
 
@@ -156,6 +186,10 @@ func (a *nativeApp) returnToReviewList() {
 }
 
 func (a *nativeApp) reviewPost(operation string, body object, done func()) {
+	a.reviewPostOut(operation, body, nil, done)
+}
+
+func (a *nativeApp) reviewPostOut(operation string, body object, out any, done func()) {
 	r := &a.review
 	if r.request != nil || r.detail == nil || a.busy != "" {
 		return
@@ -165,7 +199,7 @@ func (a *nativeApp) reviewPost(operation string, body object, done func()) {
 		return
 	}
 	api, path := a.api, "/entries/"+url.PathEscape(a.param)+"/"+operation
-	a.task("提交词条改动", func() error { return api.call("POST", path, body, nil) }, func(err error) {
+	a.task("提交词条改动", func() error { return api.call("POST", path, body, out) }, func(err error) {
 		if err != nil {
 			a.fail(err)
 			if statusOf(err) == 409 {
@@ -247,8 +281,20 @@ func (a *nativeApp) reviewDetailView(c *ui.Context) {
 			idx := slices.IndexFunc(d.Versions, func(v reviewEntry) bool { return v.ID == d.Entry.ID })
 			choice := options[max(idx, 0)]
 			if selectField(c, &choice, options).Label("切换版本").Disabled(a.busy != "" || r.request != nil).Changed() {
-				r.tab = 0
-				a.loadReviewDetail(d.Versions[slices.Index(options, choice)].ID, d.Comparison.Kind)
+				nextRev := d.Versions[slices.Index(options, choice)].ID
+				kind := d.Comparison.Kind
+				switchVersion := func() {
+					r.tab = 0
+					a.loadReviewDetail(nextRev, kind)
+				}
+				if r.unsavedDetail() {
+					a.confirm("放弃未保存的内容？", "切换版本后，当前未提交的审核备注或裁决理由将丢失。", func() {
+						r.note, r.reason = "", ""
+						switchVersion()
+					})
+				} else {
+					switchVersion()
+				}
 			}
 		}
 		if secondaryButton(c, "刷新").Disabled(a.busy != "" || r.request != nil).Clicked() {
@@ -408,7 +454,9 @@ func (a *nativeApp) reviewDecisionView(c *ui.Context, d *reviewDetail) {
 					a.decideReview("rejected")
 				}
 			})
-			ui.Checkbox(c, &r.autoNext, "处理后自动下一条")
+			if ui.Checkbox(c, &r.autoNext, "处理后自动下一条").Changed() {
+				a.reviewAutoNextOff = !r.autoNext
+			}
 			if e.Status == "approved" && action(c, "前往发布") {
 				a.goTo("releases")
 			}
@@ -444,9 +492,17 @@ func (a *nativeApp) reviewNotesView(c *ui.Context, d *reviewDetail) {
 		body := strings.TrimSpace(r.note)
 		if secondaryButton(c, "提交备注").Disabled(body == "").Clicked() {
 			id := d.Entry.ID
-			a.reviewPost("reviews", object{"revision_id": id, "verdict": "evidence", "body": body}, func() {
+			prevStatus := d.Entry.Status
+			var result struct {
+				Status string `json:"status"`
+			}
+			a.reviewPostOut("reviews", object{"revision_id": id, "verdict": "note", "body": body}, &result, func() {
 				r.note = ""
-				a.toast("备注已提交")
+				if prevStatus == "approved" && result.Status == "pending" {
+					a.toast("备注已提交，词条已退回待审")
+				} else {
+					a.toast("备注已提交")
+				}
 				a.loadReviewDetail(id, d.Comparison.Kind)
 			})
 		}

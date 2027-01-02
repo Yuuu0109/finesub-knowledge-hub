@@ -67,7 +67,7 @@ func newReviewClient() (*http.Client, error) {
 			Proxy:                 http.ProxyFromEnvironment,
 			DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 			TLSHandshakeTimeout:   15 * time.Second,
-			ResponseHeaderTimeout: 30 * time.Second,
+			ResponseHeaderTimeout: 110 * time.Second,
 		},
 		// A redirected request could lose the session boundary. This
 		// refuses them even if a call forgets to.

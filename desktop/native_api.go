@@ -75,6 +75,7 @@ var teamLabels = map[string]string{
 	"reject":              "建议驳回",
 	"evidence":            "证据不足",
 	"reply":               "回复",
+	"note":                "备注",
 	"open":                "未处理",
 	"accepted":            "已采纳",
 	"partial":             "部分采纳",

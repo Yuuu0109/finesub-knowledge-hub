@@ -565,3 +565,147 @@ func TestNativeConfirmationAndUpdate(t *testing.T) {
 		t.Fatal("task cleanup")
 	}
 }
+
+func TestNativeReviewClientHeaderTimeoutMatchesBackendValidation(t *testing.T) {
+	client, err := newReviewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("unexpected transport %T", client.Transport)
+	}
+	if tr.ResponseHeaderTimeout < 90*time.Second || tr.ResponseHeaderTimeout >= client.Timeout {
+		t.Fatalf("ResponseHeaderTimeout=%v, Timeout=%v; expected >=90s and <Timeout", tr.ResponseHeaderTimeout, client.Timeout)
+	}
+}
+
+func TestNativeReleaseSilentPollLightweightStatusAndPauseOnError(t *testing.T) {
+	statusCalls := 0
+	fullCalls := 0
+	statusState := "queued"
+	failStatus := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/releases/status":
+			statusCalls++
+			if failStatus {
+				w.WriteHeader(502)
+				return
+			}
+			latest := ""
+			processing := statusState == "queued" || statusState == "processing"
+			if statusState == "ready" {
+				latest = "rel-1"
+			}
+			fmt.Fprintf(w, `{"latest_release":%q,"processing":%v,"statuses":{"rel-1":%q}}`, latest, processing, statusState)
+		case "/api/releases":
+			fullCalls++
+			fmt.Fprintf(w, `[{"id":"rel-1","name":"第一版","status":%q,"current":%v,"count":1,"report":{}}]`, statusState, statusState == "ready")
+		case "/api/releases/candidates":
+			fmt.Fprint(w, `[]`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	a := nativeFixture(t)
+	a.api.server = server.URL
+	a.user = object{"role": "admin", "id": "u"}
+	a.team = object{"id": "t", "name": "组"}
+	a.route = "releases"
+	a.releases.history = []object{{"id": "rel-1", "name": "第一版", "status": "queued"}}
+
+	// Poll while processing: silent (no a.busy), only hits lightweight /releases/status.
+	statusState = "processing"
+	a.pollReleases()
+	if a.busy != "" || statusCalls != 1 || fullCalls != 0 || str(a.releases.history[0], "status") != "processing" {
+		t.Fatalf("expected silent status-only poll: busy=%q statusCalls=%d fullCalls=%d status=%q", a.busy, statusCalls, fullCalls, str(a.releases.history[0], "status"))
+	}
+
+	// Failure pauses polling so subsequent ticks do not spam errors.
+	failStatus = true
+	a.pollReleases()
+	if !a.releases.paused || statusCalls != 2 {
+		t.Fatalf("expected polling to pause after error: paused=%v statusCalls=%d", a.releases.paused, statusCalls)
+	}
+	a.pollReleases()
+	if statusCalls != 2 {
+		t.Fatalf("paused release polling continued making requests: %d", statusCalls)
+	}
+
+	// Manual refresh clears pause; subsequent poll sees ready and fetches full list silently.
+	failStatus = false
+	a.releases.paused = false
+	statusState = "ready"
+	a.pollReleases()
+	if a.busy != "" || fullCalls != 1 || !yes(a.releases.history[0], "current") {
+		t.Fatalf("expected silent full refresh on completion: busy=%q fullCalls=%d history=%v", a.busy, fullCalls, a.releases.history)
+	}
+}
+
+func TestNativeImportSilentPollAndUnsavedGuards(t *testing.T) {
+	importCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/imports/b1" {
+			importCalls++
+			fmt.Fprint(w, `{"id":"b1","name":"测试批次","status":"preview","items":[{"id":"i1","path":"common/a.md","classification":"new"}]}`)
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer server.Close()
+	a := nativeFixture(t)
+	a.api.server = server.URL
+	a.user = object{"role": "admin", "id": "u"}
+	a.team = object{"id": "t", "name": "组"}
+	a.route = "imports"
+	a.ingest.batch.active = object{"id": "b1", "status": "queued"}
+
+	a.pollIngest()
+	if a.busy != "" || importCalls != 1 || str(a.ingest.batch.active, "status") != "preview" {
+		t.Fatalf("import poll blocked or failed: busy=%q calls=%d active=%v", a.busy, importCalls, a.ingest.batch.active)
+	}
+
+	// Unsaved upload form blocks leaving and prompts confirmation on goTo.
+	a.ingest.batch.upload = true
+	a.ingest.batch.name = "未上传批次"
+	if a.canLeave() {
+		t.Fatal("unsaved import form passed canLeave")
+	}
+	a.goTo("local")
+	if a.route != "imports" || a.dialog.yes == nil {
+		t.Fatalf("goTo did not prompt for unsaved import form: route=%s dialog=%v", a.route, a.dialog.title)
+	}
+	a.dialog.yes()
+	if a.route != "local" {
+		t.Fatalf("confirming leave did not navigate: %s", a.route)
+	}
+
+	// Unsaved contribution form blocks leaving.
+	a.route = "contribute"
+	a.ingest.submission = contributionState{mode: "delete", path: "common/待删.md"}
+	if a.canLeave() {
+		t.Fatal("unsaved contribution form passed canLeave")
+	}
+	a.ingest.submission.submitted = "已提交 1 项改动"
+	if !a.canLeave() {
+		t.Fatal("submitted contribution form still blocked leaving")
+	}
+
+	// Unsaved review note / reason blocks leaving.
+	a.route = "review"
+	a.review.note = "还没提交的备注"
+	if a.canLeave() {
+		t.Fatal("unsaved review note passed canLeave")
+	}
+	a.review.note = ""
+	a.review.reason = "还没提交的裁决理由"
+	if a.canLeave() {
+		t.Fatal("unsaved review reason passed canLeave")
+	}
+	a.review.reason = ""
+	if !a.canLeave() {
+		t.Fatal("clean review blocked leaving")
+	}
+}

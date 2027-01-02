@@ -17,9 +17,15 @@ type ingestBatch struct {
 	batches                []object
 	active, preview        object
 	upload, paused         bool
+	polling                bool
+	pollGen                uint64
 	name, category, source string
 	files                  ingestFiles
 	chosen                 map[string]bool
+}
+
+func (b *ingestBatch) unsaved() bool {
+	return b.upload && (strings.TrimSpace(b.name) != "" || strings.TrimSpace(b.source) != "" || len(b.files.files) > 0)
 }
 
 func (b *ingestBatch) eligible() ([]string, bool) {
@@ -67,8 +73,30 @@ func (a *nativeApp) loadImportPage(n int, id string) {
 	})
 }
 
+func (a *nativeApp) applyImportDetail(id string, data object) {
+	b := &a.ingest.batch
+	b.paused = false
+	reset := str(b.active, "id") != id || str(b.active, "status") != str(data, "status")
+	a.param = id
+	b.active = data
+	for i, item := range b.batches {
+		if str(item, "id") == id {
+			b.batches[i] = data
+		}
+	}
+	if reset {
+		b.chosen = map[string]bool{}
+		ids, _ := b.eligible()
+		for _, itemID := range ids {
+			b.chosen[itemID] = true
+		}
+	}
+}
+
 func (a *nativeApp) openImport(id string) {
 	b := &a.ingest.batch
+	b.polling = false
+	b.pollGen++
 	api := a.api
 	var data object
 	a.task("正在读取批次", func() error {
@@ -79,23 +107,40 @@ func (a *nativeApp) openImport(id string) {
 			a.fail(err)
 			return
 		}
-		b.paused = false
-		reset := str(b.active, "id") != id || str(b.active, "status") != str(data, "status")
-		a.param = id
-		b.active = data
-		for i, item := range b.batches {
-			if str(item, "id") == id {
-				b.batches[i] = data
-			}
-		}
-		if reset {
-			b.chosen = map[string]bool{}
-			ids, _ := b.eligible()
-			for _, itemID := range ids {
-				b.chosen[itemID] = true
-			}
-		}
+		a.applyImportDetail(id, data)
 	})
+}
+
+func (a *nativeApp) pollImport(id string) {
+	b := &a.ingest.batch
+	if id == "" || a.route != "imports" || a.busy != "" || b.upload || b.paused || b.polling {
+		return
+	}
+	b.polling = true
+	b.pollGen++
+	gen, api := b.pollGen, a.api
+	teamID := str(a.team, "id")
+	run := func() {
+		var data object
+		err := api.call("GET", "/imports/"+url.PathEscape(id), nil, &data)
+		a.update(func() {
+			if a.ingest.batch.pollGen != gen || a.route != "imports" || str(a.team, "id") != teamID || str(a.ingest.batch.active, "id") != id {
+				return
+			}
+			a.ingest.batch.polling = false
+			if err != nil {
+				a.ingest.batch.paused = true
+				a.fail(err)
+				return
+			}
+			a.applyImportDetail(id, data)
+		})
+	}
+	if a.win == nil {
+		run()
+	} else {
+		go run()
+	}
 }
 
 func (a *nativeApp) ingestImportFiles(paths []string) {

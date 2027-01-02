@@ -462,3 +462,99 @@ func TestNativeReviewStreamer(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeReviewAutoNextQueueWrapNoteAndSearchPreserve(t *testing.T) {
+	var lastVerdict string
+	reopen := false
+	// Pending queue order: A -> B -> C. Start reviewing from B (middle).
+	pending := []string{"A", "B", "C"}
+	a := reviewTestApp(t, "admin", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/entries":
+			after := r.URL.Query().Get("after")
+			var items []object
+			start := 0
+			if after != "" {
+				start = len(pending)
+				for i, id := range pending {
+					if "rev-"+id == after {
+						start = i + 1
+						break
+					}
+				}
+			}
+			for _, id := range pending[start:] {
+				items = append(items, object{"id": "rev-" + id, "entry_id": id, "title": "词条" + id, "category": "common", "status": "pending", "number": 1})
+			}
+			if r.URL.Query().Get("limit") == "1" && len(items) > 1 {
+				items = items[:1]
+			}
+			_ = json.NewEncoder(w).Encode(object{"items": items, "total": len(items)})
+		case "/api/entries/A", "/api/entries/B", "/api/entries/C":
+			id := strings.TrimPrefix(r.URL.Path, "/api/entries/")
+			status := "pending"
+			if id == "A" && reopen {
+				status = "approved"
+			}
+			fmt.Fprintf(w, `{"entry":{"id":"rev-%s","entry_id":"%s","current_revision":"rev-%s","title":"词条%s","category":"common","status":%q,"content":"正文%s","number":1},"versions":[{"id":"rev-%s","number":1,"status":%q}]}`, id, id, id, id, status, id, id, status)
+		case "/api/entries/A/reviews":
+			var body object
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			lastVerdict = str(body, "verdict")
+			if reopen {
+				fmt.Fprint(w, `{"id":"r1","status":"pending"}`)
+			} else {
+				fmt.Fprint(w, `{"id":"r1","status":"approved"}`)
+			}
+		default:
+			w.WriteHeader(404)
+		}
+	})
+
+	// 1. Auto-next preference stays unchecked across enterReview/nextReview.
+	a.goTo("review", "B", "status=pending")
+	if !a.review.autoNext {
+		t.Fatal("autoNext should default to true")
+	}
+	tt := ui.NewTester(a.view, 1100, 760)
+	clickReviewTest(t, tt, "处理后自动下一条")
+	if a.review.autoNext || !a.reviewAutoNextOff {
+		t.Fatal("failed to turn off autoNext")
+	}
+
+	// 2. Starting from middle (B): B -> C -> wraps around to A -> finishes without skipping A.
+	a.nextReview()
+	if a.param != "C" || a.review.autoNext {
+		t.Fatalf("expected C with autoNext still off, got param=%s autoNext=%v", a.param, a.review.autoNext)
+	}
+	a.nextReview()
+	if a.param != "A" || a.review.finished || a.review.autoNext {
+		t.Fatalf("expected wrap-around to A, got param=%s finished=%v autoNext=%v", a.param, a.review.finished, a.review.autoNext)
+	}
+	a.nextReview()
+	if !a.review.finished {
+		t.Fatalf("expected queue to finish after visiting all items, got param=%s", a.param)
+	}
+
+	// 3. Review note uses verdict "note" and surfaces reopen notice if server returns pending.
+	reopen = true
+	a.goTo("review", "A", "status=pending")
+	a.review.note = "补充说明"
+	tt.Frame()
+	clickReviewTest(t, tt, "提交备注")
+	if lastVerdict != "note" || !strings.Contains(a.message, "退回待审") {
+		t.Fatalf("unexpected note submission: verdict=%q message=%q", lastVerdict, a.message)
+	}
+
+	// 4. Team library search preserves previous list and preview while typing.
+	a.goTo("entries")
+	if len(a.review.list.Items) != 3 || a.review.detail == nil {
+		t.Fatalf("expected initial entries and preview: %+v", a.review.list)
+	}
+	tt.Frame()
+	clickReviewTest(t, tt, "搜索词条")
+	tt.Type("词")
+	if len(a.review.list.Items) != 3 || a.review.detail == nil || a.review.searchAt.IsZero() {
+		t.Fatalf("search cleared list or preview while typing: items=%d detail=%v", len(a.review.list.Items), a.review.detail != nil)
+	}
+}
