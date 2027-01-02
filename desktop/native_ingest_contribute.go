@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -120,6 +121,9 @@ func (a *nativeApp) chooseContributionMode(mode string) {
 func (s *contributionState) form() (uploadForm, error) {
 	fields := map[string]string{"base": s.base, "source": s.source}
 	form := uploadForm{Fields: fields}
+	if s.mode != "local" && s.base == "" && s.current != "" {
+		return form, errors.New("请选择已发布的基准版本")
+	}
 	switch s.mode {
 	case "file":
 		if len(s.files.files) == 0 {
@@ -368,7 +372,7 @@ func (a *nativeApp) viewContribution(c *ui.Context) {
 				a.refreshContributionBase()
 			}
 		})
-		if len(s.versions) > 0 {
+		if len(s.versions) > 0 || (s.mode != "local" && s.base != "") {
 			bar(c, func() {
 				muted(c, "基准版本")
 				if s.mode == "local" {
@@ -383,6 +387,16 @@ func (a *nativeApp) viewContribution(c *ui.Context) {
 						title += "（当前）"
 					}
 					ids = append(ids, id)
+					names = append(names, title)
+				}
+				// The server only lists recent releases. Never display its first
+				// option as the selected baseline when this draft has another one.
+				if !slices.Contains(ids, s.base) {
+					title := "历史基准 · " + ingestShort(s.base)
+					if s.base == "" {
+						title = "请选择基准版本"
+					}
+					ids = append(ids, s.base)
 					names = append(names, title)
 				}
 				ingestSelect(c, "基准版本", &s.base, ids, names)
@@ -454,7 +468,11 @@ func (a *nativeApp) refreshContributionBase() {
 				}
 			}
 		}
-		s.base = s.current
+		// Refresh the current release for local pushes without silently
+		// rebasing a retained file, material or deletion proposal.
+		if first || s.draftMode() == "" {
+			s.base = s.current
+		}
 		if first && canShareProfile(s.profile) {
 			a.loadReceipts(1, false)
 		}

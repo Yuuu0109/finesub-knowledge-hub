@@ -176,7 +176,12 @@ func TestIngestContributionDraftsSurviveModeChanges(t *testing.T) {
 	a := ingestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/releases":
-			io.WriteString(w, `[]`)
+			io.WriteString(w, `[{"id":"new","status":"ready","current":true},{"id":"previous","status":"ready"}]`)
+		case "/api/contributions/preview":
+			if err := r.ParseMultipartForm(1 << 20); err != nil || r.FormValue("base") != "previous" || len(r.MultipartForm.File["file"]) != 1 {
+				t.Errorf("continued file preview used the wrong baseline: %v %v", r.Form, err)
+			}
+			io.WriteString(w, `{"items":[]}`)
 		case "/api/contributions/submit":
 			if err := r.ParseMultipartForm(1 << 20); err != nil || r.FormValue("delete_path") != "common/drop.md" ||
 				r.FormValue("material") != "" || len(r.MultipartForm.File) != 0 {
@@ -234,6 +239,52 @@ func TestIngestContributionDraftsSurviveModeChanges(t *testing.T) {
 	a.continueContribution()
 	if s.submitted != "" || s.mode != "file" || len(s.files.files) != 1 || !s.picked["selected"] || s.material.text != "尚未提取的资料" {
 		t.Fatal("continuing after submission lost other drafts")
+	}
+	a.chooseContributionMode("local")
+	if form, err := s.form(); err != nil || form.Fields["base"] != "new" {
+		t.Fatalf("local entries did not use the new current release: %v %v", form.Fields, err)
+	}
+	a.chooseContributionMode("file")
+	a.previewContribution()
+	if s.preview == nil || s.base != "previous" {
+		t.Fatalf("continued draft was silently rebased: %q %s", s.base, a.message)
+	}
+}
+
+func TestIngestContinuedDraftBaseOutsideRecentReleases(t *testing.T) {
+	for _, mode := range []string{"file", "material", "delete"} {
+		t.Run(mode, func(t *testing.T) {
+			a := ingestApp(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/releases" {
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+				io.WriteString(w, `[{"id":"new","status":"ready","current":true,"name":"新版"}]`)
+			})
+			s := &a.ingest.submission
+			s.mode, s.loaded, s.submitted = "local", true, "已提交"
+			switch mode {
+			case "file":
+				s.files.files = []uploadFile{{Name: "new.md", Field: "file"}}
+			case "material":
+				s.material = ingestMaterial{
+					permitted: true, title: "词条", ticket: object{"id": "ticket", "facts": []object{{"group": "g"}}},
+					group: "g", selected: map[string]bool{"0": true},
+				}
+			case "delete":
+				s.path = "common/old.md"
+			}
+			// An empty library may have had its first release while the draft was hidden.
+			a.continueContribution()
+			if _, err := s.form(); err == nil || s.base != "" || s.mode != mode || s.current != "new" {
+				t.Fatalf("expected an explicit baseline selection: %q %q %v", s.mode, s.base, err)
+			}
+			// The release list is capped. A missing older base still belongs to the draft.
+			s.base = "older"
+			a.refreshContributionBase()
+			if form, err := s.form(); err != nil || form.Fields["base"] != "older" {
+				t.Fatalf("lost older baseline: %v %v", form.Fields, err)
+			}
+		})
 	}
 }
 
