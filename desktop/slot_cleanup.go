@@ -32,7 +32,7 @@ func (s *shellService) RemoveNonokaCopies(request NonokaCleanupRequest) (NonokaC
 }
 
 // Only accept the names and revisions shown in the confirmation dialog. Never
-// accept a directory from the WebView or automatically include a newer copy.
+// accept a directory from the UI or automatically include a newer copy.
 func removeNonokaCopies(nonokaDir, slotsDir string, request NonokaCleanupRequest) (NonokaCleanupResult, error) {
 	var result NonokaCleanupResult
 	if len(request.Items) == 0 {

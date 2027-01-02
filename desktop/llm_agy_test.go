@@ -90,7 +90,8 @@ func checkAgySession(args []string) error {
 		Message struct{ Content string }
 	}
 	if err != nil || json.Unmarshal(raw, &input) != nil || input.Event != "user" ||
-		!strings.Contains(input.Message.Content, "private-evidence") || !strings.Contains(input.Message.Content, "repair-me") {
+		(input.Message.Content != mockEditorPrompt &&
+			(!strings.Contains(input.Message.Content, "private-evidence") || !strings.Contains(input.Message.Content, "repair-me"))) {
 		return fmt.Errorf("expected one user message with evidence and repair feedback")
 	}
 	settings, err := os.ReadFile(option("--settings"))
@@ -138,6 +139,9 @@ func checkAgySession(args []string) error {
 		return err
 	}
 	response, _ := json.Marshal(map[string]any{"operations": []any{}, "capsule": dir})
+	if input.Message.Content == mockEditorPrompt {
+		response = []byte(mockEditorResult)
+	}
 	fmt.Println(`{"event":"init"}`)
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"event": "result", "result": map[string]string{"status": "SUCCESS", "response": string(response)},

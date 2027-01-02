@@ -4,10 +4,8 @@
   "identifier": "com.finesub.review",
   "version": "0.5.0",
   "main": ".",
-  "frontendDist": "../frontend/dist",
-  "buildCommand": "node ../scripts/build_desktop.mjs",
   "out": "build",
-  "icon": "../frontend/src/assets/icons/icon.png",
+  "icon": "artwork/icon.png",
   "resources": [],
   "updates": {
     "publicKey": "1lrzm1qHE6saKJscB2Yu/tfDLzs2qU9KGXTMshqvoGw=",

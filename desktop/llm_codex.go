@@ -102,7 +102,7 @@ func codexLoginHome(login string) (string, error) {
 	// global instructions. Codex would insert them before any tool call.
 	for _, name := range []string{"AGENTS.md", "AGENTS.override.md"} {
 		if _, err := os.Lstat(filepath.Join(login, name)); !errors.Is(err, os.ErrNotExist) {
-			return "", errors.New("请为汇总指定不含 AGENTS.md 或 AGENTS.override.md 的独立 Codex 登录目录")
+			return "", errors.New("请指定不含 AGENTS.md 或 AGENTS.override.md 的独立 Codex 登录目录")
 		}
 	}
 	return login, nil
@@ -136,8 +136,8 @@ func codexMergeEnvironment(root, login string) (string, []string, error) {
 	return work, env, nil
 }
 
-// Never turn arbitrary CLI output, diagnostics or tool results into a proposal.
-func codexMergeResult(stdout string) (map[string]any, error) {
+// Never turn arbitrary CLI output, diagnostics or tool results into a response.
+func codexAgentMessage(stdout string) (string, error) {
 	var message string
 	var completed bool
 	for line := range strings.Lines(stdout) {
@@ -149,13 +149,13 @@ func codexMergeResult(stdout string) (map[string]any, error) {
 			Item struct{ Type, Text string }
 		}
 		if completed || json.Unmarshal([]byte(line), &event) != nil {
-			return nil, errors.New("Codex 汇总事件格式异常，未提交结果")
+			return "", errors.New("Codex 事件格式异常，已忽略结果")
 		}
 		switch event.Type {
 		case "thread.started", "turn.started":
 			continue
 		case "turn.failed", "error":
-			return nil, errors.New("Codex 汇总失败，未提交结果")
+			return "", errors.New("Codex 执行失败，已忽略结果")
 		case "turn.completed":
 			completed = true
 		case "item.started", "item.updated", "item.completed":
@@ -166,14 +166,22 @@ func codexMergeResult(stdout string) (map[string]any, error) {
 				}
 			case "reasoning", "error": // Includes non-fatal CLI startup warnings.
 			default:
-				return nil, errors.New("Codex 汇总出现意外的工具活动，未提交结果")
+				return "", errors.New("Codex 出现意外的工具活动，已忽略结果")
 			}
 		default:
-			return nil, errors.New("Codex 汇总出现未知事件，未提交结果")
+			return "", errors.New("Codex 出现未知事件，已忽略结果")
 		}
 	}
 	if !completed {
-		return nil, errors.New("Codex 汇总未完成，未提交结果")
+		return "", errors.New("Codex 执行未完成，已忽略结果")
+	}
+	return message, nil
+}
+
+func codexMergeResult(stdout string) (map[string]any, error) {
+	message, err := codexAgentMessage(stdout)
+	if err != nil {
+		return nil, err
 	}
 	proposal, err := extractJSONObject(message)
 	if err != nil {

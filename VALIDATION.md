@@ -1,4 +1,28 @@
-# 团队协作试用版验证记录
+# 原生桌面验证
+
+在 Windows amd64 使用 Go 1.27.3、MyGo CLI 0.7.1 和 Node.js 22。先在独立 Python 环境安装 `backend/requirements.txt`，然后从项目根目录执行以下命令。窗口检查脚本通过 `Start-Process -Environment` 隔离资料目录，需要 PowerShell 7.4 或更高版本。
+
+```powershell
+node --test scripts/release_config.test.mjs scripts/package_desktop.test.mjs
+$env:REVIEW_TEST_PYTHON = (Get-Command python.exe).Source
+Set-Location desktop
+go vet ./...
+go test -count=1 -v ./...
+mygo build -debug
+Set-Location ..
+./scripts/verify_desktop_native.ps1 -Executable 'desktop/build/windows-amd64/FineSub Knowledge Hub.exe'
+```
+
+- 设置 `REVIEW_TEST_NONOKA_APP` 为可信 Nonoka X 安装目录可运行隔离引擎用例。使用临时库验证编辑副本 B 后活动库 A 保持不变，以及重启恢复、提取、合并与归档。真实模型 CLI 测试需要单独启用。
+- 设置 `REVIEW_TEST_PYTHON` 后使用本机回环端口、临时 SQLite 和 worker。覆盖注册和权限、投票和裁决、导入失败重试、汇总、发布回退和历史包校验。后端完整回归在 `backend` 目录执行 `python -m pytest tests -q`，引擎适配用例另需 `requirements-native.txt`。
+- 原生窗口检查为开发版单独设置空白资料目录和空浏览器运行时路径。检查 MyGo 绘图子窗口、消息响应、运行模块、子进程和正常退出。界面测试用合成数据检查布局、输入事件和快捷键。旧稿导入使用合成记录验证身份、版本、冲突和重复导入保护。
+- 尚需在未安装 WebView2 的系统验收，实际输入法、旧版真实草稿交接、签名跨版本升级、外部模型和线上服务联调另行验证。
+
+## 历史验证记录
+
+以下为各旧版本当时的结果。Vue、浏览器和旧脚本命令仅适用于对应历史提交，当前构建命令见[桌面说明](DESKTOP.md#Windows-开发与打包)。
+
+## 团队协作试用版验证记录
 
 2026-12-26，在 Windows 上使用独立虚拟环境、公开固定版本源码和合成材料。[操作与安全边界](TEAM_REVIEW.md) 包含安装方法和首次演示。未读取真实知识库、使用真实密钥或连接既有服务。
 

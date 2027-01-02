@@ -93,7 +93,7 @@ func buildLocalNonokaBundle(appDir string, raw []byte, input NonokaPackageInput)
 }
 
 // Resolve the interpreter and the pinned engine from the installed application,
-// never from the selected knowledge directory or the WebView.
+// never from the selected knowledge directory or the UI.
 func runNonokaAdapter(appDir, tmp, operation string, input any) error {
 	python, err := nonokaPython(appDir)
 	if err != nil {

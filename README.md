@@ -1,6 +1,6 @@
 # FineSub Knowledge Hub
 
-FineSub 知识库中心，供字幕组配置、整理和共享翻译知识。Windows 桌面端从「我的知识库」开始，可以离线提取、合并和切换 Nonoka 知识库。登录后可在同一客户端使用团队知识库。云端提供 API 和后台任务，界面随桌面程序发布。
+FineSub 知识库中心，供字幕组配置、整理和共享翻译知识。Windows 桌面端由 MyGo 原生绘制，从「我的知识库」开始，可以离线提取、合并和切换 Nonoka 知识库。登录后可在同一客户端使用团队知识库。云端提供 API 和后台任务，界面随桌面程序发布。
 
 | 目标 | 入口 |
 | --- | --- |
@@ -9,7 +9,7 @@ FineSub 知识库中心，供字幕组配置、整理和共享翻译知识。Win
 | 导出可分享资料、在本机融合团队包 | [命令行与格式兼容](scripts/COMPATIBILITY.md) |
 | 试用独立 FineSub 0.10 的原生签名快照 | [同步与冲突处理](TEAM_REVIEW.md#原生签名快照与隐私) |
 
-原项目名为 FineSub Review。Windows 桌面端首次启动时会[自动迁移旧目录](DESKTOP.md#050-改名与升级兼容)，保留已保存的库、会话和草稿。桌面更新与服务端部署分开进行。
+原项目名为 FineSub Review。Windows 桌面端首次启动时会[自动迁移旧目录](DESKTOP.md#050-改名与升级兼容)，保留已保存的库和会话。未提交的旧版草稿需要[单独交接](DESKTOP.md#编辑与旧稿交接)。桌面更新与服务端部署分开进行。
 
 **旧站升级前**，请备份数据库，并提醒成员提交或另存浏览器里的草稿。浏览器草稿不会自动转到桌面端。升级后原网页入口和书签将返回 404，客户端继续使用原地址下的 `/api` 接口。
 
@@ -18,7 +18,7 @@ FineSub 知识库中心，供字幕组配置、整理和共享翻译知识。Win
 - 个人账号可以通过团队口令加入多个团队，在各团队分别担任成员或管理员。管理员管理本队成员和团队口令，超级管理员创建团队、任免管理员。
 - ZIP、Markdown、目录、多文件、原生知识/翻译纠错 JSONL 的后台预检导入。重复内容跳过，冲突阻止覆盖，原始上传文件和来源保留。
 - 主播档案、通用知识、翻译纠错记录及精选清单。全文/别名搜索、筛选、分页、任务认领与管理员分配。
-- Markdown 阅读、原文、版本差异、历史修订。成员意见、引用、建议文本、证据、回复、@账号通知以及意见处理结果。
+- Markdown 阅读、原文、版本差异、历史修订。成员意见、引用、建议文本、证据、回复以及意见处理结果。
 - 管理员按内容版本独立裁决。修订生成新版本，旧意见和旧决定保留为历史。
 - 完整知识库发布、审核归档、回退、持久化后台任务、失败重试、审计记录。
 - 本地 SQLite、部署 PostgreSQL、Docker 镜像及可选 Caddy HTTPS 配置。
@@ -45,9 +45,9 @@ Set-Location ..
 
 `init-admin` 只创建首个超级管理员，默认账号为 `admin`。按提示输入至少 10 位密码，或用 `init-admin --generate` 将账号和随机密码写入服务数据目录的 `initial-account.txt`。若 `admin` 已被占用，可用 `init-admin --username new-owner` 指定未使用的账号名。
 
-在桌面端点「登录 → 账号登录」，使用超级管理员账号进入目标团队，在「管理设置 → 团队口令管理」创建团队口令。
+在桌面端左下角点「未登录 → 登录 → 账号登录」，使用超级管理员账号进入目标团队。点击头像或用户名展开用户菜单，在「管理设置 → 团队口令管理」创建团队口令。
 
-新成员自助注册只需填写账号、密码和团队口令，三项必填。注册成功后自动加入该团队。初始昵称沿用输入的账号名，保留大小写。已有账号即使尚未加入团队，也可直接登录，点击头像修改昵称，或在「我的团队」中加入团队。详见[账号与团队](TEAM_REVIEW.md#账号与团队)。
+新成员自助注册只需填写账号、密码和团队口令，三项必填。注册成功后自动加入该团队。初始昵称沿用输入的账号名，保留大小写。已有账号即使尚未加入团队，也可直接登录，从用户菜单选择「账号设置」修改昵称，或选择「加入团队」。详见[账号与团队](TEAM_REVIEW.md#账号与团队)。
 
 账号登录最长保留 30 天，管理员权限仅在当次运行有效，最长 12 小时。重启后需要输入密码重新验证管理权限。改密会注销该账号所有设备上的登录。离线使用本机知识库无需登录。
 
@@ -67,7 +67,7 @@ Set-Location ..
 
 ### 保留的管理员导入与详细审核
 
-1. 管理员向成员提供该团队的口令。成员登录并切换到相应团队，可点击头像更改自己的昵称。已获授权的管理员若处于普通成员状态，请点击「管理员登录」，用当前账号的密码确认管理权限。
+1. 管理员向成员提供该团队的口令。成员登录后从用户菜单切换到相应团队，可在「账号设置」更改昵称。已获授权的管理员若处于普通成员状态，请点击「管理员登录」，用当前账号的密码确认管理权限。
 2. 在“导入批次”上传 ZIP 或多个文件。ZIP 可以包含顶级目录；分类以 `common/`、`streamer/`、`style/`、`translation/` 识别。单文件上传时选择分类。
 3. 查看新增、修改、重复、错误、重命名、删除结果，检查差异并确认导入。
 4. 成员进入词条，提交“建议通过 / 建议修改 / 建议驳回 / 证据不足”记录。记录只是意见，不改变管理员决定。
@@ -165,7 +165,7 @@ curl -fsS https://公网IP/api/health
 
 配置依据：[Caddy 默认 SNI](https://caddyserver.com/docs/caddyfile/options#default-sni)。
 
-来源文档：[Vue](https://vuejs.org/guide/quick-start.html)、[FastAPI 上传](https://fastapi.tiangolo.com/tutorial/request-files/)、[SQLAlchemy](https://docs.sqlalchemy.org/en/20/orm/quickstart.html)、[Docker Compose](https://docs.docker.com/compose/)、[Caddy 反向代理](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)。
+来源文档：[MyGo 原生界面](https://mygo.run/docs/ui)、[FastAPI 上传](https://fastapi.tiangolo.com/tutorial/request-files/)、[SQLAlchemy](https://docs.sqlalchemy.org/en/20/orm/quickstart.html)、[Docker Compose](https://docs.docker.com/compose/)、[Caddy 反向代理](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)。
 
 ## 数据、备份与恢复
 

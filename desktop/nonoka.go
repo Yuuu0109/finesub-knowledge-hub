@@ -709,6 +709,42 @@ func unpackVerifiedBundleFiles(files map[string][]byte, targetDir string) error 
 	return nil
 }
 
+// Count only entries tracked by the engine. Generated indexes and untracked
+// Markdown are not subjects. Older libraries may have no usable manifest.
+func renderedSubjectCount(dir string) (int, bool) {
+	file := filepath.Join(dir, "rendered", ".manifest.json")
+	if checkSourcePath(file) != nil {
+		return 0, false
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	var manifest struct {
+		Files map[string]struct{ Subject string }
+	}
+	const maxBytes = 4 << 20
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || len(raw) > maxBytes || json.Unmarshal(raw, &manifest) != nil || manifest.Files == nil {
+		return 0, false
+	}
+	ids := make(map[string]bool)
+	for rel, item := range manifest.Files {
+		category, name, _ := strings.Cut(rel, "/")
+		if (category != "common" && category != "streamer" && category != "style") ||
+			!strings.HasSuffix(name, ".md") || strings.ContainsAny(name, "/\\") ||
+			(category != "style" && strings.EqualFold(name, "index.md")) {
+			continue
+		}
+		if item.Subject == "" {
+			return 0, false
+		}
+		ids[item.Subject] = true
+	}
+	return len(ids), true
+}
+
 func saveBackActiveSlot(nonokaDir, slotsDir string, st *NonokaSlotsState) (saved bool, backedUpPersonal bool, err error) {
 	hasLiveDB := false
 	if info, statErr := os.Stat(filepath.Join(nonokaDir, "knowledge.sqlite")); statErr == nil && !info.IsDir() {
@@ -728,10 +764,12 @@ func saveBackActiveSlot(nonokaDir, slotsDir string, st *NonokaSlotsState) (saved
 			if err != nil {
 				return false, false, err
 			}
+			subjects, _ := renderedSubjectCount(personalDir)
 			st.Slots["personal"] = NonokaSlotRecord{
 				Kind:             "personal",
 				Label:            "个人知识库",
 				Path:             personalDir,
+				Subjects:         subjects,
 				Inventory:        inv,
 				InventoryVersion: nonokaInventoryVersion,
 				UpdatedAt:        nowUTC,
@@ -760,6 +798,9 @@ func saveBackActiveSlot(nonokaDir, slotsDir string, st *NonokaSlotsState) (saved
 		}
 		slot.Path = liveDir
 		slot.Inventory = inv
+		if count, ok := renderedSubjectCount(liveDir); ok {
+			slot.Subjects = count
+		}
 		slot.InventoryVersion = nonokaInventoryVersion
 		slot.DirtySavedAt = nowUTC
 		st.Slots[st.Active] = slot
@@ -837,6 +878,11 @@ func buildNonokaStatus(nonokaDir, slotsDir string) (NonokaStatusView, error) {
 		label := rec.displayLabel(name)
 		if name == st.Active {
 			activeLabel = label
+			if hasUnsaved {
+				if count, ok := renderedSubjectCount(nonokaDir); ok {
+					rec.Subjects = count
+				}
+			}
 		}
 		items = append(items, NonokaSlotItem{
 			Name:         name,

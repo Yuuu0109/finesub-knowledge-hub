@@ -1,18 +1,10 @@
-// Command desktop is the desktop shell of FineSub Knowledge Hub.
-//
-// It serves the frontend build at mygo://localhost/, and every HTTP request to
-// the review server leaves from Go, so the app keeps a shared cookie jar, is not
-// subject to CORS, and can read every response header.
 package main
 
 import (
 	"context"
-	"embed"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
-	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -25,13 +17,13 @@ import (
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
-	"github.com/egoist/mygo/plugins/fetch"
+	"github.com/egoist/mygo/ui"
 )
 
 const (
 	appName           = "FineSub Knowledge Hub"
 	legacyProfileName = "FineSub Review"
-	// version is what the page shows and what an update compares against. It
+	// version is what the window shows and what an update compares against. It
 	// must match mygo.json's "version": `mygo build` stamps its own copy into
 	// the binary for the updater, and this one is what the UI reads. Keep the
 	// CHANGELOG section in step with it too — `mygo build` takes the release
@@ -39,159 +31,34 @@ const (
 	version = "0.5.0"
 )
 
-//go:embed all:ui
-var uiFiles embed.FS
-
-// embeddedFrontend returns the frontend copied into ui/ by the build, or nil
-// when nothing was copied.
-//
-// ui/ is empty in a checkout (frontend/dist is the source there), and `go:embed`
-// fails to compile when its pattern matches nothing, so ui/.gitkeep keeps a file
-// in it and the index.html check below decides whether a build is embedded.
-func embeddedFrontend() fs.FS {
-	sub, err := fs.Sub(uiFiles, "ui")
-	if err != nil {
-		return nil
-	}
-	if _, err := fs.Stat(sub, "index.html"); err != nil {
-		return nil
-	}
-	return sub
-}
-
-// serveFrontend serves the app's pages at mygo://localhost/ with the CSP.
-//
-// This has to serve them itself rather than leave it to mygo.SetFrontend: a
-// registered mygo:// handler takes precedence over the frontend handler, and
-// it is the only way to attach the policy: MyGo has no CSP setting of its own.
-// Serving them is therefore also why the frontend is embedded here, in ui/,
-// instead of relying on `mygo build`'s embedding: a portable copy has no files
-// beside it, and without a source of pages the handler would answer 404.
-func serveFrontend(source fs.FS) {
-	files := mygo.FileServer(source)
-	handler := withSecurityHeaders(files)
-	if err := mygo.Protocol.Handle("mygo", handler); err != nil {
-		log.Fatalf("serving the frontend: %v", err)
-	}
-	// Keep the window's plain path loads ("/") pointing at the same files.
-	mygo.SetFrontend(source)
-}
-
 func main() {
-	distFlag := flag.String("dist", "", "directory of the built frontend (defaults to frontend/dist beside the executable or the repository)")
-	flag.Parse()
-
-	// Resolve both profiles before MyGo creates its user data or WebView2 directories.
 	if err := prepareDesktopProfile(); err != nil {
 		log.Fatal(err)
 	}
 	mygo.App.SetName(profileName)
-	// WebView2 takes its native context menu language at startup.
 	mygo.App.SetLanguages("zh-Hans")
-
 	client, err := newReviewClient()
 	if err != nil {
-		log.Fatalf("cookie jar: %v", err)
+		log.Fatal(err)
 	}
-	mygo.Use(fetch.New(fetch.Options{Client: client}))
-
-	// Links that leave the app open in the system browser, as the opener
-	// plugin did: a navigation inside the webview cannot reach the internet
-	// page, and the whitelist above refuses it.
-	mygo.BindAs("shell", &shellService{client: client})
-
-	// A built app carries its pages; a checkout reads them from frontend/dist
-	// so a rebuild of the frontend shows up without recompiling Go.
-	if dist := frontendDir(*distFlag); dist != "" {
-		log.Printf("serving frontend from %s", dist)
-		serveFrontend(os.DirFS(dist))
-	} else if embedded := embeddedFrontend(); embedded != nil {
-		log.Print("serving the embedded frontend")
-		serveFrontend(embedded)
-	} else {
-		log.Fatal("找不到前端：请先运行 pnpm build（或用 -dist 指定目录），或用 mygo build 构建内嵌版本")
-	}
-
 	mygo.App.WhenReady(func() {
-		window := mygo.NewWindow(windowOptions())
-		// The page is an app, not a browser: a navigation away from the app's
-		// own pages is refused. Links to the outside are opened by the system
-		// browser from DesktopRoot.vue, which cancels the click before it becomes a
-		// navigation.
-		window.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
-			if !allowedNavigation(e.URL) {
-				e.PreventDefault()
-			}
-		})
+		app := newNativeApp(&shellService{client: client})
+		app.win = mygo.NewWindow(windowOptions(app))
+		app.start()
 	})
-
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
 }
 
-// windowOptions is the window the app opens in.
-//
-// The page draws the title bar, so the window keeps no native caption, and
-// TitleBarStyle with HideWindowButtons is what removes it: a frameless window
-// loses its top resizing edge on Windows, while a hidden title bar keeps the
-// shadow, the rounded corners and all four edges, and hides only the system
-// buttons. The title still reaches the taskbar. The page then drives minimize,
-// maximize, restore and close itself through window.mygo.window, which MyGo
-// registers as the mygo:window service and mygo-runtime exposes as
-// currentWindow; this package binds nothing for it.
-func windowOptions() mygo.WindowOptions {
+func windowOptions(a *nativeApp) mygo.WindowOptions {
 	return mygo.WindowOptions{
-		Title:     appName,
-		URL:       "/",
-		Width:     1280,
-		Height:    860,
-		MinWidth:  900,
-		MinHeight: 640,
-		// A page that draws its own title bar needs to drag the window, and
-		// this style leaves it no native area to drag by.
-		TitleBarStyle:     mygo.TitleBarHidden,
-		HideWindowButtons: true,
+		Title: appName, Width: 1280, Height: 860, MinWidth: 900, MinHeight: 640,
+		Content: ui.View(a.view), TitleBarStyle: mygo.TitleBarHidden, HideWindowButtons: true,
 	}
 }
 
-// contentSecurityPolicy is the policy every page of the app is served with.
-//
-//   - the bridge to Go is `window.chrome.webview.postMessage`, which is not a
-//     network fetch and so needs no connect-src entry;
-//   - requests to the review server leave from Go (the fetch plugin) and never
-//     from the page, so connect-src is 'self';
-//   - style-src does not allow 'unsafe-inline': the production build links its
-//     stylesheet, no component sets an inline style, and Vue's v-show and
-//     transitions go through the CSSOM, which the policy does not govern;
-//   - frame-ancestors 'none' matches the server deployment, which refuses to be
-//     framed at all.
-const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; " +
-	"img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; " +
-	"frame-ancestors 'none'"
-
-// withSecurityHeaders adds the policy and the framing headers to a file server.
-func withSecurityHeaders(files http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Framing and sniffing, as the server deployment sets them.
-		w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "same-origin")
-		files.ServeHTTP(w, r)
-	})
-}
-
-// newReviewClient is the HTTP client every request to the review server uses.
-//
-// It must keep the four properties the frontend relies on:
-//
-//   - a cookie jar: `credentials: "include"` only keeps a session because Go
-//     sends the cookie of the previous response. http.DefaultClient has no
-//     jar, so this is not optional.
-//   - no redirects: following one would carry the session cookie to another
-//     location and return a 200 for a request the UI expects to reject.
-//   - readable response headers: the page reads content-disposition.
-//   - a timeout, so a stalled server cannot hold a request forever.
+// The API and the local model runner share the same origin-scoped cookie jar.
 func newReviewClient() (*http.Client, error) {
 	return &http.Client{
 		Jar:     newReviewJar(),
@@ -202,38 +69,35 @@ func newReviewClient() (*http.Client, error) {
 			TLSHandshakeTimeout:   15 * time.Second,
 			ResponseHeaderTimeout: 30 * time.Second,
 		},
-		// The frontend also asks for redirect: "manual" per request; this
+		// A redirected request could lose the session boundary. This
 		// refuses them even if a call forgets to.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
 }
 
-// shellService is bound to pages as "shell".
+// shellService owns the local previews and the shared review client.
 type shellService struct {
 	client    *http.Client
 	localPlan *localKnowledgePlan // protected by nonokaMu
 	pushPlan  *structuredPlan     // protected by nonokaMu
 }
 
-// OpenExternal opens an http or https URL with the system browser. A scheme
-// a page may not choose on its own, such as file:, is refused.
+// Only HTTP links from documents may reach the system browser.
 func (shellService) OpenExternal(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return err
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return fmt.Errorf("不支持的链接协议：%s", u.Scheme)
 	}
 	return mygo.Shell.OpenExternal(raw)
 }
 
-// Version returns the app version, which the page shows.
+// Version returns the desktop version shown in the window.
 func (shellService) Version() string { return version }
 
-// SaveDownload asks where to save a file and writes bytes there. The bytes
-// arrive from the page as the response body it already read, so no path of the
-// app is exposed to the page.
+// SaveDownload writes the verified bytes only after a destination is chosen.
 func (shellService) SaveDownload(name string, bytes []byte) (string, error) {
 	if name == "" {
 		name = "download.zip"
@@ -283,7 +147,7 @@ var pending *pendingUpdate
 // version, so ApplyUpdate only has to restart into them.
 var installed bool
 
-// UpdateInfo describes an available update, as the page shows it.
+// UpdateInfo describes an available update.
 type UpdateInfo struct {
 	Version  string `json:"version"`
 	Notes    string `json:"notes"`
@@ -295,7 +159,7 @@ type UpdateProgressInfo struct {
 	Total      int64 `json:"total"`
 }
 
-var UpdateProgress = mygo.NewEvent[UpdateProgressInfo]("desktop-update-progress")
+var reportUpdateProgress = func(UpdateProgressInfo) {}
 
 // Call only while holding updateMu. A re-check cannot undo an installed update.
 func preparedUpdate() *UpdateInfo {
@@ -506,10 +370,7 @@ var networkFailureMarkers = []string{
 
 // CheckUpdate asks the update feed for a newer version, ignoring any cache.
 //
-// It returns nil with no error when the app is up to date, which the page
-// distinguishes from an error: "已是最新版本" is not a failure. Nil matters —
-// a zero UpdateInfo is a non-null object in JavaScript, and the page would then
-// show an update with an empty version number.
+// A nil result without an error means the installed version is up to date.
 func (shellService) CheckUpdate() (*UpdateInfo, error) {
 	updateMu.Lock()
 	defer updateMu.Unlock()
@@ -536,7 +397,7 @@ func (shellService) CheckUpdateStartup() (*UpdateInfo, error) {
 			return nil, errors.New(cache.Error)
 		}
 		if cache.Version != "" {
-			// The page will show this; installing asks the server again.
+			// Show the cached result. Installation rechecks the server.
 			return &UpdateInfo{Version: cache.Version, Notes: cache.Notes, Prepared: false}, nil
 		}
 		return nil, nil
@@ -630,7 +491,7 @@ func (shellService) DownloadUpdate(version string) error {
 	// untouched. The error must reach the page — a silent failure would tell the
 	// user the update is ready when nothing was installed.
 	if err := pending.install(ctx, func(downloaded, total int64) {
-		UpdateProgress.Broadcast(UpdateProgressInfo{Downloaded: downloaded, Total: total})
+		reportUpdateProgress(UpdateProgressInfo{Downloaded: downloaded, Total: total})
 	}); err != nil {
 		pending = nil
 		installed = false
@@ -665,60 +526,4 @@ func (shellService) ApplyUpdate() error {
 // beats returning a path that does not exist.
 func (shellService) SaveUpdateCopy() (string, error) {
 	return "", errors.New("请到发布页下载新版保存，应用内更新会直接替换当前版本")
-}
-
-// allowedNavigation reports whether the app may navigate to raw.
-//
-// mygo://localhost/ is the app's own frontend; WebView2 serves custom schemes
-// at http://mygo.localhost/, which is the origin the page actually has, and
-// the development server is an http URL on the loopback interface.
-func allowedNavigation(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return false
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "mygo":
-		return true
-	case "http", "https":
-		host := strings.ToLower(u.Hostname())
-		if host == "mygo.localhost" || strings.HasSuffix(host, ".mygo.localhost") {
-			return true
-		}
-		return host == "127.0.0.1" || host == "localhost"
-	default:
-		// about:blank while the webview starts, and blob:/data: for downloads
-		// the page builds itself.
-		return u.Scheme == "about" || u.Scheme == "blob" || u.Scheme == "data"
-	}
-}
-
-// frontendDir returns the directory holding index.html.
-//
-// Without the mygo CLI the files are not embedded, so the build is looked up
-// beside the executable first (a portable copy next to the CSS and JS it
-// ships), then in the repository layout used during development.
-func frontendDir(override string) string {
-	candidates := []string{override}
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		candidates = append(candidates, filepath.Join(dir, "frontend", "dist"), filepath.Join(dir, "dist"))
-	}
-	if wd, err := os.Getwd(); err == nil {
-		candidates = append(candidates,
-			filepath.Join(wd, "..", "frontend", "dist"),
-			filepath.Join(wd, "frontend", "dist"))
-	}
-	for _, dir := range candidates {
-		if dir == "" {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(dir, "index.html")); err == nil {
-			if abs, err := filepath.Abs(dir); err == nil {
-				return abs
-			}
-			return dir
-		}
-	}
-	return ""
 }

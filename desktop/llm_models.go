@@ -148,7 +148,7 @@ func (h *httpAPIInvoker) fetchModelPage(ctx context.Context, client *http.Client
 		return nil, errors.New("无法连接模型服务")
 	}
 	defer resp.Body.Close()
-	// Never echo response bodies or request URLs into the WebView.
+	// Never echo response bodies or request URLs into the UI.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("获取模型失败（HTTP %d）", resp.StatusCode)
 	}

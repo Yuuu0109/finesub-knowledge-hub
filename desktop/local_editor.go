@@ -41,6 +41,22 @@ type LocalEntrySaveResult struct {
 	Changes []string   `json:"changes,omitempty"`
 }
 
+type LocalEntryCreateInput struct {
+	SlotName   string `json:"slotName"`
+	LibraryKey string `json:"libraryKey"`
+	Category   string `json:"category"`
+	Name       string `json:"name"`
+	Intro      string `json:"intro"`
+	Kind       string `json:"kind"`
+	SeedStyle  bool   `json:"seedStyle"`
+	Body       string `json:"body,omitempty"`
+}
+
+type LocalEntryCreateResult struct {
+	LibraryKey string     `json:"libraryKey"`
+	Entry      LocalEntry `json:"entry"`
+}
+
 type localEditorLibrary struct {
 	dir, slots, active, scope, label string
 	slotName, savedLive, inventory   string
@@ -48,6 +64,7 @@ type localEditorLibrary struct {
 
 type localEditorReply struct {
 	LibraryID      string       `json:"libraryId"`
+	SavedLibraryID string       `json:"savedLibraryId"`
 	Entries        []LocalEntry `json:"entries"`
 	ReadOnlyReason string       `json:"readOnlyReason"`
 	LocalEntry
@@ -230,32 +247,41 @@ func (lib localEditorLibrary) key(databaseID string) string {
 	return sha256Hex([]byte(lib.scope + "\x00" + databaseID))
 }
 
-func (lib localEditorLibrary) run(tmp, dir, operation string, input LocalEntrySaveInput) (localEditorReply, error) {
+func runEditorRequest(tmp string, request map[string]any) (localEditorReply, error) {
 	var reply localEditorReply
 	appDir := localEditorAppDirOverride
 	if appDir == "" {
 		appDir = filepath.Join(os.Getenv("APPDATA"), "Nonoka X")
 	}
-	if lib.savedLive != "" && operation != "editor_save" {
-		// Opening even a read-only WAL-mode SQLite database may create sidecars
-		// next to it. Saved copies have no pending journals; read a private copy.
-		dir = filepath.Join(tmp, "input")
-		if err := copyFileAtomic(filepath.Join(lib.dir, "knowledge.sqlite"), filepath.Join(dir, "knowledge.sqlite")); err != nil {
-			return reply, err
-		}
-	}
-	request := map[string]any{
-		"operation": operation, "source": filepath.Join(dir, "knowledge.sqlite"),
-		"id": input.ID, "content": input.Content, "version": input.Version, "confirmed": input.Confirmed,
-	}
 	if err := runLocalEditorAdapter(appDir, tmp, "词条编辑", request); err != nil {
 		return reply, err
 	}
 	raw, err := os.ReadFile(filepath.Join(tmp, "editor.json"))
-	if err != nil || json.Unmarshal(raw, &reply) != nil || reply.LibraryID == "" {
+	if err != nil || json.Unmarshal(raw, &reply) != nil {
 		return reply, errors.New("无法读取本机词条处理结果")
 	}
-	if operation != "editor_list" && input.LibraryKey != lib.key(reply.LibraryID) {
+	return reply, nil
+}
+
+func (lib localEditorLibrary) run(tmp, dir, operation, libraryKey string, request map[string]any) (localEditorReply, error) {
+	if lib.savedLive != "" && (operation == "editor_list" || operation == "editor_read") {
+		// Opening even a read-only WAL-mode SQLite database may create sidecars
+		// next to it. Saved copies have no pending journals; read a private copy.
+		dir = filepath.Join(tmp, "input")
+		if err := copyFileAtomic(filepath.Join(lib.dir, "knowledge.sqlite"), filepath.Join(dir, "knowledge.sqlite")); err != nil {
+			return localEditorReply{}, err
+		}
+	}
+	request["operation"] = operation
+	request["source"] = filepath.Join(dir, "knowledge.sqlite")
+	reply, err := runEditorRequest(tmp, request)
+	if err != nil {
+		return reply, err
+	}
+	if reply.LibraryID == "" {
+		return reply, errors.New("无法读取本机词条处理结果")
+	}
+	if operation != "editor_list" && libraryKey != lib.key(reply.LibraryID) {
 		return reply, errEditorSwitched
 	}
 	return reply, lib.recheck()
@@ -273,7 +299,7 @@ func (s *shellService) ListLocalEntries(slotName string) (LocalEntryList, error)
 		return LocalEntryList{}, err
 	}
 	defer os.RemoveAll(tmp)
-	reply, err := lib.run(tmp, lib.dir, "editor_list", LocalEntrySaveInput{})
+	reply, err := lib.run(tmp, lib.dir, "editor_list", "", map[string]any{})
 	if err != nil {
 		return LocalEntryList{}, err
 	}
@@ -287,7 +313,11 @@ func (s *shellService) ListLocalEntries(slotName string) (LocalEntryList, error)
 }
 
 func (entry LocalEntry) validFor(id string) bool {
-	return entry.ID == id && entry.Content != "" && entry.Version == sha256Hex([]byte(entry.Content))
+	return entry.ID == id && entry.validContent()
+}
+
+func (entry LocalEntry) validContent() bool {
+	return entry.ID != "" && entry.Content != "" && entry.Version == sha256Hex([]byte(entry.Content))
 }
 
 func (s *shellService) ReadLocalEntry(slotName, libraryKey, id string) (LocalEntry, error) {
@@ -309,7 +339,7 @@ func readLocalEntry(slotName, libraryKey, id string) (LocalEntry, error) {
 		return LocalEntry{}, err
 	}
 	defer os.RemoveAll(tmp)
-	reply, err := lib.run(tmp, lib.dir, "editor_read", LocalEntrySaveInput{LibraryKey: libraryKey, ID: id})
+	reply, err := lib.run(tmp, lib.dir, "editor_read", libraryKey, map[string]any{"id": id})
 	if err != nil {
 		return LocalEntry{}, err
 	}
@@ -317,6 +347,135 @@ func readLocalEntry(slotName, libraryKey, id string) (LocalEntry, error) {
 		return LocalEntry{}, errors.New("本机引擎未返回对应词条")
 	}
 	return reply.LocalEntry, nil
+}
+
+// Prepare creation and editing on a complete disposable copy. Both paths
+// recheck the original library identity before committing the candidate.
+type localEditorWrite struct {
+	lib    localEditorLibrary
+	before string
+	reply  localEditorReply
+}
+
+func prepareEditorWrite(tmp, slotName, libraryKey, operation string, request map[string]any) (localEditorWrite, error) {
+	var staged localEditorWrite
+	lib, err := resolveEditorLibrary(slotName)
+	if err != nil {
+		return staged, err
+	}
+	if err := lib.checkIdle(); err != nil {
+		return staged, err
+	}
+	source := filepath.Join(tmp, "input")
+	if err := copyKnowledgePayload(lib.dir, source); err != nil {
+		return staged, err
+	}
+	before, err := inventoryKnowledge(source)
+	if err != nil {
+		return staged, err
+	}
+	reply, err := lib.run(tmp, source, operation, libraryKey, request)
+	if err != nil {
+		return staged, err
+	}
+	if reply.ReadOnlyReason != "" {
+		return staged, errors.New(reply.ReadOnlyReason)
+	}
+	return localEditorWrite{lib: lib, before: before, reply: reply}, nil
+}
+
+func (input *LocalEntryCreateInput) createRequest() (map[string]any, error) {
+	switch input.Category {
+	case "common", "streamer", "style":
+	default:
+		return nil, errors.New("请选择有效的词条分类")
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	input.Intro = strings.TrimSpace(input.Intro)
+	input.Kind = strings.TrimSpace(input.Kind)
+	if input.Name == "" || input.Intro == "" {
+		return nil, errors.New("请填写词条名称和简介")
+	}
+	if len(input.Name)+len(input.Intro)+len(input.Kind)+len(input.Body) > 1_000_000 {
+		return nil, errors.New("词条内容不能超过 1 MB")
+	}
+	request := map[string]any{"category": input.Category, "name": input.Name, "intro": input.Intro, "kind": input.Kind}
+	if input.Body == "" {
+		request["seedStyle"] = input.SeedStyle
+	} else {
+		if input.SeedStyle {
+			return nil, errors.New("已有正文时不能再带入出厂风格")
+		}
+		if strings.TrimSpace(input.Body) == "" {
+			return nil, errors.New("词条正文不能为空")
+		}
+		request["body"] = input.Body
+	}
+	return request, nil
+}
+
+func (input LocalEntryCreateInput) matchesCreated(reply localEditorReply) bool {
+	entry := reply.Entry
+	return reply.State == "saved" && entry.validContent() && entry.Category == input.Category &&
+		entry.Name == input.Name && entry.Intro == input.Intro
+}
+
+// Validate in a fresh, empty store. The adapter never receives a library path,
+// slot or identity. Name collisions are checked again in the selected store on save.
+func previewEditorEntry(input LocalEntryCreateInput) error {
+	if input.Body == "" {
+		return errors.New("词条正文不能为空")
+	}
+	request, err := input.createRequest()
+	if err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp("", "finesub-preview-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	request["operation"] = "editor_preview_create"
+	reply, err := runEditorRequest(tmp, request)
+	if err != nil {
+		return err
+	}
+	if !input.matchesCreated(reply) {
+		return errors.New("新词条预览回读失败，请检查内容")
+	}
+	return nil
+}
+
+func (s *shellService) CreateLocalEntry(input LocalEntryCreateInput) (LocalEntryCreateResult, error) {
+	nonokaMu.Lock()
+	defer nonokaMu.Unlock()
+	var empty LocalEntryCreateResult
+	if input.LibraryKey == "" {
+		return empty, errors.New("请先选择要编辑的知识库")
+	}
+	request, err := input.createRequest()
+	if err != nil {
+		return empty, err
+	}
+	tmp, err := os.MkdirTemp("", "finesub-create-")
+	if err != nil {
+		return empty, err
+	}
+	defer os.RemoveAll(tmp)
+	staged, err := prepareEditorWrite(tmp, input.SlotName, input.LibraryKey, "editor_create", request)
+	if err != nil {
+		return empty, err
+	}
+	reply := staged.reply
+	if reply.SavedLibraryID == "" || !input.matchesCreated(reply) {
+		return empty, errors.New("新词条回读失败，未保存")
+	}
+	if err := staged.lib.commit(filepath.Join(tmp, "knowledge"), staged.before); err != nil {
+		return empty, err
+	}
+	// The first creation in an empty database establishes its revision and
+	// oldest node IDs. Return the resulting key for subsequent reads and drafts.
+	return LocalEntryCreateResult{LibraryKey: staged.lib.key(reply.SavedLibraryID), Entry: reply.Entry}, nil
 }
 
 func (s *shellService) SaveLocalEntry(input LocalEntrySaveInput) (LocalEntrySaveResult, error) {
@@ -329,36 +488,21 @@ func (s *shellService) SaveLocalEntry(input LocalEntrySaveInput) (LocalEntrySave
 	if strings.TrimSpace(input.Content) == "" || len(input.Content) > 1_000_000 {
 		return empty, errors.New("词条内容不能为空，且不能超过 1 MB")
 	}
-	lib, err := resolveEditorLibrary(input.SlotName)
-	if err != nil {
-		return empty, err
-	}
-	if err := lib.checkIdle(); err != nil {
-		return empty, err
-	}
 	tmp, err := os.MkdirTemp("", "finesub-edit-")
 	if err != nil {
 		return empty, err
 	}
 	defer os.RemoveAll(tmp)
-
-	// Give the engine a complete disposable copy. No live write lock is held
-	// while Python validates the edit and re-reads the resulting entry.
-	source := filepath.Join(tmp, "input")
-	if err := copyKnowledgePayload(lib.dir, source); err != nil {
-		return empty, err
-	}
-	before, err := inventoryKnowledge(source)
-	if err != nil {
-		return empty, err
-	}
-	reply, err := lib.run(tmp, source, "editor_save", input)
+	staged, err := prepareEditorWrite(tmp, input.SlotName, input.LibraryKey, "editor_save", map[string]any{
+		"id": input.ID, "content": input.Content, "version": input.Version, "confirmed": input.Confirmed,
+	})
 	if errors.Is(err, errEditorChanged) {
 		return localEditorConflict(input)
 	}
 	if err != nil {
 		return empty, err
 	}
+	reply := staged.reply
 	if !reply.Entry.validFor(input.ID) {
 		return empty, errors.New("词条回读失败，未保存")
 	}
@@ -368,7 +512,7 @@ func (s *shellService) SaveLocalEntry(input LocalEntrySaveInput) (LocalEntrySave
 	case "saved":
 		if reply.Entry.Version == input.Version {
 			// A normalized no-op has no candidate database to install.
-			if actual, err := inventoryKnowledge(lib.dir); err != nil || actual != before {
+			if actual, err := inventoryKnowledge(staged.lib.dir); err != nil || actual != staged.before {
 				return empty, errEditorChanged
 			}
 			return reply.LocalEntrySaveResult, nil
@@ -376,7 +520,7 @@ func (s *shellService) SaveLocalEntry(input LocalEntrySaveInput) (LocalEntrySave
 	default:
 		return empty, errors.New("无法确认词条是否通过校验，未保存")
 	}
-	err = lib.commit(filepath.Join(tmp, "knowledge"), before)
+	err = staged.lib.commit(filepath.Join(tmp, "knowledge"), staged.before)
 	if errors.Is(err, errEditorChanged) {
 		return localEditorConflict(input)
 	}
@@ -505,12 +649,15 @@ func (lib localEditorLibrary) prepareSavedUpdate(inventory string) (func() error
 	record["inventory"] = inventory
 	record["inventory_version"] = nonokaInventoryVersion
 	record["dirty_saved_at"] = time.Now().UTC().Format(time.RFC3339)
-	after, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return nil, err
-	}
 	return func() error {
 		if err := checkStorageRoot(lib.slots); err != nil {
+			return err
+		}
+		if count, ok := renderedSubjectCount(lib.savedLive); ok {
+			record["subjects"] = count
+		}
+		after, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
 			return err
 		}
 		current, err := os.ReadFile(path)

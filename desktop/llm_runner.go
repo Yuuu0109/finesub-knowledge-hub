@@ -20,8 +20,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/egoist/mygo"
 )
 
 const mergeSystemInstructions = `你是 FineSub 知识库语义汇总助手。
@@ -136,12 +134,8 @@ type LLMTestResult struct {
 	CLIPath string `json:"cliPath,omitempty"`
 }
 
-var MergeProgress = mygo.NewEvent[MergeRunnerState]("desktop-merge-progress")
-
-// mergeRunnerBroadcast can be swapped in unit tests to avoid needing a live MyGo runtime.
-var mergeRunnerBroadcast = func(state MergeRunnerState) {
-	MergeProgress.Broadcast(state)
-}
+// The native workbench reads the last state from the runner. Tests can observe updates.
+var mergeRunnerBroadcast = func(MergeRunnerState) {}
 
 type mergeScope struct {
 	origin, teamID, userID string
@@ -417,24 +411,9 @@ func (c *codexCLIInvoker) Invoke(ctx context.Context, task map[string]any, repai
 		return nil, nil, err
 	}
 	started := time.Now()
-	tmpDir, err := os.MkdirTemp("", "finesub-codex-sandbox-*")
+	stdout, err := c.runPrompt(ctx, prompt)
 	if err != nil {
 		return nil, nil, err
-	}
-	defer os.RemoveAll(tmpDir)
-
-	work, env, err := codexMergeEnvironment(tmpDir, c.codexHome)
-	if err != nil {
-		return nil, nil, err
-	}
-	runCtx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	code, stdout, _, err := runCommandTree(runCtx, c.exe, codexMergeArgs(c.model), work, env, codexMentionEscapes.Replace(prompt))
-	if err != nil {
-		return nil, nil, err
-	}
-	if code != 0 {
-		return nil, nil, fmt.Errorf("Codex 隔离汇总失败（退出码 %d），请检查 CLI 版本、沙箱支持和登录状态", code)
 	}
 	parsed, err := codexMergeResult(stdout)
 	if err != nil {
@@ -446,6 +425,32 @@ func (c *codexCLIInvoker) Invoke(ctx context.Context, task map[string]any, repai
 		"model":      c.ModelName(),
 		"latency_ms": time.Since(started).Milliseconds(),
 	}, nil
+}
+
+func (c *codexCLIInvoker) runPrompt(ctx context.Context, prompt string) (string, error) {
+	tmpDir, err := os.MkdirTemp("", "finesub-codex-sandbox-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	work, env, err := codexMergeEnvironment(tmpDir, c.codexHome)
+	if err != nil {
+		return "", err
+	}
+	runCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	code, stdout, _, err := runCommandTree(runCtx, c.exe, codexMergeArgs(c.model), work, env, codexMentionEscapes.Replace(prompt))
+	if runCtx.Err() != nil {
+		return "", runCtx.Err()
+	}
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		return "", fmt.Errorf("Codex 隔离执行失败（退出码 %d），请检查 CLI 版本、沙箱支持和登录状态", code)
+	}
+	return stdout, nil
 }
 
 type agyCLIInvoker struct {
@@ -504,20 +509,37 @@ func (a *agyCLIInvoker) Invoke(ctx context.Context, task map[string]any, repairE
 		return nil, nil, err
 	}
 	started := time.Now()
-	capsule, err := os.MkdirTemp("", "finesub-agy-capsule-*")
+	text, err := a.runPrompt(ctx, prompt)
 	if err != nil {
 		return nil, nil, err
+	}
+	parsed, err := extractJSONObject(text)
+	if err != nil {
+		return nil, nil, err
+	}
+	return parsed, map[string]any{
+		"mode":       "desktop_local_runner",
+		"engine":     a.EngineName(),
+		"model":      a.ModelName(),
+		"latency_ms": time.Since(started).Milliseconds(),
+	}, nil
+}
+
+func (a *agyCLIInvoker) runPrompt(ctx context.Context, prompt string) (string, error) {
+	capsule, err := os.MkdirTemp("", "finesub-agy-capsule-*")
+	if err != nil {
+		return "", err
 	}
 	defer os.RemoveAll(capsule)
 
 	if err := installAgyGuard(capsule); err != nil {
-		return nil, nil, fmt.Errorf("无法设置 Antigravity 访问限制：%w", err)
+		return "", fmt.Errorf("无法设置 Antigravity 访问限制：%w", err)
 	}
 	input, err := json.Marshal(map[string]any{
 		"event": "user", "message": map[string]string{"content": prompt},
 	})
 	if err != nil {
-		return nil, nil, err
+		return "", err
 	}
 	args := []string{
 		"--no-server",
@@ -534,8 +556,11 @@ func (a *agyCLIInvoker) Invoke(ctx context.Context, task map[string]any, repairE
 	runCtx, cancel := context.WithTimeout(ctx, a.timeout+15*time.Second)
 	defer cancel()
 	code, stdout, stderr, err := runCommandTree(runCtx, a.exe, args, capsule, agyCLIEnv(), string(input)+"\n")
+	if runCtx.Err() != nil {
+		return "", runCtx.Err()
+	}
 	if err != nil {
-		return nil, nil, err
+		return "", err
 	}
 	if code != 0 {
 		msg := strings.TrimSpace(stderr)
@@ -545,18 +570,9 @@ func (a *agyCLIInvoker) Invoke(ctx context.Context, task map[string]any, repairE
 		if len(msg) > 400 {
 			msg = msg[:400]
 		}
-		return nil, nil, fmt.Errorf("agy CLI 返回错误（exit %d）：%s", code, msg)
+		return "", fmt.Errorf("agy CLI 返回错误（exit %d）：%s", code, msg)
 	}
-	parsed, err := extractJSONObject(parseStreamJSONText(stdout))
-	if err != nil {
-		return nil, nil, err
-	}
-	return parsed, map[string]any{
-		"mode":       "desktop_local_runner",
-		"engine":     a.EngineName(),
-		"model":      a.ModelName(),
-		"latency_ms": time.Since(started).Milliseconds(),
-	}, nil
+	return parseStreamJSONText(stdout), nil
 }
 
 type httpAPIInvoker struct {
@@ -566,6 +582,15 @@ type httpAPIInvoker struct {
 	baseURL string
 	timeout time.Duration
 	client  *http.Client // separate from reviewClient so session cookies never leak
+}
+
+type modelHTTPError struct {
+	status int
+	detail string
+}
+
+func (e *modelHTTPError) Error() string {
+	return fmt.Sprintf("模型接口返回 HTTP %d：%s", e.status, e.detail)
 }
 
 func (h *httpAPIInvoker) EngineName() string { return "api-" + h.kind }
@@ -713,7 +738,7 @@ func (h *httpAPIInvoker) callText(ctx context.Context, systemPrompt, userPrompt 
 		if len(snippet) > 300 {
 			snippet = snippet[:300]
 		}
-		return "", fmt.Errorf("模型接口返回 HTTP %d：%s", resp.StatusCode, snippet)
+		return "", &modelHTTPError{resp.StatusCode, snippet}
 	}
 
 	var parsed map[string]any

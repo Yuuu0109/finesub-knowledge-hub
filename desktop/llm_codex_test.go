@@ -116,14 +116,17 @@ func checkCodexSession(args []string) error {
 		Draft  string   `json:"deterministic_draft"`
 		Errors []string `json:"previous_validation_errors_to_fix"`
 	}
-	if json.Unmarshal([]byte(body), &payload) != nil || payload.Draft != codexDraft ||
-		!slices.Contains(payload.Errors, "repair-me $test-skill") {
+	if string(input) != codexMentionEscapes.Replace(mockEditorPrompt) && (json.Unmarshal([]byte(body), &payload) != nil ||
+		payload.Draft != codexDraft || !slices.Contains(payload.Errors, "repair-me $test-skill")) {
 		return fmt.Errorf("evidence or previous validation errors changed")
 	}
 	if strings.Contains(string(input), "unsupported-cli") {
 		return fmt.Errorf("private-diagnostic")
 	}
 	message, _ := json.Marshal(map[string]any{"operations": []any{}, "entity_decision": map[string]string{"rationale": work}})
+	if string(input) == codexMentionEscapes.Replace(mockEditorPrompt) {
+		message = []byte(mockEditorResult)
+	}
 	fmt.Println(`{"type":"turn.started"}`)
 	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"type": "item.completed", "item": map[string]string{"type": "agent_message", "text": string(message)},

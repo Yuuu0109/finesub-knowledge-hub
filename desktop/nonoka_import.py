@@ -388,15 +388,240 @@ def save_editor_entry(repo, info, current):
     return {'state': 'saved', 'entry': saved}
 
 
+def seed_editor_style(ops, parent):
+    from finesub.llm.knowledge.node.importer import classify_line
+    from finesub.llm.knowledge.node.presets import preset_for_category
+    from finesub.llm.knowledge.style import factory_style_lines
+
+    preset = preset_for_category('style')
+    try:
+        sections = factory_style_lines()
+    except (ImportError, OSError) as exc:
+        raise ValueError('无法读取 FineSub 出厂风格，请检查 Nonoka X 或取消勾选出厂风格') from exc
+    if not sections.get('约定'):
+        raise ValueError('未找到 FineSub 出厂风格，请检查 Nonoka X 运行环境')
+    # Bind to the new subject directly. append_lines interprets names starting
+    # with @ as handles, and its default ordering differs from the editor's.
+    for section, lines in sections.items():
+        for order, line in enumerate(lines):
+            kind, payload = classify_line(line, preset.section(section), preset=preset)
+            if kind != 'note':
+                raise ValueError(f'FineSub 出厂风格的「{section}」未通过校验')
+            ops.append(dict(op='create', kind=kind, payload=payload, parent=parent,
+                            section=section, order_key=order))
+
+
+def generated_editor_text(category, name, intro, body):
+    """Accept only the section body. Names, classification and metadata are owned by the editor."""
+    from finesub.llm.knowledge.base import _match_normalize
+    from finesub.llm.knowledge.node.importer import ImportFormatError, classify_line, parse_entry_text, split_label
+    from finesub.llm.knowledge.node.presets import _normalize, preset_for_category
+
+    if not isinstance(body, str) or not body.strip() or len(body.encode()) > 1_000_000:
+        raise ValueError('生成的正文不能为空，且不能超过 1 MB')
+    body = body.replace('\r\n', '\n').strip()
+    forbidden = r'<!--|-->|```|~~~|[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]'
+    if not body.startswith('## ') or re.search(forbidden, name + intro + body):
+        raise ValueError('正文应从二级标题开始，不能含注释、代码围栏或控制字符')
+    header = f'# {name}\n{intro}\n\n'
+    try:
+        parsed = parse_entry_text(Path('词条.md'), header + body)
+    except ImportFormatError as exc:
+        raise ValueError('请检查生成的章节格式，不要写入元数据') from exc
+    if parsed.has_metadata:
+        raise ValueError('元数据由 FineSub 自动维护')
+
+    preset = preset_for_category(category)
+    reserved = {'元数据', '最近更新日期', '重分类', '重分类理由', '可见性', 'visibility', 'recategorize',
+                'recategorized_reason', 'metadata'}
+    sections, seen = {}, set()
+    substantive = False
+    for section in parsed.sections:
+        key = section.name
+        spec = preset.section(key)
+        if not key or key.startswith('#') or _normalize(key).casefold() in reserved:
+            raise ValueError('章节名不能为空，不能修改元数据、分类或可见性')
+        if not spec or (spec.name and key != spec.name):
+            raise ValueError(f'此分类不支持章节「{key[:32]}」')
+        if _normalize(key) in seen:
+            raise ValueError(f'章节「{key[:32]}」重复')
+        seen.add(_normalize(key))
+        rows, labels = [], set()
+        sections[key] = rows
+        for number, raw, _ in section.lines:
+            line = raw.strip().removeprefix('- ').strip()
+            if not line:
+                continue
+            where = f'正文第 {number - 3} 行'
+            label, value = split_label(line)
+            if (line.startswith(('#', '- ', '* ', '+ ')) or line == '-' or not value.strip()
+                    or re.match(r'^(?:本名|别名)\s*[:：]', line)
+                    or (line.startswith('[') and (not label or not line.startswith(f'[{label}]')))
+                    or _normalize(label).casefold() in reserved
+                    or _normalize(re.split(r'[:：=]', line, 1)[0]).casefold() in reserved):
+                raise ValueError(f'{where} 格式不正确，请只填写有内容的知识行')
+            if label:
+                field = spec.label(label)
+                if field and field.name != label:
+                    raise ValueError(f'{where} 请使用原生标记 [{field.name}]')
+                if _match_normalize(label) in labels:
+                    raise ValueError(f'{where} 标记重复')
+                labels.add(_match_normalize(label))
+            if label in ('本名', '别名') and (key != '档案' or label == '别名' and category == 'style'):
+                raise ValueError(f'{where} 的身份字段不适用于此章节')
+            if category == 'style' and key != '档案' and label:
+                field = preset.section('档案').label(label)
+                if field and field.values:
+                    raise ValueError(f'{where} 的风格档位应写在「档案」')
+            if label == '本名':
+                if value.strip() != name and not re.match(re.escape(name) + r'\s*[/／]\s*\S', value.strip()):
+                    raise ValueError('档案中的本名必须与词条名称一致')
+            elif label == '别名' and '|' in value:
+                raise ValueError(f'{where} 别名请用顿号分隔')
+            else:
+                substantive = True
+            kind, payload = classify_line(line, spec, preset=preset)
+            if kind == 'invalid':
+                if 'term' in spec.body_kinds:
+                    raise ValueError(f'{where} 请按「原名|中文定名|别名|描述」填写术语')
+                raise ValueError(f'{where} {payload["error"]}')
+            if spec.max_body_chars and len(line) > spec.max_body_chars:
+                raise ValueError(f'{where} 含标记最多 {spec.max_body_chars} 字')
+            rows.append('- ' + line)
+        if spec.max_lines and len(rows) > spec.max_lines:
+            raise ValueError(f'「{key}」最多 {spec.max_lines} 行')
+    if not substantive:
+        raise ValueError('请至少提供一条本名之外的知识')
+    profile = sections.setdefault('档案', [])
+    if not any(row.startswith('- [本名]') for row in profile):
+        profile.insert(0, '- [本名] ' + name)
+    # edit_subject treats missing sections as deletions. Preserve the complete
+    # template, inserting custom common sections before its staging section.
+    order = list(preset.section_names())
+    order[-1:-1] = [key for key in sections if key not in order]
+    return header + '\n\n'.join('\n'.join(['## ' + key, *sections.get(key, [])]) for key in order) + '\n'
+
+
+def generated_editor_rows(text):
+    """Compare material lines across the engine's alias formatting and empty-slot projection."""
+    from finesub.llm.knowledge.node.edit import _bare_line
+    from finesub.llm.knowledge.node.importer import EMPTY_SLOT_RE, parse_entry_text, split_label
+
+    rows = []
+    for section in parse_entry_text(Path('词条.md'), text).sections:
+        for _, raw, _ in section.lines:
+            line = _bare_line(raw).strip()
+            if line and not EMPTY_SLOT_RE.match(line):
+                label, value = split_label(line)
+                value = '、'.join(part.strip() for part in re.split('[、,，]', value))
+                rows.append((section.name, label or '', '|'.join(part.strip() for part in value.split('|'))))
+    return sorted(rows)
+
+
+def apply_generated_text(repo, ident, text):
+    from finesub.llm.knowledge.node.edit import EditError, edit_subject
+    from finesub.llm.knowledge.node.render import subject_aliases
+
+    try:
+        report = edit_subject(repo, repo.store.node(ident), text, note='FineSub Knowledge Hub 确认生成的词条正文',
+                              refresh=False, on_invalid='reject')
+    except EditError as exc:
+        if '没有对应' in str(exc):
+            raise ValueError('正例和反例的标记必须在约定中存在') from exc
+        raise ValueError('正文未通过 FineSub 校验，请检查标记、术语行和别名') from exc
+    if not report.changed or report.rejected or report.staged:
+        raise ValueError('FineSub 未完整接受生成的正文')
+    if generated_editor_rows(text) != generated_editor_rows(repo.entry_text(ident)):
+        raise ValueError('生成的正文未完整保留，请检查别名、术语格式和重复行')
+    subject = repo.store.node(ident)
+    for other in [*subject.payload.get('native_names', []), *subject_aliases(repo.store, ident)]:
+        if repo.resolve_in(other, subject.payload['category'], exclude=ident):
+            raise ValueError('档案中的译名或别名与已有词条冲突')
+
+
+def create_editor_entry(repo, info):
+    from finesub.llm.knowledge.node.apply import apply_envelope
+    from finesub.llm.knowledge.node.edit import edit_subject
+    from finesub.llm.knowledge.node.envelope import Envelope
+    from finesub.llm.knowledge.node.model import entry_name_problem
+    from finesub.llm.knowledge.node.proposals import COMMON_ENTRY_TYPES, intro_problem, translate_model_proposals
+
+    category, kind = info.get('category'), info.get('kind', '')
+    name, intro = info.get('name'), info.get('intro')
+    seed = info.get('seedStyle', False)
+    if category not in ('common', 'streamer', 'style') or info.get('content'):
+        raise ValueError('请选择分类并使用原生模板新建词条')
+    if category == 'common' and kind == '':
+        kind = '其他'
+    if kind not in (COMMON_ENTRY_TYPES if category == 'common' else ('',)):
+        raise ValueError('请检查通用知识的条目类型')
+    if not isinstance(seed, bool) or (seed and category != 'style'):
+        raise ValueError('只有翻译风格可以使用出厂风格')
+    if not isinstance(name, str) or entry_name_problem(name):
+        raise ValueError('名称应为 1 到 100 个字符，不能含竖线、控制符或以分类路径开头')
+    if (not isinstance(intro, str) or intro_problem(intro) or intro.strip().startswith('<!--')
+            or len(intro.splitlines()) != 1 or '\x00' in intro):
+        raise ValueError('请填写一行简介，不能以 # 或注释开头')
+    generated = None
+    if 'body' in info:
+        if seed:
+            raise ValueError('生成的正文不能与出厂风格同时写入')
+        generated = generated_editor_text(category, name, intro.strip(), info['body'])
+
+    # Use FineSub's create_entry for the native identity row, section order
+    # and namespace checks. Apply as a user edit, not as transcript evidence.
+    proposal = dict(op='create_entry', category=category, entry=name, intro=intro.strip(),
+                    entry_type=kind, reason='用户在本机编辑器中手动新建词条')
+    ops, report, drafts, bindings = translate_model_proposals(
+        [proposal], repo=repo, knowledge_read_rev=repo.rev, allow_categories=(category,), bindings=[])
+    if report.skipped or len(drafts) != 1:
+        if repo.resolve_in(name, category):
+            raise ValueError('名称与已有词条的名称或别名重复，请换一个名称')
+        raise ValueError('未通过 FineSub 新建词条校验，请检查名称和简介')
+    handle = next(iter(drafts))
+    for op in ops:
+        op.pop('_meta', None)
+    if seed:
+        seed_editor_style(ops, handle)
+    if info['operation'] != 'editor_preview_create':
+        check_rendered_edits(repo, Path(info['source']))
+    envelope = Envelope(task_id='knowledge-edit', assignment_id='hub', context_epoch=0,
+                        knowledge_read_rev=repo.rev, ops=ops, handle_bindings=bindings,
+                        draft_bindings=list(drafts))
+    result = apply_envelope(repo.store, envelope, revision_kind='user', note='FineSub Knowledge Hub 本机新建')
+    if (not result.rev or result.rolled_back or result.rejected_ops or result.parked
+            or result.conflicts or handle not in result.created):
+        raise ValueError('原生知识库未接受新词条，未保存')
+    if generated:
+        apply_generated_text(repo, result.created[handle], generated)
+    saved = editor_entry(repo, result.created[handle])
+    subject = repo.store.node(saved['id'])
+    if len(saved['content'].encode()) > 1_000_000:
+        raise ValueError('词条内容超过 1 MB，请缩短简介')
+    check = edit_subject(repo, subject, saved['content'], refresh=False, on_invalid='reject')
+    if (saved['name'] != name or saved['category'] != category or saved['intro'] != intro.strip()
+            or subject.visibility != 'local'
+            or subject.payload.get('entry_type') != kind or check.changed or check.rejected
+            or check.staged or repo.refresh_rendered().dirty):
+        raise ValueError('新词条回读不一致，未保存')
+    # The first entry gives a previously empty database its persistent ID.
+    return {'state': 'saved', 'entry': saved, 'savedLibraryId': editor_library_id(repo)}
+
+
 def editor(resources, info):
     root = load_engine(resources)
-    schema = snapshot_database(Path(info['source']), root)
     from finesub.llm.knowledge.node.repo import KnowledgeRepo
     from finesub.llm.knowledge.node.schema import SCHEMA_VERSION
 
     operation = info['operation']
+    if operation == 'editor_preview_create':
+        if root.exists() or 'source' in info or 'body' not in info:
+            raise ValueError('预览仅允许在全新临时库中校验生成的正文')
+        schema = SCHEMA_VERSION
+    else:
+        schema = snapshot_database(Path(info['source']), root)
     read_only = '请先使用 Nonoka X 升级知识库，再编辑词条' if schema != SCHEMA_VERSION else ''
-    if operation == 'editor_save' and read_only:
+    if operation in ('editor_save', 'editor_create') and read_only:
         raise ValueError(read_only)
     repo = KnowledgeRepo.open(root, auto_import=False)
     try:
@@ -405,12 +630,14 @@ def editor(resources, info):
             result = {'entries': [editor_summary(s) for s in repo.subjects()]}
             if read_only:
                 result['readOnlyReason'] = read_only
+        elif operation in ('editor_create', 'editor_preview_create'):
+            result = create_editor_entry(repo, info)
         else:
             current = editor_entry(repo, info['id'])
             result = current if operation == 'editor_read' else save_editor_entry(repo, info, current)
     finally:
         KnowledgeRepo.forget(root)
-    if result.get('state') == 'saved' and result['entry']['version'] != info['version']:
+    if result.get('state') == 'saved' and result['entry']['version'] != info.get('version'):
         finish_database(root / 'knowledge.sqlite')
     result['libraryId'] = library_id
     Path('editor.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
@@ -464,7 +691,8 @@ def package_database(root, info, rev):
 if __name__ == '__main__':
     try:
         request = json.load(sys.stdin)
-        if request.get('operation') in ('editor_list', 'editor_read', 'editor_save'):
+        if request.get('operation') in ('editor_list', 'editor_read', 'editor_save', 'editor_create',
+                                        'editor_preview_create'):
             editor(Path(sys.argv[1]), request)
         elif request.get('operation') in ('push_list', 'push_bind'):
             sys.path.insert(0, str(Path.cwd()))
