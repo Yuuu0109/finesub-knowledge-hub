@@ -1,4 +1,8 @@
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from threading import Event
+from types import SimpleNamespace
 
 from sqlalchemy import select
 
@@ -315,3 +319,92 @@ def test_quick_queue_cache_and_vote_projection_outside_lock(monkeypatch):
     refreshed = a.get('/api/quick/queue?scope=risk&page=1').json()
     assert refreshed['items'][0]['issue'] == 1
     assert calls > first_calls
+
+
+def test_queue_replaces_previous_team_generation_and_releases_empty_queue(monkeypatch):
+    from app import quick
+    from test_workflow import approve
+
+    monkeypatch.setattr(quick, '_ASSESS_CACHE', OrderedDict())
+    a, m = client(), client('member')
+    upload(a)
+    entry = latest(a)
+    path = f'/api/entries/{entry["entry_id"]}/reviews'
+    for i in range(4):
+        assert m.post(path, json={'revision_id': entry['id'], 'verdict': 'note', 'body': str(i)}).is_success
+        assert a.get('/api/quick/queue').json()['total'] == 1
+        assert len(quick._ASSESS_CACHE) == 1
+    approve(a, entry)
+    assert a.get('/api/quick/queue').json()['total'] == 0
+    assert not any(snapshot.items for snapshot in quick._ASSESS_CACHE.values())
+
+
+def test_queue_copies_only_visible_rows_and_isolates_page_mutations(monkeypatch):
+    from app import quick
+
+    monkeypatch.setattr(quick, '_ASSESS_CACHE', OrderedDict())
+    a = client()
+    upload(a, {f'common/词条{i}.md': document(f'词条{i}') for i in range(21)})
+    copied = []
+    original_parts = quick.parts
+
+    class TrackedRow(dict):
+        def __deepcopy__(self, memo):
+            copied.append(self['part'])
+            return deepcopy(dict(self), memo)
+
+    def tracked_parts(*args, **kwargs):
+        return [TrackedRow(row) for row in original_parts(*args, **kwargs)]
+
+    monkeypatch.setattr(quick, 'parts', tracked_parts)
+    request = SimpleNamespace(state=SimpleNamespace(team_id='default'))
+    with Session() as db:
+        page = quick.queue(request, page=2, db=db)
+        assert page['total'] == page['count'] == 21
+        item, = page['items']
+        assert copied == [row['part'] for row in item['rows']]
+        item['rows'][0]['after'] = '临时改动'
+        item['origin']['temporary'] = True
+        item['push_summary'] = {'temporary': True}
+        copied.clear()
+        again, = quick.queue(request, page=2, db=db)['items']
+        assert copied == [row['part'] for row in again['rows']]
+        assert again['rows'][0]['after'] != '临时改动'
+        assert 'temporary' not in again['origin'] and 'push_summary' not in again
+
+
+def test_older_queue_request_cannot_evict_newer_assessment(monkeypatch):
+    from app import quick
+
+    monkeypatch.setattr(quick, '_ASSESS_CACHE', OrderedDict())
+    a, m = client(), client('member')
+    upload(a)
+    entry = latest(a)
+    started, resume = Event(), Event()
+    original = quick._projections
+
+    def delay_first(*args, **kwargs):
+        if not started.is_set():
+            started.set()
+            assert resume.wait(15)
+        return original(*args, **kwargs)
+
+    def fetch():
+        with Session() as db:
+            return quick.assess(db)[0]['issue']
+
+    monkeypatch.setattr(quick, '_projections', delay_first)
+    with ThreadPoolExecutor(1) as pool:
+        older = pool.submit(fetch)
+        try:
+            assert started.wait(10)
+            response = m.post(f'/api/entries/{entry["entry_id"]}/reviews',
+                              json={'revision_id': entry['id'], 'verdict': 'changes', 'body': '新的异议'})
+            assert response.is_success
+            assert fetch() == 1
+        finally:
+            resume.set()
+        assert older.result() == 0
+    assert len(quick._ASSESS_CACHE) == 1
+    monkeypatch.setattr(quick, '_projections', lambda *_: pytest.fail('最新队列应仍在缓存中'))
+    assert fetch() == 1

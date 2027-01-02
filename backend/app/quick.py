@@ -5,7 +5,7 @@ import json
 import os
 import re
 import threading
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from datetime import datetime, timezone
 
@@ -16,7 +16,7 @@ from sqlalchemy import select
 from . import compat, delta, native, node_markdown, structured_push
 from .db import DEFAULT_TEAM_ID, Entry, QuickVote, Release, Review, Revision
 from .security import admin, current_team_id, current_user, db_session
-from .services import (approve_together, audit, compatibility_baseline, current_revisions, decide, get_team, new_revision,
+from .services import (approve_together, audit, current_revisions, decide, get_team, new_revision,
                        prepare_release, require, require_in_team, revision_view, snapshot,
                        workspace_lock)
 
@@ -79,9 +79,27 @@ def _projections(db, profile, revisions):
         raise HTTPException(422, str(exc)) from exc
 
 
+class _Assessment(NamedTuple):
+    generation: tuple[str, int]
+    signature: str
+    items: list[dict]
+
+
 _ASSESS_CACHE_LOCK = threading.Lock()
-_ASSESS_CACHE: OrderedDict[tuple, list[dict]] = OrderedDict()
+_ASSESS_CACHE: OrderedDict[tuple, _Assessment] = OrderedDict()
 _ASSESS_CACHE_MAX = 32
+
+
+def _remember_assessment(key, snapshot):
+    with _ASSESS_CACHE_LOCK:
+        # A slower request may finish after a newer vote or even an empty queue.
+        current = _ASSESS_CACHE.get(key)
+        if current is not None and current.generation > snapshot.generation:
+            return
+        _ASSESS_CACHE[key] = snapshot
+        _ASSESS_CACHE.move_to_end(key)
+        while len(_ASSESS_CACHE) > _ASSESS_CACHE_MAX:
+            _ASSESS_CACHE.popitem(last=False)
 
 
 def parts(db, r, projections, rev_map=None):
@@ -236,34 +254,44 @@ def names(r, projections):
 
 
 def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
+    items = _assessment_snapshot(db, requested, team_id)
+    return copy.deepcopy(items) if requested is None else items
+
+
+def _assessment_snapshot(db, requested, team_id):
+    """Shared queue items are read-only. Targeted decisions always assess afresh."""
     ws = get_team(db, team_id)
+    cache_key = None
+    if requested is None:
+        cache_key = (db.get_bind().engine, team_id)
+        generation = (ws.created_at, ws.serial)
     base = snapshot(db, team_id)
     current = current_revisions(db, team_id)
     selected = [r for r in current if r.status == 'pending' and (requested is None or r.id in requested)]
     ids = [r.id for r in selected]
     if not ids:
+        if cache_key is not None:
+            _remember_assessment(cache_key, _Assessment(generation, '', []))
         return []
     votes = votes_for(db, ids)
     records = defaultdict(list)
     for review in db.scalars(select(Review).where(Review.revision_id.in_(ids), Review.verdict.notin_(('reply', 'note')))):
         records[review.revision_id].append(review)
-    cache_key = None
-    if requested is None:
+    if cache_key is not None:
         native_src = os.getenv(native.SOURCES.get(ws.profile, ''), '') if native.configured(ws.profile) else ''
-        bind_url = str(db.bind.url) if db.bind is not None else ''
         rev_sig = tuple(sorted((r.id, r.entry_id, r.status, r.digest, r.path, r.group_id, r.base_published, r.source,
-                                json.dumps(r.origin, sort_keys=True, ensure_ascii=False)) for r in current))
+                                compat.digest(json.dumps(r.origin, sort_keys=True, ensure_ascii=False))) for r in current))
         vote_sig = tuple(sorted((v.revision_id, v.id, v.author_id, v.part, v.choice, v.reason)
                                 for group in votes.values() for v in group))
         review_sig = tuple(sorted((rv.revision_id, rv.id, rv.author_id, rv.verdict)
                                   for group in records.values() for rv in group))
-        cache_key = (bind_url, team_id, ws.serial, ws.profile, ws.latest_release, native_src,
-                     tuple(sorted(base.items())), rev_sig, vote_sig, review_sig)
+        signature = compat.digest(json.dumps([ws.profile, ws.latest_release, native_src, base,
+                                              rev_sig, vote_sig, review_sig], sort_keys=True, ensure_ascii=False))
         with _ASSESS_CACHE_LOCK:
             cached = _ASSESS_CACHE.get(cache_key)
-            if cached is not None:
+            if cached is not None and cached.generation == generation and cached.signature == signature:
                 _ASSESS_CACHE.move_to_end(cache_key)
-                return copy.deepcopy(cached)
+                return cached.items
     owners = defaultdict(set)
     extra_ids = ({*base.values()} | {r.base_published for r in selected if r.base_published}
                  | {r.parent_id for r in selected if r.parent_id})
@@ -348,28 +376,28 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
         stamp = compat.digest(json.dumps([ws.profile, ws.latest_release, r.id, sorted(fingerprint), sorted(signals.items()), risks, errors]))
         items.append({**revision_view(r), 'stamp': stamp, 'risks': risks, 'errors': errors,
                       'ok': counts[1], 'unsure': counts[2], 'issue': counts[3], 'comments': comments,
-                      'rows': rows, 'origin': r.origin})
+                      'rows': rows, 'origin': copy.deepcopy(r.origin) if cache_key is not None else r.origin})
     ordered = sorted(items, key=lambda i: (-bool(i['risks']), -bool(i['issue'] or i['unsure']), i['created_at'], i['id']))
     if cache_key is not None:
-        with _ASSESS_CACHE_LOCK:
-            _ASSESS_CACHE[cache_key] = copy.deepcopy(ordered)
-            _ASSESS_CACHE.move_to_end(cache_key)
-            while len(_ASSESS_CACHE) > _ASSESS_CACHE_MAX:
-                _ASSESS_CACHE.popitem(last=False)
+        _remember_assessment(cache_key, _Assessment(generation, signature, ordered))
     return ordered
 
 
 @router.get('/queue')
 def queue(request: Request, scope: Literal['all', 'risk', 'normal'] = 'all', page: int = Query(1, ge=1), user=manager, db=session):
-    items = assess(db, team_id=current_team_id(request))
+    team_id = current_team_id(request)
+    items = _assessment_snapshot(db, None, team_id)
     risk = sum(bool(i['risks']) for i in items)
-    selected = [i for i in items if scope == 'all' or bool(i['risks']) == (scope == 'risk')]
-    visible = selected[(page - 1) * 20:page * 20]
-    summaries = structured_push.review_summaries(db, current_team_id(request), [i['id'] for i in visible])
+    # Assessments sort risky items first. Copy only this page before adding request-specific data.
+    start = risk if scope == 'normal' else 0
+    end = risk if scope == 'risk' else len(items)
+    offset = start + (page - 1) * 20
+    visible = copy.deepcopy(items[offset:min(offset + 20, end)])
+    summaries = structured_push.review_summaries(db, team_id, [i['id'] for i in visible])
     for item in visible:
         if item['id'] in summaries:
             item['push_summary'] = summaries[item['id']]
-    return {'total': len(items), 'risk': risk, 'count': len(selected), 'items': visible}
+    return {'total': len(items), 'risk': risk, 'count': end - start, 'items': visible}
 
 
 def checked(db, targets, team_id=DEFAULT_TEAM_ID):
