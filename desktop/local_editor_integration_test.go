@@ -22,6 +22,7 @@ func nativeEditorFixture(t *testing.T) (string, string) {
 	}
 	oldCfg, oldSlots, oldApp := localConfigDir, nonokaSlotsDirOv, localEditorAppDirOverride
 	t.Cleanup(func() {
+		closeEditorDaemon()
 		localConfigDir, nonokaSlotsDirOv, localEditorAppDirOverride = oldCfg, oldSlots, oldApp
 	})
 	localConfigDir, nonokaSlotsDirOv, localEditorAppDirOverride = filepath.Join(root, "profile"), filepath.Join(root, "slots"), app

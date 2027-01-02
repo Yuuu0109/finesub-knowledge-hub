@@ -63,6 +63,15 @@ func TestNativeEditorCreateDialog(t *testing.T) {
 				t.Fatal("background editor handled a shortcut", tt.Texts())
 			}
 			tt.Key(0, ui.KeyEscape)
+			if e.create == nil || a.dialog.yes == nil {
+				t.Fatal("escape discarded unsaved create form without confirmation")
+			}
+			tt.Key(0, ui.KeyEscape)
+			if e.create == nil || a.dialog.yes != nil {
+				t.Fatal("canceling discard confirmation should keep create form open")
+			}
+			tt.Key(0, ui.KeyEscape)
+			click("确认")
 			if e.create != nil || e.document != doc || !doc.dirty() {
 				t.Fatal("cancel changed the document")
 			}
@@ -71,6 +80,12 @@ func TestNativeEditorCreateDialog(t *testing.T) {
 			if e.create == nil || !e.create.seedStyle || !tt.HasText("带入 FineSub 出厂约定和正反例") {
 				t.Fatal("category filter did not select the style template", tt.Texts())
 			}
+			// An untouched form still closes immediately on Escape.
+			tt.Key(0, ui.KeyEscape)
+			if e.create != nil || a.dialog.yes != nil {
+				t.Fatal("empty create form should close without confirmation")
+			}
+			click("新建词条")
 			tt.Type("日常口语")
 			click("简介")
 			tt.Type("适用于日常对话和直播闲聊的中文字幕。")
@@ -80,6 +95,7 @@ func TestNativeEditorCreateDialog(t *testing.T) {
 				t.Fatal("could not select blank style")
 			}
 			click("取消")
+			click("确认")
 			e.library.ReadOnlyReason = "只读"
 			tt.Frame()
 			click("新建词条")
@@ -150,6 +166,13 @@ func TestNativeEditorCreateEngineRoundTrip(t *testing.T) {
 		t.Fatal("duplicate name lost form values or changed active document", tt.Texts())
 	}
 	click("取消")
+	if e.create == nil || a.dialog.yes == nil {
+		t.Fatal("duplicate entry form was discarded without confirmation")
+	}
+	click("确认")
+	if e.create != nil || a.dialog.yes != nil || e.document != style {
+		t.Fatal("discarding the duplicate entry did not return to the original document")
+	}
 	changed := strings.Replace(style.content, "日常对话风格。", "修改后的风格。", 1)
 	style.body.Buffer.Set(changed)
 	tt.Frame()
@@ -163,5 +186,26 @@ func TestNativeEditorCreateEngineRoundTrip(t *testing.T) {
 	click("测试电台")
 	if !e.document.restored || e.document.entry.ID != first || e.document.content != draft {
 		t.Fatal("old draft was not preserved", tt.Texts())
+	}
+
+	// Interrupt a switch while this restored draft is still on screen.
+	click("全部")
+	if len(e.visible) < 2 || e.selected < 0 {
+		t.Fatal("missing entries after removing the category filter")
+	}
+	current, original := e.selected, e.document.entry
+	other := (current + 1) % len(e.visible)
+	e.selected, e.loadingID = other, e.library.Entries[e.visible[other]].ID
+	a.loadEditorLibrary("team-removed", false)
+	if e.message == "" || e.selected != current || e.loadingID != "" {
+		t.Fatal("failed switch left the wrong entry selected")
+	}
+	// Even a stale selection reaching the shortcut must not write the draft.
+	e.selected = other
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyS)
+	reopened, err := a.svc.ReadLocalEntry(e.slot, e.library.LibraryKey, first)
+	if err != nil || reopened != original || !e.document.dirty() {
+		t.Fatal("saved the previous document under a different selection", err)
 	}
 }

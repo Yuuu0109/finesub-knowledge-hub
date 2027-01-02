@@ -643,6 +643,83 @@ def editor(resources, info):
     Path('editor.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
 
 
+def _file_sig(path):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def editor_daemon(resources):
+    sys.path.insert(0, str(engine_source(resources)))
+    from finesub_bootstrap import _launch
+    _launch.bind(Path.cwd())
+    from finesub.llm.knowledge.node.repo import KnowledgeRepo
+    from finesub.llm.knowledge.node.schema import SCHEMA_VERSION
+
+    root = cached = None
+    counter = 0
+
+    def drop_cached():
+        nonlocal root, cached
+        if root is not None:
+            try:
+                KnowledgeRepo.forget(root)
+            except Exception:
+                pass
+            try:
+                shutil.rmtree(root)
+            except FileNotFoundError:
+                pass
+            root = cached = None
+
+    try:
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                info = json.loads(raw)
+                operation = info.get('operation')
+                if operation not in ('editor_list', 'editor_read'):
+                    raise ValueError('不支持的常驻编辑操作')
+                source = Path(info['source'])
+                sig = (_file_sig(source), _file_sig(str(source) + '-wal'))
+                if cached is None or cached['source'] != str(source) or cached['sig'] != sig:
+                    drop_cached()
+                    counter += 1
+                    # Track the directory before validation or opening the repo can fail.
+                    root = Path.cwd() / f'snap-{counter}'
+                    schema = snapshot_database(source, root)
+                    read_only = '请先使用 Nonoka X 升级知识库，再编辑词条' if schema != SCHEMA_VERSION else ''
+                    os.environ['FINESUB_KNOWLEDGE_ROOT'] = str(root)
+                    repo = KnowledgeRepo.open(root, auto_import=False)
+                    cached = {
+                        'source': str(source),
+                        'sig': sig,
+                        'repo': repo,
+                        'library_id': editor_library_id(repo),
+                        'read_only': read_only,
+                    }
+                if operation == 'editor_list':
+                    result = {'entries': [editor_summary(s) for s in cached['repo'].subjects()]}
+                    if cached['read_only']:
+                        result['readOnlyReason'] = cached['read_only']
+                else:
+                    result = editor_entry(cached['repo'], info['id'])
+                result['libraryId'] = cached['library_id']
+                sys.stdout.write(json.dumps({'ok': True, 'result': result}, ensure_ascii=False) + '\n')
+                sys.stdout.flush()
+            except Exception as exc:
+                drop_cached()
+                msg = str(exc)[:350] or type(exc).__name__
+                sys.stdout.write(json.dumps({'ok': False, 'error': msg}, ensure_ascii=False) + '\n')
+                sys.stdout.flush()
+    finally:
+        drop_cached()
+
+
 def finish_database(db):
     with closing(sqlite3.connect(db)) as conn:
         if conn.execute('PRAGMA journal_mode=DELETE').fetchone() != ('delete',):
@@ -689,6 +766,13 @@ def package_database(root, info, rev):
 
 
 if __name__ == '__main__':
+    if len(sys.argv) >= 3 and sys.argv[2] == '--editor-daemon':
+        try:
+            editor_daemon(Path(sys.argv[1]))
+        except Exception as exc:
+            print(str(exc)[:350] or type(exc).__name__)
+            sys.exit(1)
+        sys.exit(0)
     try:
         request = json.load(sys.stdin)
         if request.get('operation') in ('editor_list', 'editor_read', 'editor_save', 'editor_create',

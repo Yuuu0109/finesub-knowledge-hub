@@ -1,4 +1,8 @@
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from threading import Event
+from types import SimpleNamespace
 
 from sqlalchemy import select
 
@@ -243,3 +247,187 @@ def test_bulk_publish_rejects_partial_groups_without_approving_or_publishing_oth
     package = zip_files(a, complete.json()['release_id'])
     assert 'common/联动甲.md' in package and 'common/联动乙.md' in package
     assert 'common/独立丙.md' not in package
+
+
+def test_ordinary_note_does_not_reopen_approved_entry_or_block_quick_review():
+    from test_workflow import approve
+
+    a, m = client(), client('member')
+    upload(a)
+    entry = latest(a)
+    path = f'/api/entries/{entry["entry_id"]}/reviews'
+    # Before approval: ordinary note does not count as formal review or block quick voting.
+    res = m.post(path, json={'revision_id': entry['id'], 'verdict': 'note', 'body': '普通记录'})
+    assert res.status_code == 200 and res.json()['status'] == 'pending'
+    assert m.get('/api/entries?reviewed=no').json()['total'] == 1
+    card = m.get('/api/quick/cards').json()['items'][0]
+    assert m.post('/api/quick/vote', json=answer(card)).is_success
+    # After approval (before publish): ordinary note keeps status approved.
+    approve(a, entry)
+    res2 = m.post(path, json={'revision_id': entry['id'], 'verdict': 'note', 'body': '补充说明'})
+    assert res2.status_code == 200 and res2.json()['status'] == 'approved'
+    assert latest(a)['status'] == 'approved'
+    # Formal evidence/changes objection still reopens approved revision.
+    res3 = m.post(path, json={'revision_id': entry['id'], 'verdict': 'evidence', 'body': '发现问题'})
+    assert res3.status_code == 200 and res3.json()['status'] == 'pending'
+    assert latest(a)['status'] == 'pending'
+
+
+def test_quick_queue_cache_and_vote_projection_outside_lock(monkeypatch):
+    from app import compat, quick
+
+    a, m = client(), client('member')
+    upload(a, {f'common/词条{i}.md': document(f'词条{i}') for i in range(3)})
+    calls = 0
+    real_validate = compat.validate
+
+    def counted_validate(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_validate(*args, **kwargs)
+
+    monkeypatch.setattr(compat, 'validate', counted_validate)
+    first = a.get('/api/quick/queue?scope=all&page=1')
+    assert first.is_success and first.json()['total'] == 3
+    first_calls = calls
+    assert first_calls == 3
+    # Switching scope or paging reuses cached assessment without re-validating.
+    assert a.get('/api/quick/queue?scope=risk&page=1').is_success
+    assert a.get('/api/quick/queue?scope=normal&page=1').is_success
+    assert a.get('/api/quick/queue?scope=all&page=2').is_success
+    assert calls == first_calls
+
+    # Voting runs projection before acquiring workspace_lock, and invalidates queue cache.
+    order = []
+    real_proj = quick._projections
+    real_lock = quick.workspace_lock
+
+    def tracked_proj(*args, **kwargs):
+        order.append('project')
+        return real_proj(*args, **kwargs)
+
+    def tracked_lock(*args, **kwargs):
+        order.append('lock')
+        return real_lock(*args, **kwargs)
+
+    card = m.get('/api/quick/cards').json()['items'][0]
+    monkeypatch.setattr(quick, '_projections', tracked_proj)
+    monkeypatch.setattr(quick, 'workspace_lock', tracked_lock)
+    assert m.post('/api/quick/vote', json=answer(card, 'issue')).is_success
+    assert order == ['project', 'lock']
+    # After the vote, queue cache invalidates and sees the new objection.
+    refreshed = a.get('/api/quick/queue?scope=risk&page=1').json()
+    assert refreshed['items'][0]['issue'] == 1
+    assert calls > first_calls
+
+
+def test_queue_replaces_previous_team_generation_and_releases_empty_queue(monkeypatch):
+    from app import quick
+    from test_workflow import approve
+
+    monkeypatch.setattr(quick, '_ASSESS_CACHE', OrderedDict())
+    a, m = client(), client('member')
+    upload(a)
+    entry = latest(a)
+    path = f'/api/entries/{entry["entry_id"]}/reviews'
+    for i in range(4):
+        assert m.post(path, json={'revision_id': entry['id'], 'verdict': 'note', 'body': str(i)}).is_success
+        assert a.get('/api/quick/queue').json()['total'] == 1
+        assert len(quick._ASSESS_CACHE) == 1
+    approve(a, entry)
+    assert a.get('/api/quick/queue').json()['total'] == 0
+    assert not any(snapshot.items for snapshot in quick._ASSESS_CACHE.values())
+
+
+def test_queue_cache_cannot_mask_an_unavailable_engine(monkeypatch):
+    from app import quick
+
+    profile = 'finesub-0.10.0'
+    if not native.configured(profile):
+        pytest.skip('Requires pinned FineSub 0.10.0')
+    a = client()
+    assert a.put('/api/settings', json={'name': '测试', 'profile': profile}).is_success
+    upload(a, {'common/合成甲.md': '# 合成甲\n合成地点。\n## 背景\n- [场所] 学校\n'})
+    url = '/api/quick/queue'
+    first = a.get(url).json()
+    assert first['total'] == 1
+    monkeypatch.setattr(quick, '_projections', lambda *_: pytest.fail('未变化的队列应复用评估'))
+    with monkeypatch.context() as missing:
+        def offline(src):
+            raise FileNotFoundError
+
+        missing.setattr(native, 'identify', offline)
+        result = a.get(url)
+        assert result.status_code == 422 and '原生引擎目录缺失' in result.text
+    assert a.get(url).json() == first
+
+
+def test_queue_copies_only_visible_rows_and_isolates_page_mutations(monkeypatch):
+    from app import quick
+
+    monkeypatch.setattr(quick, '_ASSESS_CACHE', OrderedDict())
+    a = client()
+    upload(a, {f'common/词条{i}.md': document(f'词条{i}') for i in range(21)})
+    copied = []
+    original_parts = quick.parts
+
+    class TrackedRow(dict):
+        def __deepcopy__(self, memo):
+            copied.append(self['part'])
+            return deepcopy(dict(self), memo)
+
+    def tracked_parts(*args, **kwargs):
+        return [TrackedRow(row) for row in original_parts(*args, **kwargs)]
+
+    monkeypatch.setattr(quick, 'parts', tracked_parts)
+    request = SimpleNamespace(state=SimpleNamespace(team_id='default'))
+    with Session() as db:
+        page = quick.queue(request, page=2, db=db)
+        assert page['total'] == page['count'] == 21
+        item, = page['items']
+        assert copied == [row['part'] for row in item['rows']]
+        item['rows'][0]['after'] = '临时改动'
+        item['origin']['temporary'] = True
+        item['push_summary'] = {'temporary': True}
+        copied.clear()
+        again, = quick.queue(request, page=2, db=db)['items']
+        assert copied == [row['part'] for row in again['rows']]
+        assert again['rows'][0]['after'] != '临时改动'
+        assert 'temporary' not in again['origin'] and 'push_summary' not in again
+
+
+def test_older_queue_request_cannot_evict_newer_assessment(monkeypatch):
+    from app import quick
+
+    monkeypatch.setattr(quick, '_ASSESS_CACHE', OrderedDict())
+    a, m = client(), client('member')
+    upload(a)
+    entry = latest(a)
+    started, resume = Event(), Event()
+    original = quick._projections
+
+    def delay_first(*args, **kwargs):
+        if not started.is_set():
+            started.set()
+            assert resume.wait(15)
+        return original(*args, **kwargs)
+
+    def fetch():
+        with Session() as db:
+            return quick.assess(db)[0]['issue']
+
+    monkeypatch.setattr(quick, '_projections', delay_first)
+    with ThreadPoolExecutor(1) as pool:
+        older = pool.submit(fetch)
+        try:
+            assert started.wait(10)
+            response = m.post(f'/api/entries/{entry["entry_id"]}/reviews',
+                              json={'revision_id': entry['id'], 'verdict': 'changes', 'body': '新的异议'})
+            assert response.is_success
+            assert fetch() == 1
+        finally:
+            resume.set()
+        assert older.result() == 0
+    assert len(quick._ASSESS_CACHE) == 1
+    monkeypatch.setattr(quick, '_projections', lambda *_: pytest.fail('最新队列应仍在缓存中'))
+    assert fetch() == 1

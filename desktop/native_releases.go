@@ -19,8 +19,16 @@ type releaseState struct {
 	selected                                        map[string]bool
 	local                                           NonokaStatusView
 	publishing, exception                           bool
+	paused, polling                                 bool
+	pollGen                                         uint64
 	name, notes, reason, expanded, problem, checked string
 	rollback, preview                               object
+}
+
+type releaseStatusResponse struct {
+	LatestRelease string            `json:"latest_release"`
+	Processing    bool              `json:"processing"`
+	Statuses      map[string]string `json:"statuses"`
 }
 
 func (r *releaseState) processing() bool {
@@ -31,8 +39,31 @@ func (r *releaseState) processing() bool {
 	}
 	return false
 }
+
+func (a *nativeApp) applyReleasesSnapshot(history, candidates []object, local NonokaStatusView, localErr error) {
+	r := &a.releases
+	r.problem = ""
+	r.paused = false
+	r.history, r.candidates, r.local = history, candidates, local
+	keep := map[string]bool{}
+	for _, item := range candidates {
+		id := str(item, "id")
+		if len(releaseReasons(item, "blockers")) == 0 && (r.selected == nil || r.selected[id]) {
+			keep[id] = true
+		}
+	}
+	r.selected = keep
+	if localErr != nil {
+		a.fail(localErr)
+	}
+}
+
 func (a *nativeApp) refreshReleases() {
 	api, admin, svc := a.api, a.admin(), a.svc
+	r := &a.releases
+	r.paused = false
+	r.polling = false
+	r.pollGen++
 	var history, candidates []object
 	var local NonokaStatusView
 	var localErr error
@@ -48,26 +79,105 @@ func (a *nativeApp) refreshReleases() {
 		local, localErr = svc.NonokaStatus()
 		return nil
 	}, func(err error) {
-		r := &a.releases
 		if err != nil {
 			r.problem = err.Error()
+			r.paused = true
 			a.fail(err)
 			return
 		}
-		r.problem = ""
-		r.history, r.candidates, r.local = history, candidates, local
-		keep := map[string]bool{}
-		for _, item := range candidates {
-			id := str(item, "id")
-			if len(releaseReasons(item, "blockers")) == 0 && (r.selected == nil || r.selected[id]) {
-				keep[id] = true
+		a.applyReleasesSnapshot(history, candidates, local, localErr)
+	})
+}
+
+func (a *nativeApp) pollReleases() {
+	r := &a.releases
+	if a.route != "releases" || a.busy != "" || r.publishing || !r.processing() || r.paused || r.polling {
+		return
+	}
+	var ids []string
+	var currentID string
+	for _, item := range r.history {
+		if yes(item, "current") {
+			currentID = str(item, "id")
+		}
+		if s := str(item, "status"); s == "queued" || s == "processing" {
+			if id := str(item, "id"); id != "" {
+				ids = append(ids, id)
 			}
 		}
-		r.selected = keep
-		if localErr != nil {
-			a.fail(localErr)
+	}
+	r.polling = true
+	r.pollGen++
+	gen, api, admin, svc := r.pollGen, a.api, a.admin(), a.svc
+	teamID := str(a.team, "id")
+
+	run := func() {
+		var statusResp releaseStatusResponse
+		var history, candidates []object
+		var local NonokaStatusView
+		var localErr error
+		fullRefresh := false
+
+		query := ""
+		if len(ids) > 0 {
+			query = "?ids=" + url.QueryEscape(strings.Join(ids, ","))
 		}
-	})
+		err := api.call("GET", "/releases/status"+query, nil, &statusResp)
+		if err != nil && statusOf(err) == 404 {
+			// Fall back silently for older servers without /releases/status.
+			fullRefresh = true
+			err = nil
+		}
+		if err == nil && !fullRefresh {
+			if statusResp.LatestRelease != currentID || !statusResp.Processing {
+				fullRefresh = true
+			} else {
+				for _, id := range ids {
+					st := statusResp.Statuses[id]
+					if st != "queued" && st != "processing" {
+						fullRefresh = true
+						break
+					}
+				}
+			}
+		}
+		if err == nil && fullRefresh {
+			err = api.call("GET", "/releases", nil, &history)
+			if err == nil && admin {
+				err = api.call("GET", "/releases/candidates", nil, &candidates)
+			}
+			if err == nil {
+				local, localErr = svc.NonokaStatus()
+			}
+		}
+		a.update(func() {
+			if a.releases.pollGen != gen || a.route != "releases" || str(a.team, "id") != teamID {
+				return
+			}
+			a.releases.polling = false
+			if err != nil {
+				a.releases.paused = true
+				a.releases.problem = redactTeam(err.Error())
+				a.fail(err)
+				return
+			}
+			if fullRefresh {
+				a.applyReleasesSnapshot(history, candidates, local, localErr)
+				return
+			}
+			a.releases.problem = ""
+			for _, item := range a.releases.history {
+				if next, ok := statusResp.Statuses[str(item, "id")]; ok && next != "" {
+					item["status"] = next
+				}
+			}
+		})
+	}
+	if a.win == nil {
+		run()
+	} else {
+		go run()
+	}
 }
 
 func releaseReasons(o object, key string) []string {

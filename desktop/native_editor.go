@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -33,20 +34,23 @@ type editorPreferences struct {
 // Only the editor's own selection changes. Slot activation, rollback and
 // writes to the current working directory remain the library manager's job.
 type editorState struct {
-	slots    []NonokaSlotItem
-	slot     string
-	library  LocalEntryList
-	document *editorDocument
-	create   *editorCreateForm
-	pending  map[string]bool
-	width    float32
-	widthAt  time.Time
-	query    string
-	category int
-	list     ui.ListState
-	visible  []int
-	selected int
-	message  string
+	slots      []NonokaSlotItem
+	slot       string
+	library    LocalEntryList
+	document   *editorDocument
+	create     *editorCreateForm
+	pending    map[string]bool
+	width      float32
+	widthAt    time.Time
+	query      string
+	category   int
+	list       ui.ListState
+	visible    []int
+	selected   int
+	loadingID  string
+	readGen    uint64
+	cancelRead context.CancelFunc
+	message    string
 }
 
 type editorDocument struct {
@@ -185,6 +189,27 @@ func (a *nativeApp) enterEditor() {
 	a.loadEditorLibrary("", true)
 }
 
+func (a *nativeApp) editorContext() context.Context {
+	if a.appCtx != nil {
+		return a.appCtx
+	}
+	return context.Background()
+}
+
+// A selection is provisional until its document arrives. Superseding the
+// read must restore the actual document even when the next operation fails.
+func (e *editorState) cancelEntryRead() {
+	e.readGen++
+	if e.cancelRead != nil {
+		e.cancelRead()
+		e.cancelRead = nil
+	}
+	if e.loadingID != "" {
+		e.loadingID = ""
+		e.filterEditorEntries()
+	}
+}
+
 func (a *nativeApp) loadEditorLibrary(slot string, refresh bool) {
 	a.openEditorLibrary(slot, refresh, "")
 }
@@ -194,6 +219,7 @@ func (a *nativeApp) openEditorLibrary(slot string, refresh bool, expected string
 		return
 	}
 	e := &a.editor
+	e.cancelEntryRead()
 	e.message = ""
 	reopen := refresh && e.library.LibraryKey != ""
 	if reopen {
@@ -206,7 +232,7 @@ func (a *nativeApp) openEditorLibrary(slot string, refresh bool, expected string
 	var slots []NonokaSlotItem
 	pending := make(map[string]bool)
 	svc := a.svc
-	a.task("正在读取知识库", func() error {
+	a.readLibrary(func(ctx context.Context) error {
 		var err error
 		status, err = svc.NonokaStatus()
 		if err != nil {
@@ -229,7 +255,7 @@ func (a *nativeApp) openEditorLibrary(slot string, refresh bool, expected string
 		if slot == "" && status.Active != "" {
 			return errors.New("本机使用的知识库已更改，请重新选择要编辑的知识库。")
 		}
-		library, err = svc.ListLocalEntries(slot)
+		library, err = svc.listLocalEntries(ctx, slot)
 		if err != nil {
 			return err
 		}
@@ -262,7 +288,7 @@ func (a *nativeApp) openEditorLibrary(slot string, refresh bool, expected string
 				break
 			}
 		}
-		doc, err = a.readEditorDocument(slot, library.LibraryKey, id)
+		doc, err = a.readEditorDocument(ctx, slot, library.LibraryKey, id)
 		return err
 	}, func(err error) {
 		e.slots = slots
@@ -280,8 +306,8 @@ func (a *nativeApp) openEditorLibrary(slot string, refresh bool, expected string
 	})
 }
 
-func (a *nativeApp) readEditorDocument(slot, library, id string) (*editorDocument, error) {
-	entry, err := a.svc.ReadLocalEntry(slot, library, id)
+func (a *nativeApp) readEditorDocument(ctx context.Context, slot, library, id string) (*editorDocument, error) {
+	entry, err := a.svc.readLocalEntry(ctx, slot, library, id)
 	if err != nil {
 		return nil, err
 	}
@@ -306,27 +332,51 @@ func (a *nativeApp) loadEditorEntry(id string, discard bool) {
 		return
 	}
 	slot, library := e.slot, e.library.LibraryKey
-	var doc *editorDocument
+	e.cancelEntryRead()
+	ctx, cancel := context.WithCancel(a.editorContext())
+	e.cancelRead = cancel
+	gen := e.readGen
+	e.loadingID = id
 	e.message = ""
-	a.task("正在读取词条", func() error {
-		var err error
-		doc, err = a.readEditorDocument(slot, library, id)
-		return err
-	}, func(err error) {
-		if err != nil {
-			e.message = err.Error()
+	for idx, entryIdx := range e.visible {
+		if e.library.Entries[entryIdx].ID == id {
+			e.selected = idx
+			break
+		}
+	}
+	run := func() {
+		doc, err := a.readEditorDocument(ctx, slot, library, id)
+		if ctx.Err() != nil {
 			return
 		}
-		if discard {
-			// Delete only the draft the user actually chose to discard.
-			if err := a.swapState(e.key("draft"), draftValue(e.document.stored), nil); err != nil {
-				e.message = err.Error()
+		a.update(func() {
+			defer cancel()
+			if e.readGen != gen || a.route != "local/edit" || e.slot != slot || e.library.LibraryKey != library {
 				return
 			}
-			doc = newEditorDocument(doc.entry, nil, editorPosition{e.document.scrollY})
-		}
-		a.showEditorDocument(doc)
-	})
+			e.cancelRead = nil
+			e.loadingID = ""
+			if err != nil {
+				e.message = err.Error()
+				e.filterEditorEntries()
+				return
+			}
+			if discard && e.document != nil {
+				// Delete only the draft the user actually chose to discard.
+				if err := a.swapState(e.key("draft"), draftValue(e.document.stored), nil); err != nil {
+					e.message = err.Error()
+					return
+				}
+				doc = newEditorDocument(doc.entry, nil, editorPosition{e.document.scrollY})
+			}
+			a.showEditorDocument(doc)
+		})
+	}
+	if a.win == nil {
+		run()
+	} else {
+		go run()
+	}
 }
 
 func (a *nativeApp) showEditorDocument(doc *editorDocument) {
@@ -382,10 +432,18 @@ func (e *editorState) filterEditorEntries() {
 	}
 }
 
+func (e *editorState) selectionMatchesDocument() bool {
+	if e.document == nil || e.loadingID != "" {
+		return false
+	}
+	// Filtering can hide the open document without selecting another one.
+	return e.selected < 0 || e.selected < len(e.visible) && e.library.Entries[e.visible[e.selected]].ID == e.document.entry.ID
+}
+
 func (a *nativeApp) saveEditor(confirmed bool) {
 	e := &a.editor
 	d := e.document
-	if d == nil || a.busy != "" || e.library.ReadOnlyReason != "" {
+	if !e.selectionMatchesDocument() || a.busy != "" || e.library.ReadOnlyReason != "" {
 		return
 	}
 	// Explicit save stays available even when the local draft store failed.

@@ -1,4 +1,6 @@
 """Pinned FineSub validation. Only the operator can choose executable source."""
+from collections import OrderedDict
+import copy
 import hashlib
 import io
 import json
@@ -8,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import zipfile
 
 from . import compat, node_markdown as grammar
@@ -51,17 +54,34 @@ def configured(profile):
     return bool(os.getenv(SOURCES.get(profile, 'REVIEW_UNSUPPORTED'))) and profile in SOURCES
 
 
-def _invoke(profile, payload, *, src=None, target=None, parent_store=None):
-    """Keep the selected FineSub version, imports and any knowledge IO isolated."""
+def _checked_source(profile, src):
     if profile not in SOURCES or src is None and not configured(profile):
         raise ValueError(f'需要管理员配置 {SOURCES.get(profile, "已验证的原生引擎")} 才能原生校验')
-    src = Path(src or os.environ[SOURCES[profile]]).resolve()
     try:
+        src = Path(src or os.environ[SOURCES[profile]]).resolve()
         engine = identify(src)
     except (OSError, AttributeError, json.JSONDecodeError) as exc:
         raise ValueError('原生引擎目录缺失或版本信息不可读') from exc
     if engine['profile'] != profile:
         raise ValueError('引擎与当前知识库版本不同，未写入')
+    return src, engine
+
+
+def projection_scope(profile, src=None):
+    """Validate the pinned files even when reusing a projection or a whole queue."""
+    src, engine = _checked_source(profile, src)
+    # The parser also imports these two modules outside the pinned node tree.
+    try:
+        helpers = tuple(compat.digest((src / file).read_bytes())
+                        for file in ('finesub/text.py', 'finesub/llm/knowledge/base.py'))
+    except OSError as exc:
+        raise ValueError('原生引擎目录缺失或解析模块不可读') from exc
+    return str(src), engine['engine'], engine['commit'], helpers
+
+
+def _invoke(profile, payload, *, src=None, target=None, parent_store=None):
+    """Keep the selected FineSub version, imports and any knowledge IO isolated."""
+    src, engine = _checked_source(profile, src)
     with tempfile.TemporaryDirectory(prefix='finesub-stage-') as directory:
         root = Path(target).absolute() if target else Path(directory) / 'isolated'
         if root.exists() or root.is_symlink():
@@ -88,11 +108,17 @@ def _invoke(profile, payload, *, src=None, target=None, parent_store=None):
         return {**engine, **report}
 
 
-def project(profile, entries, *, src=None):
+_PROJECT_CACHE_LOCK = threading.Lock()
+_PROJECT_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+_PROJECT_CACHE_MAX = 4096
+_REAL_INVOKE = _invoke
+
+
+def project(profile, entries, *, src=None, use_cache=True):
     """Parse a batch without creating a database, never executing an uploaded engine.
 
-    Keys are (category, original text). Scope the lookup to the request so an old
-    preview cannot outlive the pinned engine or leak between teams.
+    Keys are (category, original text). Only pure parser output is cached.
+    Every request receives its own mutable copy.
     """
     if profile not in SOURCES or (src is None and not configured(profile)):
         return {}
@@ -100,20 +126,49 @@ def project(profile, entries, *, src=None):
                            if cat in grammar.CATEGORIES and content)
     if not unique:
         return {}
-    report = _invoke(profile, {'entries': list(unique)}, src=src)
-    result = dict(zip(unique, report['projections'], strict=True))
-    for (_, content), view in result.items():
-        # FineSub removes guidance before numbering lines. Evidence cites
-        # positions in the source, not the shorter parsed projection.
-        if 'error' in view:
-            continue
-        lines = grammar.clean_lines(content)
-        if view['intro']:
-            view['intro_line'] = next((number for number, line in lines[1:] if line.strip()), 2)
-        for row in view['rows']:
-            if not 1 <= row['line'] <= len(lines):
-                raise ValueError('原生解析行号与来源不一致，请核对文件换行和注释')
-            row['line'] = lines[row['line'] - 1][0]
+    result = {}
+    missing = []
+    cache_keys = {}
+    if use_cache and _invoke is _REAL_INVOKE:
+        scope = projection_scope(profile, src)
+        src = scope[0]
+        cache_keys = {key: (profile, scope, key[0], compat.digest(key[1])) for key in unique}
+        with _PROJECT_CACHE_LOCK:
+            for key, cache_key in cache_keys.items():
+                cached = _PROJECT_CACHE.get(cache_key)
+                if cached is not None:
+                    _PROJECT_CACHE.move_to_end(cache_key)
+                    result[key] = cached
+                else:
+                    missing.append(key)
+        # Entries are never modified in place. Avoid serializing all teams
+        # behind one request's deep copy of a large batch.
+        result = {key: copy.deepcopy(value) for key, value in result.items()}
+    else:
+        missing = list(unique)
+    if missing:
+        report = _invoke(profile, {'entries': missing}, src=src)
+        fresh = dict(zip(missing, report['projections'], strict=True))
+        for (cat, content), view in fresh.items():
+            # FineSub removes guidance before numbering lines. Evidence cites
+            # positions in the source, not the shorter parsed projection.
+            if 'error' not in view:
+                lines = grammar.clean_lines(content)
+                if view['intro']:
+                    view['intro_line'] = next((number for number, line in lines[1:] if line.strip()), 2)
+                for row in view['rows']:
+                    if not 1 <= row['line'] <= len(lines):
+                        raise ValueError('原生解析行号与来源不一致，请核对文件换行和注释')
+                    row['line'] = lines[row['line'] - 1][0]
+            result[(cat, content)] = view
+        if cache_keys:
+            copies = {cache_keys[key]: copy.deepcopy(view) for key, view in fresh.items()}
+            with _PROJECT_CACHE_LOCK:
+                for cache_key, view in copies.items():
+                    _PROJECT_CACHE[cache_key] = view
+                    _PROJECT_CACHE.move_to_end(cache_key)
+                    while len(_PROJECT_CACHE) > _PROJECT_CACHE_MAX:
+                        _PROJECT_CACHE.popitem(last=False)
     return result
 
 

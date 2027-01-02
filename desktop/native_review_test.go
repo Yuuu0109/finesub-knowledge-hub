@@ -215,7 +215,7 @@ func TestNativeReviewCursor(t *testing.T) {
 	if selected != "A" || f.Search != "词+" || f.Page != 3 || !f.reviewing() {
 		t.Fatalf("%+v", f)
 	}
-	u, err := url.Parse(f.nextPath("r+3"))
+	u, err := url.Parse(f.nextPath("r+3", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,5 +460,345 @@ func TestNativeReviewStreamer(t *testing.T) {
 		if !tt.HasText(s) {
 			t.Fatalf("%s %v", s, tt.Texts())
 		}
+	}
+}
+
+func TestNativeReviewQueueTracksRevisionsAndSkipsSeenPages(t *testing.T) {
+	// B is revised while C is open. The new order is B2, A, C.
+	queue := []reviewEntry{{ID: "a1", EntryID: "A"}, {ID: "b1", EntryID: "B"}, {ID: "c1", EntryID: "C"}}
+	a := reviewTestApp(t, "admin", func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/api/entries" {
+			q := req.URL.Query()
+			if q.Get("status") != "pending" || q.Get("category") != "common" || q.Has("page") {
+				t.Errorf("队列丢失筛选条件或混用页码 %s", req.URL)
+			}
+			start := 0
+			if after := q.Get("after"); after != "" {
+				start = slices.IndexFunc(queue, func(item reviewEntry) bool { return item.ID == after }) + 1
+				if start == 0 {
+					t.Errorf("未知游标 %s", after)
+				}
+			}
+			// Simulate a server returning just one row per page.
+			_ = json.NewEncoder(w).Encode(reviewList{Items: queue[start:min(start+1, len(queue))], Total: len(queue) - start})
+			return
+		}
+		for _, item := range queue {
+			if req.URL.Path == "/api/entries/"+item.EntryID {
+				item.Current = item.ID
+				_ = json.NewEncoder(w).Encode(reviewDetail{Entry: item})
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	a.goTo("review", "B", "status=pending&category=common")
+	a.nextReview()
+	if a.param != "C" {
+		t.Fatal("未进入 C", a.param, a.message)
+	}
+	queue = []reviewEntry{{ID: "b2", EntryID: "B"}, queue[0], queue[2]}
+	a.nextReview()
+	if a.review.finished || a.review.anchor != "b2" {
+		t.Fatal("新修订被当成已读", a.param, a.review.anchor)
+	}
+	a.nextReview()
+	if a.param != "A" || a.review.finished {
+		t.Fatal("漏掉 A", a.param, a.message)
+	}
+	// A newly pending row behind visited rows must still be reachable.
+	queue = append(queue, reviewEntry{ID: "d1", EntryID: "D"})
+	a.nextReview()
+	if a.param != "D" || a.review.finished {
+		t.Fatal("未跳过已访问的 C 继续查找 D", a.param, a.message)
+	}
+	a.nextReview()
+	if !a.review.finished {
+		t.Fatal("已访问完整队列后未结束", a.param, a.message)
+	}
+}
+
+func TestNativeReviewReopenedRevision(t *testing.T) {
+	for _, scenario := range []string{"本人通过后重开", "其他管理员通过后重开"} {
+		t.Run(scenario, func(t *testing.T) {
+			decisions := 0
+			a := reviewTestApp(t, "admin", func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case "/api/entries/A/decision":
+					fmt.Fprint(w, `{"status":"approved"}`)
+				case "/api/entries/A", "/api/entries/B":
+					id := strings.TrimPrefix(req.URL.Path, "/api/entries/")
+					n := 0
+					if id == "A" {
+						n = decisions
+					}
+					fmt.Fprintf(w, `{"entry":{"id":"%s1","entry_id":"%s","current_revision":"%s1","status":"pending","decision_count":%d}}`, id, id, id, n)
+				case "/api/entries":
+					switch req.URL.Query().Get("after") {
+					case "A1":
+						fmt.Fprint(w, `{"total":1,"items":[{"id":"B1","entry_id":"B","status":"pending"}]}`)
+					case "B1":
+						fmt.Fprint(w, `{"total":0,"items":[]}`)
+					default:
+						fmt.Fprintf(w, `{"total":2,"items":[{"id":"A1","entry_id":"A","status":"pending","decision_count":%d},{"id":"B1","entry_id":"B","status":"pending"}]}`, decisions)
+					}
+				default:
+					t.Errorf("unexpected request: %s", req.URL)
+				}
+			})
+			a.goTo("review", "A", "status=pending")
+			if scenario == "本人通过后重开" {
+				a.decideReview("approved")
+				// A server without decision_count still reports the status.
+			} else {
+				a.nextReview()
+				decisions++
+			}
+			if a.param != "B" {
+				t.Fatal(a.param, a.message)
+			}
+			a.nextReview()
+			if a.param != "A" || a.review.finished {
+				t.Fatal("同一修订重开后漏审", a.param, a.message)
+			}
+			a.nextReview()
+			if !a.review.finished {
+				t.Fatal("未发生新裁决时不应反复回绕")
+			}
+		})
+	}
+}
+
+func TestNativeReviewConflictProtectsInputs(t *testing.T) {
+	version := "a1"
+	a := reviewTestApp(t, "admin", func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/api/entries/A":
+			fmt.Fprintf(w, `{"entry":{"id":%q,"entry_id":"A","current_revision":%q,"status":"pending"}}`, version, version)
+		case "/api/entries/A/decision":
+			version = "a2"
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"detail":"内容版本已经变化，请刷新后重新裁决"}`)
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+	a.goTo("review", "A", "status=pending")
+	r := &a.review
+	r.autoNext, r.note, r.reason = false, "旧版备注", "旧版裁决理由"
+	tt := ui.NewTester(a.view, 1100, 760)
+	clickReviewTest(t, tt, "刷新")
+	if a.dialog.yes != nil || !r.unsavedDetail() {
+		t.Fatal("同一修订刷新不应干扰输入")
+	}
+	clickReviewTest(t, tt, "通过")
+	if version != "a2" || a.dialog.yes == nil || r.detail.Entry.ID != "a1" {
+		t.Fatal("裁决冲突后未经确认切换修订", r.detail.Entry.ID, a.message)
+	}
+	clickReviewTest(t, tt, "取消")
+	if r.note != "旧版备注" || r.reason != "旧版裁决理由" || r.detail.Entry.ID != "a1" {
+		t.Fatal("取消后丢失原版输入")
+	}
+	clickReviewTest(t, tt, "刷新")
+	if a.dialog.yes == nil {
+		t.Fatal("手动刷新切换版本也需确认")
+	}
+	clickReviewTest(t, tt, "确认")
+	if r.detail.Entry.ID != "a2" || r.unsavedDetail() {
+		t.Fatal("旧版输入被带入新版本")
+	}
+}
+
+func TestNativeReviewNewRevisionProtectsInputs(t *testing.T) {
+	posts := 0
+	a := reviewTestApp(t, "admin", func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/api/entries/A":
+			version := "a1"
+			if posts == 2 {
+				version = "a2"
+			}
+			fmt.Fprintf(w, `{"entry":{"id":%q,"entry_id":"A","current_revision":%q,"status":"pending"}}`, version, version)
+		case "/api/entries/A/revisions":
+			posts++
+			if posts == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, `{"id":"a2"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	a.goTo("review", "A", "status=pending")
+	r := &a.review
+	r.note, r.reason, r.edit.Content = "旧版备注", "旧版理由", "正文改动"
+	tt := ui.NewTester(a.view, 1100, 760)
+	a.saveReviewRevision()
+	if posts != 0 || !strings.Contains(a.dialog.body, "裁决理由") {
+		t.Fatal("保存新修订前需要明确确认放弃输入")
+	}
+	tt.Frame()
+	clickReviewTest(t, tt, "取消")
+	if posts != 0 || !r.edit.dirty() || r.note != "旧版备注" || r.reason != "旧版理由" {
+		t.Fatal("取消保存丢失输入")
+	}
+	for i := 1; i <= 2; i++ {
+		a.saveReviewRevision()
+		tt.Frame()
+		clickReviewTest(t, tt, "确认")
+		if posts != i || a.dialog.yes != nil {
+			t.Fatal("提交次数错误或二次确认", posts, a.message)
+		}
+		if i == 1 && (!r.edit.dirty() || r.note != "旧版备注" || r.reason != "旧版理由") {
+			t.Fatal("保存失败丢失输入")
+		}
+	}
+	if r.detail.Entry.ID != "a2" || r.unsavedDetail() || r.edit.dirty() {
+		t.Fatal("保存成功后未切换到新的修订")
+	}
+}
+
+func TestNativeReviewDecisionConfirmsBeforeDiscardingNote(t *testing.T) {
+	posts := 0
+	a := reviewTestApp(t, "admin", func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/api/entries/A":
+			fmt.Fprint(w, `{"entry":{"id":"a","entry_id":"A","current_revision":"a","status":"pending"}}`)
+		case "/api/entries/A/decision":
+			var body object
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body["reason"] != "已核对" || body["status"] != "approved" {
+				t.Errorf("裁决请求错误 %v %v", body, err)
+			}
+			posts++
+			if posts == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, `{"id":"a","status":"approved"}`)
+		case "/api/entries":
+			fmt.Fprint(w, `{"items":[{"id":"b","entry_id":"B"}],"total":1}`)
+		case "/api/entries/B":
+			fmt.Fprint(w, `{"entry":{"id":"b","entry_id":"B","current_revision":"b","status":"pending"}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	a.goTo("review", "A", "status=pending")
+	a.review.note, a.review.reason = "未提交的备注", "已核对"
+	tt := ui.NewTester(a.view, 1100, 760)
+	clickReviewTest(t, tt, "通过")
+	if a.dialog.yes == nil || posts != 0 {
+		t.Fatalf("确认前已提交裁决 posts=%d", posts)
+	}
+	clickReviewTest(t, tt, "取消")
+	if posts != 0 || a.review.note != "未提交的备注" || a.review.reason != "已核对" {
+		t.Fatal("取消后裁决已提交或输入丢失")
+	}
+	clickReviewTest(t, tt, "通过")
+	clickReviewTest(t, tt, "确认")
+	if posts != 1 || a.param != "A" || a.review.note != "未提交的备注" || a.review.reason != "已核对" {
+		t.Fatal("裁决失败后丢失输入")
+	}
+	clickReviewTest(t, tt, "通过")
+	clickReviewTest(t, tt, "确认")
+	if posts != 2 || a.param != "B" || a.dialog.yes != nil || a.review.unsavedDetail() {
+		t.Fatal("重试裁决后没有正常跳转", posts, a.param, a.message)
+	}
+}
+
+func TestNativeReviewAutoNextQueueWrapNoteAndSearchPreserve(t *testing.T) {
+	var lastVerdict string
+	reopen := false
+	// Pending queue order: A -> B -> C. Start reviewing from B (middle).
+	pending := []string{"A", "B", "C"}
+	a := reviewTestApp(t, "admin", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/entries":
+			after := r.URL.Query().Get("after")
+			var items []object
+			start := 0
+			if after != "" {
+				start = len(pending)
+				for i, id := range pending {
+					if "rev-"+id == after {
+						start = i + 1
+						break
+					}
+				}
+			}
+			for _, id := range pending[start:] {
+				items = append(items, object{"id": "rev-" + id, "entry_id": id, "title": "词条" + id, "category": "common", "status": "pending", "number": 1})
+			}
+			if r.URL.Query().Get("limit") == "1" && len(items) > 1 {
+				items = items[:1]
+			}
+			_ = json.NewEncoder(w).Encode(object{"items": items, "total": len(items)})
+		case "/api/entries/A", "/api/entries/B", "/api/entries/C":
+			id := strings.TrimPrefix(r.URL.Path, "/api/entries/")
+			status := "pending"
+			if id == "A" && reopen {
+				status = "approved"
+			}
+			fmt.Fprintf(w, `{"entry":{"id":"rev-%s","entry_id":"%s","current_revision":"rev-%s","title":"词条%s","category":"common","status":%q,"content":"正文%s","number":1},"versions":[{"id":"rev-%s","number":1,"status":%q}]}`, id, id, id, id, status, id, id, status)
+		case "/api/entries/A/reviews":
+			var body object
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			lastVerdict = str(body, "verdict")
+			if reopen {
+				fmt.Fprint(w, `{"id":"r1","status":"pending"}`)
+			} else {
+				fmt.Fprint(w, `{"id":"r1","status":"approved"}`)
+			}
+		default:
+			w.WriteHeader(404)
+		}
+	})
+
+	// 1. Auto-next preference stays unchecked across enterReview/nextReview.
+	a.goTo("review", "B", "status=pending")
+	if !a.review.autoNext {
+		t.Fatal("autoNext should default to true")
+	}
+	tt := ui.NewTester(a.view, 1100, 760)
+	clickReviewTest(t, tt, "处理后自动下一条")
+	if a.review.autoNext || !a.reviewAutoNextOff {
+		t.Fatal("failed to turn off autoNext")
+	}
+
+	// 2. Starting from middle (B): B -> C -> wraps around to A -> finishes without skipping A.
+	a.nextReview()
+	if a.param != "C" || a.review.autoNext {
+		t.Fatalf("expected C with autoNext still off, got param=%s autoNext=%v", a.param, a.review.autoNext)
+	}
+	a.nextReview()
+	if a.param != "A" || a.review.finished || a.review.autoNext {
+		t.Fatalf("expected wrap-around to A, got param=%s finished=%v autoNext=%v", a.param, a.review.finished, a.review.autoNext)
+	}
+	a.nextReview()
+	if !a.review.finished {
+		t.Fatalf("expected queue to finish after visiting all items, got param=%s", a.param)
+	}
+
+	// 3. Review note uses verdict "note" and surfaces reopen notice if server returns pending.
+	reopen = true
+	a.goTo("review", "A", "status=pending")
+	a.review.note = "补充说明"
+	tt.Frame()
+	clickReviewTest(t, tt, "提交备注")
+	if lastVerdict != "note" || !strings.Contains(a.message, "退回待审") {
+		t.Fatalf("unexpected note submission: verdict=%q message=%q", lastVerdict, a.message)
+	}
+
+	// 4. Team library search preserves previous list and preview while typing.
+	a.goTo("entries")
+	if len(a.review.list.Items) != 3 || a.review.detail == nil {
+		t.Fatalf("expected initial entries and preview: %+v", a.review.list)
+	}
+	tt.Frame()
+	clickReviewTest(t, tt, "搜索词条")
+	tt.Type("词")
+	if len(a.review.list.Items) != 3 || a.review.detail == nil || a.review.searchAt.IsZero() {
+		t.Fatalf("search cleared list or preview while typing: items=%d detail=%v", len(a.review.list.Items), a.review.detail != nil)
 	}
 }

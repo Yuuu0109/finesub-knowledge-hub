@@ -1,8 +1,13 @@
 """The same synthetic knowledge through ingestion, comparison and publication."""
+from collections import OrderedDict
+import os
+from pathlib import Path
+import shutil
+
 import pytest
 
 from app import delta, merge_engine as engine, native
-from test_contributions import send
+from test_contributions import send, stamps
 from test_merges import _indexed_session
 from test_workflow import approve, client, isolated_database, latest, publish, upload
 
@@ -135,8 +140,51 @@ def test_import_and_contribution_ignore_notes_but_check_native_names(profile):
     assert decision.status_code == 422 and '名称或别名冲突' in decision.text
 
 
+def test_contribution_preview_and_submit_leave_projection_cache_unchanged(profile, monkeypatch):
+    admin, member = client(), client('member')
+    assert admin.put('/api/settings', json={'name': '隔离', 'profile': profile}).is_success
+    cache = OrderedDict()
+    monkeypatch.setattr(native, '_PROJECT_CACHE', cache)
+    native.project(profile, [('common', BASE)])
+    assert cache
+    before = cache.copy()
+
+    draft = BASE.replace('领航员', '水手')
+    selected = stamps(send(member, draft, name='月湾.md'))
+    assert selected and cache == before
+    submitted = send(member, draft, name='月湾.md', stamps=selected)
+    assert submitted.json()['created'] == 1
+    assert cache == before
+
+
 def test_projection_does_not_load_an_unconfigured_source(monkeypatch):
     for profile, env in native.SOURCES.items():
         monkeypatch.delenv(env, raising=False)
         assert native.project(profile, [('common', BASE)]) == {}
     assert native.project('finesub-0.6.0', [('common', BASE)]) == {}
+
+
+def test_cached_projection_rechecks_installed_engine(profile, tmp_path, monkeypatch):
+    source = Path(os.environ[native.SOURCES[profile]]).resolve()
+    src = tmp_path / 'src'
+    shutil.copytree(source, src, ignore=shutil.ignore_patterns('__pycache__'))
+    manifest = 'UPSTREAM.json' if (source.parent / 'UPSTREAM.json').is_file() else 'VERSION'
+    shutil.copyfile(source.parent / manifest, tmp_path / manifest)
+    entry = ('common', BASE)
+    expected = native.project(profile, [entry], src=src)
+    assert expected[entry]['rows']
+    with monkeypatch.context() as cached:
+        cached.setattr(native.subprocess, 'run', lambda *a, **k: pytest.fail('缓存命中无需启动引擎'))
+        native.project(profile, [entry], src=src)[entry]['rows'].clear()
+        assert native.project(profile, [entry], src=src) == expected
+
+        module = src / 'finesub/llm/knowledge/node/importer.py'
+        original = module.read_bytes()
+        module.write_bytes(b' ' * len(original))
+        with pytest.raises(ValueError, match='原生模块与固定版本不符'):
+            native.project(profile, [entry], src=src)
+        module.write_bytes(original)
+        assert native.project(profile, [entry], src=src) == expected
+        src.rename(tmp_path / 'offline')
+        with pytest.raises(ValueError, match='原生引擎目录缺失'):
+            native.project(profile, [entry], src=src)

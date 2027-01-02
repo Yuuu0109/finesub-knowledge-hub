@@ -102,7 +102,7 @@ class UserUpdate(Payload):
 
 class ReviewPayload(Payload):
     revision_id: str
-    verdict: Literal['approve', 'changes', 'reject', 'evidence', 'reply']
+    verdict: Literal['approve', 'changes', 'reject', 'evidence', 'reply', 'note']
     body: str = Field(min_length=1, max_length=15000)
     quote: str = Field(default='', max_length=10000)
     suggestion: str = Field(default='', max_length=50000)
@@ -369,7 +369,7 @@ def dashboard(request: Request, user=Depends(current_user, scope='function'), db
     published = {e.id: e.published_revision for e in db.scalars(select(Entry).where(Entry.team_id == team_id)).all()}
     mine = db.scalar(select(func.count()).select_from(Entry).where(Entry.team_id == team_id, Entry.assignee_id == user.id))
     review_count = db.scalar(select(func.count()).select_from(Review).join(Revision, Revision.id == Review.revision_id).where(
-        Revision.team_id == team_id, Review.verdict != 'reply'))
+        Revision.team_id == team_id, Review.verdict.notin_(('reply', 'note'))))
     recent = db.scalars(select(Batch).where(Batch.team_id == team_id).order_by(Batch.created_at.desc()).limit(5)).all()
     pending_publish = sum(r.status == 'approved' and published.get(r.entry_id) != r.id for r in revisions)
     return {'total': len(revisions), 'counts': dict(counts), 'mine': mine, 'reviews': review_count, 'pending_publish': pending_publish,
@@ -400,7 +400,7 @@ def entries(request: Request, q: str = '', status: str = '', category: str = '',
     if group_id:
         query = query.where(Revision.group_id == group_id)
     own_review = select(Review.id).where(Review.revision_id == Revision.id,
-                                       Review.author_id == user.id, Review.verdict != 'reply').exists()
+                                       Review.author_id == user.id, Review.verdict.notin_(('reply', 'note'))).exists()
     if reviewed:
         query = query.where(own_review if reviewed == 'yes' else ~own_review)
     if after:
@@ -410,11 +410,18 @@ def entries(request: Request, q: str = '', status: str = '', category: str = '',
         query = query.where(or_(Revision.created_at < cursor.created_at,
                                 and_(Revision.created_at == cursor.created_at, Revision.id > cursor.id)))
     total = db.scalar(select(func.count()).select_from(query.subquery()))
-    rows = db.execute(query.order_by(Revision.created_at.desc(), Revision.id).offset((page - 1) * limit).limit(limit)).all()
-    ids = [r.id for r, e in rows]
-    counts = quick.independent_counts(db, [r for r, _ in rows])
-    own_ids = set(db.scalars(select(Review.revision_id).where(Review.revision_id.in_(ids), Review.author_id == user.id, Review.verdict != 'reply')).all()) if ids else set()
-    return {'total': total, 'page': page, 'items': [{**revision_view(r), 'assignee_id': e.assignee_id, 'review_count': counts.get(r.id, 0), 'my_review': r.id in own_ids, 'published': e.published_revision == r.id} for r, e in rows]}
+    # An objection can reopen the same revision. Count decisions, not distinct
+    # reviewers, so a second objection from the same person is visible too.
+    decisions = select(func.count()).select_from(Decision).where(Decision.revision_id == Revision.id).scalar_subquery()
+    rows = db.execute(query.add_columns(decisions).order_by(Revision.created_at.desc(), Revision.id)
+                      .offset((page - 1) * limit).limit(limit)).all()
+    ids = [r.id for r, _, _ in rows]
+    counts = quick.independent_counts(db, [r for r, _, _ in rows])
+    own_ids = set(db.scalars(select(Review.revision_id).where(Review.revision_id.in_(ids), Review.author_id == user.id, Review.verdict.notin_(('reply', 'note')))).all()) if ids else set()
+    return {'total': total, 'page': page, 'items': [
+        {**revision_view(r), 'assignee_id': e.assignee_id, 'review_count': counts.get(r.id, 0),
+         'decision_count': n, 'my_review': r.id in own_ids, 'published': e.published_revision == r.id}
+        for r, e, n in rows]}
 
 
 @app.get('/api/entries/{entry_id}')
@@ -451,6 +458,7 @@ def entry_detail(entry_id: str, request: Request, revision_id: str = '', compare
         summaries = structured_push.review_summaries(db, team_id, [revision.id])
     return {'quick_votes': [{'part': v.part, 'choice': v.choice, 'reason': v.reason} for v in answers],
             'entry': {**revision_view(revision), 'content': revision.content, 'origin': revision.origin, 'current_revision': entry.current_revision, 'assignee_id': entry.assignee_id,
+                      'decision_count': sum(d.revision_id == revision.id for d in decisions),
                       **({'push_summary': summaries[revision.id]} if revision.id in summaries else {}),
                       'published': entry.published_revision == revision.id},
             'versions': [revision_view(r) for r in versions], 'diff': diff, 'warnings': warnings, 'errors': errors,
@@ -652,6 +660,20 @@ def releases(request: Request, user=Depends(current_user, scope='function'), db=
     return [{'id': r.id, 'name': r.name, 'notes': r.notes, 'status': r.status, 'created_at': r.created_at,
              'profile': r.profile, 'parent_id': r.parent_id, 'count': len(r.snapshot), 'report': r.report, 'rollback_of': r.rollback_of, 'current': r.id == ws.latest_release,
              'job_id': jobs.get(r.id)} for r in rows]
+
+
+@app.get('/api/releases/status')
+def release_status(request: Request, ids: str = '', user=Depends(current_user, scope='function'), db=Depends(db_session, scope='function')):
+    team_id = current_team_id(request)
+    ws = get_team(db, team_id)
+    requested = [item.strip() for item in ids.split(',') if item.strip()][:50]
+    condition = Release.status.in_(['queued', 'processing'])
+    if requested:
+        condition = or_(condition, Release.id.in_(requested))
+    rows = db.execute(select(Release.id, Release.status).where(Release.team_id == team_id, condition)).all()
+    statuses = {rid: status for rid, status in rows}
+    processing = any(status in ('queued', 'processing') for status in statuses.values())
+    return {'latest_release': ws.latest_release, 'processing': processing, 'statuses': statuses}
 
 
 @app.get('/api/releases/candidates')

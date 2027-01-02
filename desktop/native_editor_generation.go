@@ -20,7 +20,8 @@ type editorGeneration struct {
 }
 
 type editorGenerationRequest struct {
-	cancel context.CancelFunc
+	cancel  context.CancelFunc
+	stopped bool
 }
 
 func (f *editorCreateForm) openGeneration() {
@@ -44,6 +45,7 @@ func (f *editorCreateForm) openGeneration() {
 
 func (g *editorGeneration) stop() {
 	if g.request != nil {
+		g.request.stopped = true
 		g.request.cancel()
 		g.request = nil
 	}
@@ -71,11 +73,8 @@ func (a *nativeApp) viewEditorGeneration(c *ui.Context, f *editorCreateForm) {
 		return
 	}
 	var closeForm func()
-	if a.busy == "" {
-		closeForm = func() {
-			g.stop()
-			a.editor.create = nil
-		}
+	if a.busy == "" && a.dialog.yes == nil {
+		closeForm = a.requestCloseEditorCreate
 	}
 	if g.review {
 		nativeDialog(c, "草稿预览 · "+label(g.draft.Category), 680, closeForm, func() {
@@ -206,7 +205,7 @@ func (a *nativeApp) generateEditorEntry(f *editorCreateForm, category string) {
 		f.message = "本机模型配置已变化，请核对后重新生成"
 		return
 	}
-	parent := a.api.ctx
+	parent := a.appCtx
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -224,6 +223,9 @@ func (a *nativeApp) generateEditorEntry(f *editorCreateForm, category string) {
 			}
 			g.request = nil
 			if errors.Is(err, context.Canceled) {
+				if !req.stopped {
+					f.message = "生成已中断，请重试"
+				}
 				return
 			}
 			if err != nil {

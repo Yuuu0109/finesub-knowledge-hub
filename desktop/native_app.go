@@ -13,12 +13,15 @@ type nativeApp struct {
 	win                  *mygo.Window
 	api                  teamAPI
 	cancel               context.CancelFunc
+	appCtx               context.Context
+	appCancel            context.CancelFunc
 	user, team, settings object
 	teams, people        []object
 	csrf                 string
 
 	route, param, query string
 	busy, message       string
+	cancelLibraryRead   context.CancelFunc
 	messageUntil        time.Time
 	problem             bool
 	dialog              confirmation
@@ -27,6 +30,8 @@ type nativeApp struct {
 	local               localState
 	editor              editorState
 	review              reviewState
+	reviewAutoNextOff   bool
+	pendingReviewSeen   reviewVisits
 	ingest              ingestState
 	account             accountState
 	releases            releaseState
@@ -38,14 +43,25 @@ type confirmation struct {
 }
 
 func newNativeApp(svc *shellService) *nativeApp {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &nativeApp{svc: svc, api: teamAPI{client: svc.client, ctx: ctx, server: defaultServer}, cancel: cancel, route: "local"}
+	appCtx, appCancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(appCtx)
+	return &nativeApp{svc: svc, api: teamAPI{client: svc.client, ctx: ctx, server: defaultServer}, cancel: cancel, appCtx: appCtx, appCancel: appCancel, route: "local"}
 }
 
 func (a *nativeApp) start() {
 	a.win.OnClose(func(e *mygo.CloseEvent) {
-		if !a.canLeave() {
+		if !a.canClose() {
 			e.PreventDefault()
+			if a.busy == "" {
+				if reason := a.unsavedFormReason(); reason != "" {
+					a.confirm("放弃未保存内容并关闭？", reason, func() {
+						a.clearUnsavedForms()
+						if a.win != nil {
+							a.win.Close()
+						}
+					})
+				}
+			}
 			a.win.Invalidate()
 		}
 	})
@@ -53,6 +69,9 @@ func (a *nativeApp) start() {
 	a.win.OnClosed(func() {
 		close(stop)
 		a.cancel()
+		if a.appCancel != nil {
+			a.appCancel()
+		}
 		if jar, ok := a.api.client.Jar.(*reviewJar); ok {
 			jar.mu.Lock()
 			jar.clearRunnerLocked(a.api.server)
@@ -60,6 +79,7 @@ func (a *nativeApp) start() {
 		}
 		a.leaveIngest()
 		a.closeLocalOverlay()
+		closeEditorDaemon()
 	})
 	reportUpdateProgress = func(p UpdateProgressInfo) { a.update(func() { a.updates.progress = p }) }
 	a.restoreRoute()
@@ -85,9 +105,7 @@ func (a *nativeApp) start() {
 						return
 					}
 					a.pollIngest()
-					if a.route == "releases" && a.releases.processing() && !a.releases.publishing {
-						a.refreshReleases()
-					}
+					a.pollReleases()
 				})
 			case <-account.C:
 				a.update(func() {
@@ -106,11 +124,16 @@ func (a *nativeApp) resetCloud() {
 	if a.cancel != nil {
 		a.cancel()
 	}
-	a.api.ctx, a.cancel = context.WithCancel(context.Background())
+	parent := a.appCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	a.api.ctx, a.cancel = context.WithCancel(parent)
 	a.user, a.team, a.settings, a.people, a.teams = nil, nil, nil, nil, nil
 	a.setCSRF("")
 	a.leaveIngest()
 	a.review = reviewState{}
+	a.pendingReviewSeen = nil
 	a.releases = releaseState{}
 	if a.route != "local" && a.route != "local/edit" && a.route != "config" {
 		a.closeLocalOverlay()
@@ -195,13 +218,98 @@ func (a *nativeApp) run(title string, worker func() error, done func()) {
 	})
 }
 
+func (a *nativeApp) unsavedFormReason() string {
+	if a.ingest.merge.unsaved() || (a.route == "merge" && a.ingest.merge.file.Name != "") {
+		return "汇总内容尚未保存，离开后修改将丢失。"
+	}
+	switch a.route {
+	case "contribute":
+		if a.ingest.submission.unsaved() {
+			return "投稿表单有未提交的内容，离开后将丢失。"
+		}
+	case "imports":
+		if a.ingest.batch.unsaved() {
+			return "导入表单有未上传的内容，离开后将丢失。"
+		}
+	case "review":
+		if a.review.unsavedDetail() {
+			return "审核备注或裁决理由尚未提交，离开后将丢失。"
+		}
+	case "quick":
+		if a.review.unsavedQuick() {
+			return "审核说明或编辑内容尚未提交，离开后将丢失。"
+		}
+	case "local/edit":
+		if a.editor.create != nil && a.editor.create.hasUnsaved() {
+			return "新建词条或 AI 草稿尚未创建，离开后将丢失。"
+		}
+	}
+	return ""
+}
+
+func (a *nativeApp) clearUnsavedForms() {
+	if a.ingest.merge.unsaved() || a.route == "merge" {
+		a.ingest.merge.editing = nil
+		a.ingest.merge.titles = nil
+		a.ingest.merge.draft = ""
+		a.ingest.merge.clearSource()
+	}
+	switch a.route {
+	case "contribute":
+		a.discardIngestPush()
+		a.ingest.submission = contributionState{}
+	case "imports":
+		a.ingest.batch.upload = false
+		a.ingest.batch.name, a.ingest.batch.source = "", ""
+		a.ingest.batch.files = ingestFiles{}
+	case "review":
+		a.review.note, a.review.reason = "", ""
+	case "quick":
+		a.review.deck.reason = ""
+		a.review.triage.reason = ""
+		a.review.triage.returning = ""
+		if a.review.triage.editing != nil {
+			a.clearReviewEdit()
+			a.review.triage.editing = nil
+		}
+	case "local/edit":
+		if a.editor.create != nil {
+			if a.editor.create.ai != nil {
+				a.editor.create.ai.stop()
+			}
+			a.editor.create = nil
+		}
+	}
+}
+
 func (a *nativeApp) canLeave() bool {
 	if a.busy != "" {
 		a.toast(a.busy + "，请稍候")
 		return false
 	}
-	if a.ingest.merge.unsaved() {
-		a.toast("汇总内容尚未保存，请先保存或取消编辑")
+	return a.prepareLeave()
+}
+
+// Only local reads may be interrupted by closing the window. Writes and
+// updates must finish, and unsaved forms and drafts still take precedence.
+func (a *nativeApp) canClose() bool {
+	if a.cancelLibraryRead == nil {
+		if !a.canLeave() {
+			return false
+		}
+	} else {
+		if !a.prepareLeave() {
+			return false
+		}
+		a.cancelLibraryRead()
+	}
+	a.editor.cancelEntryRead()
+	return true
+}
+
+func (a *nativeApp) prepareLeave() bool {
+	if reason := a.unsavedFormReason(); reason != "" {
+		a.toast(reason)
 		return false
 	}
 	if err := a.flushEditor(); err != nil {
@@ -235,6 +343,18 @@ func (a *nativeApp) canOpen(route string) bool {
 	}
 }
 func (a *nativeApp) goTo(route string, args ...string) {
+	if a.busy != "" {
+		a.toast(a.busy + "，请稍候")
+		return
+	}
+	if reason := a.unsavedFormReason(); reason != "" {
+		nextArgs := append([]string(nil), args...)
+		a.confirm("放弃未保存的内容？", reason, func() {
+			a.clearUnsavedForms()
+			a.goTo(route, nextArgs...)
+		})
+		return
+	}
 	if !a.canLeave() {
 		return
 	}
@@ -242,6 +362,7 @@ func (a *nativeApp) goTo(route string, args ...string) {
 		a.closeLogin()
 	}
 	a.review.cancelRead()
+	a.editor.cancelEntryRead()
 	switch route {
 	case "dashboard":
 		route = "quick"

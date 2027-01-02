@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -531,5 +533,157 @@ func TestNativeEditorEngineRoundTrip(t *testing.T) {
 		if editorInventory(t, r.BasePath) != r.Inventory {
 			t.Fatal("changed original archive", s)
 		}
+	}
+}
+
+func TestNativeEditorSwitchEntryShowsDetailLoadingWithoutFullScreenModal(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows DPAPI")
+	}
+	a := editorAppFixture(t, "# 示例\n原文")
+	a.editor.loadingID = "two"
+	tt := editorTester(a, 1000)
+	if a.busy != "" {
+		t.Fatal("entry loading should not set full-window busy state")
+	}
+	if !tt.HasText("正在读取词条…") {
+		t.Fatalf("detail pane should display inline loading state: %q", tt.Texts())
+	}
+	if _, blocked := tt.Find("working"); blocked {
+		t.Fatal("full-screen modal overlay should not appear when switching entries")
+	}
+}
+
+func TestNativeEditorSaveShortcutDuringEntrySwitch(t *testing.T) {
+	a := editorAppFixture(t, "原文")
+	savedEditorFixture(t)
+	e := &a.editor
+	e.document.body.Buffer.Set("第一条未保存的修改")
+	if err := a.flushEditor(); err != nil {
+		t.Fatal(err)
+	}
+	e.loadingID, e.selected, e.readGen = "two", 1, 7
+	tt := editorTester(a, 1000)
+	tt.Key(ui.Cmd, ui.KeyS)
+	if e.loadingID != "two" || e.readGen != 7 || e.selected != 1 || e.message != "" {
+		t.Fatalf("save interrupted the pending selection: loading=%q gen=%d selected=%d message=%q", e.loadingID, e.readGen, e.selected, e.message)
+	}
+	if e.document.entry.ID != "one" || !e.document.dirty() || e.document.stored == nil || e.document.stored.Content != "第一条未保存的修改" {
+		t.Fatal("the previous entry's draft was not preserved")
+	}
+}
+
+func TestNativeEditorInterruptedSelection(t *testing.T) {
+	for _, op := range []string{"refresh", "switch", "create"} {
+		t.Run(op, func(t *testing.T) {
+			a := editorAppFixture(t, "原文")
+			savedEditorFixture(t)
+			e := &a.editor
+			e.document.body.Buffer.Set("第一条草稿")
+			if err := a.flushEditor(); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			e.loadingID, e.selected, e.cancelRead = "two", 1, cancel
+			switch op {
+			case "refresh":
+				a.enterEditor() // Active slot changed since the library was opened.
+			case "switch":
+				a.loadEditorLibrary("team-removed", false)
+			case "create":
+				e.slot = "team-removed"
+				a.openEditorCreate()
+				e.create.name, e.create.intro = "新建", "简介"
+				a.createEditorEntry()
+				if e.create == nil || e.create.message == "" {
+					t.Fatal("failed creation did not preserve the form")
+				}
+			}
+			if op != "create" && e.message == "" {
+				t.Fatal("expected a library read failure")
+			}
+			if ctx.Err() == nil || e.loadingID != "" || e.selected != 0 || e.document.entry.ID != "one" {
+				t.Fatalf("interrupted selection was not restored: %d %s", e.selected, e.loadingID)
+			}
+			if e.document.stored == nil || e.document.stored.Content != "第一条草稿" {
+				t.Fatal("lost the previous document's draft")
+			}
+		})
+	}
+}
+
+func TestNativeEditorCloseAndNavigationCancelBlockedReads(t *testing.T) {
+	for _, op := range []string{"refresh", "home", "closeEntry", "closeLibrary"} {
+		t.Run(op, func(t *testing.T) {
+			_, _, st := savedEditorFixture(t)
+			a := newNativeApp(&shellService{})
+			defer a.appCancel()
+			a.route, a.editor.slot, a.editor.library.LibraryKey = "local/edit", st.Active, "test-library"
+			input := blockedEditorDaemon(t)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if op == "closeLibrary" {
+					a.enterEditor()
+				} else {
+					a.loadEditorEntry("two", false)
+				}
+			}()
+			started := make(chan error, 1)
+			go func() {
+				_, err := bufio.NewReader(input).ReadBytes('\n')
+				started <- err
+			}()
+			select {
+			case err := <-started:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-done:
+				t.Fatal("read failed before reaching the daemon", a.editor.message)
+			case <-time.After(3 * time.Second):
+				t.Fatal("daemon did not receive request")
+			}
+			if op == "closeLibrary" && (a.busy == "" || a.canLeave()) {
+				t.Fatal("library refresh must still block ordinary navigation")
+			}
+			// Without cancelling the read, both refresh and home wait on
+			// NonokaStatus, so the window never processes OnClosed.
+			closed := make(chan bool, 1)
+			go func() {
+				switch op {
+				case "refresh":
+					a.enterEditor()
+				case "home":
+					a.goTo("local")
+				}
+				closed <- a.canClose()
+			}()
+			select {
+			case ok := <-closed:
+				if !ok {
+					t.Fatal("read-only task prevented window close")
+				}
+			case <-time.After(3 * time.Second):
+				a.appCancel()
+				<-closed
+				t.Error("navigation blocked on the previous read")
+			}
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("window close did not cancel daemon read")
+			}
+			if a.busy != "" || a.editor.loadingID != "" || a.cancelLibraryRead != nil || op == "home" && a.route != "local" {
+				t.Fatal("stale read survived", a.busy, a.editor.loadingID, a.route)
+			}
+			a.task("正在保存词条", func() error {
+				if a.canClose() {
+					t.Fatal("window closed during write")
+				}
+				return nil
+			}, nil)
+		})
 	}
 }

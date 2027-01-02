@@ -95,8 +95,53 @@ func TestNativeEditorGenerationControls(t *testing.T) {
 		t.Fatal("returning to preview lost the draft")
 	}
 	tt.Key(0, ui.KeyEscape)
+	if a.editor.create == nil || a.dialog.yes == nil {
+		t.Fatal("escape discarded AI draft without confirmation")
+	}
+	click("确认")
 	if a.editor.create != nil || a.editor.document.entry.ID != "one" || len(a.editor.library.Entries) != 2 {
 		t.Fatal("closing preview changed the library")
+	}
+}
+
+func TestNativeEditorGenerationSurvivesCloudResetAndReportsUnexpectedCancel(t *testing.T) {
+	a := nativeFixture(t)
+	a.route = "local/edit"
+	a.editor.create = &editorCreateForm{tab: 1, ai: &editorGeneration{active: true, description: "测试描述"}}
+	// Cloud session reset cancels a.api.ctx, not a.appCtx.
+	appCtx := a.appCtx
+	cloudCtx := a.api.ctx
+	a.resetCloud()
+	if cloudCtx.Err() == nil {
+		t.Fatal("cloud context was not canceled on resetCloud")
+	}
+	if appCtx.Err() != nil {
+		t.Fatal("local app context was canceled by cloud reset")
+	}
+
+	// Simulate an unexpected context cancellation during generation (not user stop).
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "should not be reached", 500)
+	}))
+	defer server.Close()
+	if _, err := a.svc.SaveLocalConfig(LocalConfigInput{Provider: "openai_compat", Model: "m", BaseURL: server.URL, APIKey: "k"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := a.svc.GetLocalConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.appCtx = ctx
+	f := a.editor.create
+	f.ai.model = cfg.LLM
+	a.generateEditorEntry(f, "common")
+	if f.ai.request != nil {
+		t.Fatal("request did not clear after unexpected cancellation")
+	}
+	if !strings.Contains(f.message, "中断") {
+		t.Fatalf("unexpected cancellation was silently swallowed: %q", f.message)
 	}
 }
 

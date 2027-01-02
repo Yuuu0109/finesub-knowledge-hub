@@ -142,16 +142,16 @@ def _issue(request, response, db, user, team, *, elevated=False):
 
 
 def _check_credentials(request, db, body, *, admin_only=False):
-    user = db.scalar(select(User).where(User.username == body.username.lower()))
-    if (user and user.active and user.password and verify_password(body.password, user.password)
-            and (not admin_only or user.role == 'admin' or db.scalar(
-                select(TeamAdmin.id).where(TeamAdmin.user_id == user.id).limit(1)))):
-        return user
     source = token_hash('auth:' + (request.client.host if request.client else ''))
     recent = db.scalars(select(Audit).where(Audit.action == 'auth.failure', Audit.target_id == source)
                         .order_by(Audit.created_at.desc()).limit(10))
     if sum(a.detail.get('time', 0) > time.time() - 900 for a in recent) >= 10:
         raise HTTPException(429, '登录尝试过多，请 15 分钟后重试')
+    user = db.scalar(select(User).where(User.username == body.username.lower()))
+    if (user and user.active and user.password and verify_password(body.password, user.password)
+            and (not admin_only or user.role == 'admin' or db.scalar(
+                select(TeamAdmin.id).where(TeamAdmin.user_id == user.id).limit(1)))):
+        return user
     db.add(Audit(team_id=getattr(request.state, 'team_id', None) or '', action='auth.failure',
                  target_id=source, detail={'time': time.time()}))
     db.commit()

@@ -15,7 +15,11 @@ func (a *nativeApp) viewReleases(c *ui.Context) {
 			pageTitle(c, "团队版本")
 			ui.Spacer(c)
 			if r.processing() {
-				muted(c, "正在生成发布包…")
+				if r.paused {
+					muted(c, "状态读取失败，点击刷新继续。")
+				} else {
+					muted(c, "正在生成发布包…")
+				}
 			}
 			if buttonIcon(c, standardControl(secondaryButton(c, "")), "rotate-cw", "刷新").Clicked() {
 				a.refreshReleases()

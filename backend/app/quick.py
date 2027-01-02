@@ -1,8 +1,10 @@
 """Short, advisory review sessions on immutable revisions."""
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
+import copy
 import json
 import re
-from typing import Literal
+import threading
+from typing import Literal, NamedTuple
 
 from datetime import datetime, timezone
 
@@ -13,7 +15,7 @@ from sqlalchemy import select
 from . import compat, delta, native, node_markdown, structured_push
 from .db import DEFAULT_TEAM_ID, Entry, QuickVote, Release, Review, Revision
 from .security import admin, current_team_id, current_user, db_session
-from .services import (approve_together, audit, compatibility_baseline, current_revisions, decide, get_team, new_revision,
+from .services import (approve_together, audit, current_revisions, decide, get_team, new_revision,
                        prepare_release, require, require_in_team, revision_view, snapshot,
                        workspace_lock)
 
@@ -76,8 +78,31 @@ def _projections(db, profile, revisions):
         raise HTTPException(422, str(exc)) from exc
 
 
-def parts(db, r, projections):
-    old = db.get(Revision, r.base_published) if r.base_published else None
+class _Assessment(NamedTuple):
+    generation: tuple[str, int]
+    signature: str
+    items: list[dict]
+
+
+_ASSESS_CACHE_LOCK = threading.Lock()
+_ASSESS_CACHE: OrderedDict[tuple, _Assessment] = OrderedDict()
+_ASSESS_CACHE_MAX = 32
+
+
+def _remember_assessment(key, snapshot):
+    with _ASSESS_CACHE_LOCK:
+        # A slower request may finish after a newer vote or even an empty queue.
+        current = _ASSESS_CACHE.get(key)
+        if current is not None and current.generation > snapshot.generation:
+            return
+        _ASSESS_CACHE[key] = snapshot
+        _ASSESS_CACHE.move_to_end(key)
+        while len(_ASSESS_CACHE) > _ASSESS_CACHE_MAX:
+            _ASSESS_CACHE.popitem(last=False)
+
+
+def parts(db, r, projections, rev_map=None):
+    old = (rev_map.get(r.base_published) if rev_map is not None else db.get(Revision, r.base_published)) if r.base_published else None
     if r.operation == 'delete':
         rows = [{'section': '删除整个条目', 'kind': 'document', 'before': old.content if old else r.content, 'after': ''}]
     else:
@@ -111,7 +136,7 @@ def independent_counts(db, revisions):
         return {}
     authors = {r.id: r.author_id for r in revisions}
     written = select(Review.revision_id, Review.author_id).where(
-        Review.revision_id.in_(authors.keys()), Review.verdict != 'reply')
+        Review.revision_id.in_(authors.keys()), Review.verdict.notin_(('reply', 'note')))
     short = select(QuickVote.revision_id, QuickVote.author_id).where(QuickVote.revision_id.in_(authors.keys()))
     # UNION counts the same account only once across reviews and quick votes.
     return Counter(rid for rid, uid in db.execute(written.union(short)) if authors[rid] != uid)
@@ -125,7 +150,7 @@ def cards(request: Request, user=member, db=session):
                               .order_by(Revision.created_at, Revision.id)).all()
     ids = [r.id for r in pending_revs]
     completed = set(db.scalars(select(Review.revision_id).where(
-        Review.revision_id.in_(ids), Review.author_id == user.id, Review.verdict != 'reply')))
+        Review.revision_id.in_(ids), Review.author_id == user.id, Review.verdict.notin_(('reply', 'note')))))
     voted = db.scalars(select(QuickVote).where(QuickVote.revision_id.in_(ids), QuickVote.author_id == user.id)
                        .order_by(QuickVote.created_at.desc(), QuickVote.id.desc())).all()
     last = next((v for v in voted if v.revision_id not in completed), None)
@@ -172,17 +197,26 @@ def card_view(r, row):
 @router.post('/vote')
 def vote(body: Answer, request: Request, user=member, db=session):
     team_id = current_team_id(request)
-    workspace_lock(db, team_id)
     r = pending(db, body.revision_id, team_id)
     if r.author_id == user.id:
         raise HTTPException(403, '提交人不能为自己的修订投票')
-    views = _projections(db, get_team(db, team_id).profile, [r])
+    profile = get_team(db, team_id).profile
+    views = _projections(db, profile, [r])
     if not any(p['part'] == body.part for p in parts(db, r, views)):
         raise HTTPException(409, '题目已变化')
+    ws = workspace_lock(db, team_id)
+    db.expire_all()
+    r = pending(db, body.revision_id, team_id)
+    if r.author_id == user.id:
+        raise HTTPException(403, '提交人不能为自己的修订投票')
+    if ws.profile != profile:
+        views = _projections(db, ws.profile, [r])
+        if not any(p['part'] == body.part for p in parts(db, r, views)):
+            raise HTTPException(409, '题目已变化')
     existing = db.scalar(select(QuickVote).where(QuickVote.revision_id == r.id,
                          QuickVote.part == body.part, QuickVote.author_id == user.id))
     if existing or db.scalar(select(Review.id).where(Review.revision_id == r.id,
-                              Review.author_id == user.id, Review.verdict != 'reply')):
+                              Review.author_id == user.id, Review.verdict.notin_(('reply', 'note')))):
         raise HTTPException(409, '已经回答过，请先撤回')
     v = QuickVote(author_id=user.id, **body.model_dump())
     db.add(v)
@@ -219,19 +253,56 @@ def names(r, projections):
 
 
 def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
+    items = _assessment_snapshot(db, requested, team_id)
+    return copy.deepcopy(items) if requested is None else items
+
+
+def _assessment_snapshot(db, requested, team_id):
+    """Shared queue items are read-only. Targeted decisions always assess afresh."""
     ws = get_team(db, team_id)
+    cache_key = None
+    if requested is None:
+        cache_key = (db.get_bind().engine, team_id)
+        generation = (ws.created_at, ws.serial)
     base = snapshot(db, team_id)
     current = current_revisions(db, team_id)
     selected = [r for r in current if r.status == 'pending' and (requested is None or r.id in requested)]
     ids = [r.id for r in selected]
     if not ids:
+        if cache_key is not None:
+            _remember_assessment(cache_key, _Assessment(generation, '', []))
         return []
     votes = votes_for(db, ids)
     records = defaultdict(list)
-    for review in db.scalars(select(Review).where(Review.revision_id.in_(ids), Review.verdict != 'reply')):
+    for review in db.scalars(select(Review).where(Review.revision_id.in_(ids), Review.verdict.notin_(('reply', 'note')))):
         records[review.revision_id].append(review)
+    if cache_key is not None:
+        try:
+            engine = native.projection_scope(ws.profile) if native.configured(ws.profile) else None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        rev_sig = tuple(sorted((r.id, r.entry_id, r.status, r.digest, r.path, r.group_id, r.base_published, r.source,
+                                compat.digest(json.dumps(r.origin, sort_keys=True, ensure_ascii=False))) for r in current))
+        vote_sig = tuple(sorted((v.revision_id, v.id, v.author_id, v.part, v.choice, v.reason)
+                                for group in votes.values() for v in group))
+        review_sig = tuple(sorted((rv.revision_id, rv.id, rv.author_id, rv.verdict)
+                                  for group in records.values() for rv in group))
+        signature = compat.digest(json.dumps([ws.profile, ws.latest_release, engine, base,
+                                              rev_sig, vote_sig, review_sig], sort_keys=True, ensure_ascii=False))
+        with _ASSESS_CACHE_LOCK:
+            cached = _ASSESS_CACHE.get(cache_key)
+            if cached is not None and cached.generation == generation and cached.signature == signature:
+                _ASSESS_CACHE.move_to_end(cache_key)
+                return cached.items
     owners = defaultdict(set)
-    all_revisions = [*current, *db.scalars(select(Revision).where(Revision.id.in_(list(base.values()))))]
+    extra_ids = ({*base.values()} | {r.base_published for r in selected if r.base_published}
+                 | {r.parent_id for r in selected if r.parent_id})
+    rev_map = {r.id: r for r in current}
+    missing_ids = extra_ids - rev_map.keys()
+    if missing_ids:
+        for rev in db.scalars(select(Revision).where(Revision.id.in_(list(missing_ids)))):
+            rev_map[rev.id] = rev
+    all_revisions = [*current, *(rev_map[rid] for rid in base.values() if rid in rev_map)]
     projections = _projections(db, ws.profile, all_revisions)
     for other in all_revisions:
         for name in names(other, projections):
@@ -239,7 +310,7 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
     items = []
     for r in selected:
         risks, errors = [], []
-        rows = parts(db, r, projections)
+        rows = parts(db, r, projections, rev_map=rev_map)
         if r.operation == 'delete' or any(not row['after'] for row in rows):
             risks.append('删除')
         if r.origin.get('edited_from'):
@@ -262,7 +333,9 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
         if any(len(owners[n]) > 1 for n in names(r, projections)):
             risks.append('名称或别名冲突')
         if r.operation != 'delete':
-            warnings, errors = compat.validate(r.path, r.content, ws.profile, baseline=compatibility_baseline(db, r))
+            previous = rev_map.get(r.parent_id) if r.parent_id else r
+            baseline = previous.content if previous and previous.path == r.path and previous.operation != 'delete' else None
+            warnings, errors = compat.validate(r.path, r.content, ws.profile, baseline=baseline)
             issue = projections.get((r.category, r.content), {}).get('error')
             if issue and not errors:
                 errors.append(issue)
@@ -305,21 +378,28 @@ def assess(db, requested=None, team_id=DEFAULT_TEAM_ID):
         stamp = compat.digest(json.dumps([ws.profile, ws.latest_release, r.id, sorted(fingerprint), sorted(signals.items()), risks, errors]))
         items.append({**revision_view(r), 'stamp': stamp, 'risks': risks, 'errors': errors,
                       'ok': counts[1], 'unsure': counts[2], 'issue': counts[3], 'comments': comments,
-                      'rows': rows, 'origin': r.origin})
-    return sorted(items, key=lambda i: (-bool(i['risks']), -bool(i['issue'] or i['unsure']), i['created_at'], i['id']))
+                      'rows': rows, 'origin': copy.deepcopy(r.origin) if cache_key is not None else r.origin})
+    ordered = sorted(items, key=lambda i: (-bool(i['risks']), -bool(i['issue'] or i['unsure']), i['created_at'], i['id']))
+    if cache_key is not None:
+        _remember_assessment(cache_key, _Assessment(generation, signature, ordered))
+    return ordered
 
 
 @router.get('/queue')
 def queue(request: Request, scope: Literal['all', 'risk', 'normal'] = 'all', page: int = Query(1, ge=1), user=manager, db=session):
-    items = assess(db, team_id=current_team_id(request))
+    team_id = current_team_id(request)
+    items = _assessment_snapshot(db, None, team_id)
     risk = sum(bool(i['risks']) for i in items)
-    selected = [i for i in items if scope == 'all' or bool(i['risks']) == (scope == 'risk')]
-    visible = selected[(page - 1) * 20:page * 20]
-    summaries = structured_push.review_summaries(db, current_team_id(request), [i['id'] for i in visible])
+    # Assessments sort risky items first. Copy only this page before adding request-specific data.
+    start = risk if scope == 'normal' else 0
+    end = risk if scope == 'risk' else len(items)
+    offset = start + (page - 1) * 20
+    visible = copy.deepcopy(items[offset:min(offset + 20, end)])
+    summaries = structured_push.review_summaries(db, team_id, [i['id'] for i in visible])
     for item in visible:
         if item['id'] in summaries:
             item['push_summary'] = summaries[item['id']]
-    return {'total': len(items), 'risk': risk, 'count': len(selected), 'items': visible}
+    return {'total': len(items), 'risk': risk, 'count': end - start, 'items': visible}
 
 
 def checked(db, targets, team_id=DEFAULT_TEAM_ID):

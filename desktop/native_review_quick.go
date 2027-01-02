@@ -320,6 +320,11 @@ func (a *nativeApp) loadTriage(scope string, page int) {
 			a.loadTriage(scope, 1)
 			return
 		}
+		// Retrying after a failed bulk request refreshes the queue. Keep
+		// the pending explanation only on its original revision.
+		if t.returning != "" && slices.ContainsFunc(data.Items, func(row reviewTriageRow) bool { return row.ID == t.returning }) {
+			data.returning, data.reason = t.returning, t.reason
+		}
 		*t = data
 	})
 }
@@ -409,15 +414,19 @@ func (a *nativeApp) bulkTriage(publish bool) {
 	r := &a.review
 	t := &r.triage
 	items, _ := t.chosen()
-	if !a.admin() || len(items) == 0 || a.busy != "" || r.request != nil || r.problem != "" {
+	if !a.admin() || len(items) == 0 || t.editing != nil || a.busy != "" || r.request != nil || r.problem != "" {
 		return
 	}
 	title := "批量通过"
 	if publish {
 		title = "通过并发布"
 	}
+	prompt := fmt.Sprintf("确认%s所选的 %d 项改动？", title, len(items))
+	if strings.TrimSpace(t.reason) != "" {
+		prompt += "操作成功后将放弃未提交的退回说明。"
+	}
 	api := a.api
-	a.confirm(title, fmt.Sprintf("确认%s所选的 %d 项改动？", title, len(items)), func() {
+	a.confirm(title, prompt, func() {
 		var result struct {
 			Approved int
 			Release  string `json:"release_id"`
@@ -430,6 +439,9 @@ func (a *nativeApp) bulkTriage(publish bool) {
 				a.fail(err)
 				return
 			}
+			// The server has accepted this selection. Retire it before
+			// navigation or any new read, even if the follow-up read fails.
+			*t = reviewTriage{scope: t.scope, page: t.page}
 			a.toast(fmt.Sprintf("已通过 %d 项", result.Approved))
 			if publish && result.Release != "" {
 				a.goTo("releases")
