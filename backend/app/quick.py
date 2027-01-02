@@ -2,7 +2,6 @@
 from collections import Counter, OrderedDict, defaultdict
 import copy
 import json
-import os
 import re
 import threading
 from typing import Literal, NamedTuple
@@ -278,14 +277,17 @@ def _assessment_snapshot(db, requested, team_id):
     for review in db.scalars(select(Review).where(Review.revision_id.in_(ids), Review.verdict.notin_(('reply', 'note')))):
         records[review.revision_id].append(review)
     if cache_key is not None:
-        native_src = os.getenv(native.SOURCES.get(ws.profile, ''), '') if native.configured(ws.profile) else ''
+        try:
+            engine = native.projection_scope(ws.profile) if native.configured(ws.profile) else None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         rev_sig = tuple(sorted((r.id, r.entry_id, r.status, r.digest, r.path, r.group_id, r.base_published, r.source,
                                 compat.digest(json.dumps(r.origin, sort_keys=True, ensure_ascii=False))) for r in current))
         vote_sig = tuple(sorted((v.revision_id, v.id, v.author_id, v.part, v.choice, v.reason)
                                 for group in votes.values() for v in group))
         review_sig = tuple(sorted((rv.revision_id, rv.id, rv.author_id, rv.verdict)
                                   for group in records.values() for rv in group))
-        signature = compat.digest(json.dumps([ws.profile, ws.latest_release, native_src, base,
+        signature = compat.digest(json.dumps([ws.profile, ws.latest_release, engine, base,
                                               rev_sig, vote_sig, review_sig], sort_keys=True, ensure_ascii=False))
         with _ASSESS_CACHE_LOCK:
             cached = _ASSESS_CACHE.get(cache_key)

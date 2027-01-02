@@ -339,6 +339,29 @@ def test_queue_replaces_previous_team_generation_and_releases_empty_queue(monkey
     assert not any(snapshot.items for snapshot in quick._ASSESS_CACHE.values())
 
 
+def test_queue_cache_cannot_mask_an_unavailable_engine(monkeypatch):
+    from app import quick
+
+    profile = 'finesub-0.10.0'
+    if not native.configured(profile):
+        pytest.skip('Requires pinned FineSub 0.10.0')
+    a = client()
+    assert a.put('/api/settings', json={'name': '测试', 'profile': profile}).is_success
+    upload(a, {'common/合成甲.md': '# 合成甲\n合成地点。\n## 背景\n- [场所] 学校\n'})
+    url = '/api/quick/queue'
+    first = a.get(url).json()
+    assert first['total'] == 1
+    monkeypatch.setattr(quick, '_projections', lambda *_: pytest.fail('未变化的队列应复用评估'))
+    with monkeypatch.context() as missing:
+        def offline(src):
+            raise FileNotFoundError
+
+        missing.setattr(native, 'identify', offline)
+        result = a.get(url)
+        assert result.status_code == 422 and '原生引擎目录缺失' in result.text
+    assert a.get(url).json() == first
+
+
 def test_queue_copies_only_visible_rows_and_isolates_page_mutations(monkeypatch):
     from app import quick
 
