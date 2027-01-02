@@ -215,7 +215,7 @@ func TestNativeReviewCursor(t *testing.T) {
 	if selected != "A" || f.Search != "词+" || f.Page != 3 || !f.reviewing() {
 		t.Fatalf("%+v", f)
 	}
-	u, err := url.Parse(f.nextPath("r+3"))
+	u, err := url.Parse(f.nextPath("r+3", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,6 +460,109 @@ func TestNativeReviewStreamer(t *testing.T) {
 		if !tt.HasText(s) {
 			t.Fatalf("%s %v", s, tt.Texts())
 		}
+	}
+}
+
+func TestNativeReviewQueueTracksRevisionsAndSkipsSeenPages(t *testing.T) {
+	// B is revised while C is open. The new order is B2, A, C.
+	queue := []reviewEntry{{ID: "a1", EntryID: "A"}, {ID: "b1", EntryID: "B"}, {ID: "c1", EntryID: "C"}}
+	a := reviewTestApp(t, "admin", func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/api/entries" {
+			q := req.URL.Query()
+			if q.Get("status") != "pending" || q.Get("category") != "common" || q.Has("page") {
+				t.Errorf("队列丢失筛选条件或混用页码 %s", req.URL)
+			}
+			start := 0
+			if after := q.Get("after"); after != "" {
+				start = slices.IndexFunc(queue, func(item reviewEntry) bool { return item.ID == after }) + 1
+				if start == 0 {
+					t.Errorf("未知游标 %s", after)
+				}
+			}
+			// Simulate a server returning just one row per page.
+			_ = json.NewEncoder(w).Encode(reviewList{Items: queue[start:min(start+1, len(queue))], Total: len(queue) - start})
+			return
+		}
+		for _, item := range queue {
+			if req.URL.Path == "/api/entries/"+item.EntryID {
+				item.Current = item.ID
+				_ = json.NewEncoder(w).Encode(reviewDetail{Entry: item})
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	a.goTo("review", "B", "status=pending&category=common")
+	a.nextReview()
+	if a.param != "C" {
+		t.Fatal("未进入 C", a.param, a.message)
+	}
+	queue = []reviewEntry{{ID: "b2", EntryID: "B"}, queue[0], queue[2]}
+	a.nextReview()
+	if a.review.finished || a.review.anchor != "b2" {
+		t.Fatal("新修订被当成已读", a.param, a.review.anchor)
+	}
+	a.nextReview()
+	if a.param != "A" || a.review.finished {
+		t.Fatal("漏掉 A", a.param, a.message)
+	}
+	// A newly pending row behind visited rows must still be reachable.
+	queue = append(queue, reviewEntry{ID: "d1", EntryID: "D"})
+	a.nextReview()
+	if a.param != "D" || a.review.finished {
+		t.Fatal("未跳过已访问的 C 继续查找 D", a.param, a.message)
+	}
+	a.nextReview()
+	if !a.review.finished {
+		t.Fatal("已访问完整队列后未结束", a.param, a.message)
+	}
+}
+
+func TestNativeReviewDecisionConfirmsBeforeDiscardingNote(t *testing.T) {
+	posts := 0
+	a := reviewTestApp(t, "admin", func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/api/entries/A":
+			fmt.Fprint(w, `{"entry":{"id":"a","entry_id":"A","current_revision":"a","status":"pending"}}`)
+		case "/api/entries/A/decision":
+			var body object
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body["reason"] != "已核对" || body["status"] != "approved" {
+				t.Errorf("裁决请求错误 %v %v", body, err)
+			}
+			posts++
+			if posts == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, `{"id":"a","status":"approved"}`)
+		case "/api/entries":
+			fmt.Fprint(w, `{"items":[{"id":"b","entry_id":"B"}],"total":1}`)
+		case "/api/entries/B":
+			fmt.Fprint(w, `{"entry":{"id":"b","entry_id":"B","current_revision":"b","status":"pending"}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	a.goTo("review", "A", "status=pending")
+	a.review.note, a.review.reason = "未提交的备注", "已核对"
+	tt := ui.NewTester(a.view, 1100, 760)
+	clickReviewTest(t, tt, "通过")
+	if a.dialog.yes == nil || posts != 0 {
+		t.Fatalf("确认前已提交裁决 posts=%d", posts)
+	}
+	clickReviewTest(t, tt, "取消")
+	if posts != 0 || a.review.note != "未提交的备注" || a.review.reason != "已核对" {
+		t.Fatal("取消后裁决已提交或输入丢失")
+	}
+	clickReviewTest(t, tt, "通过")
+	clickReviewTest(t, tt, "确认")
+	if posts != 1 || a.param != "A" || a.review.note != "未提交的备注" || a.review.reason != "已核对" {
+		t.Fatal("裁决失败后丢失输入")
+	}
+	clickReviewTest(t, tt, "通过")
+	clickReviewTest(t, tt, "确认")
+	if posts != 2 || a.param != "B" || a.dialog.yes != nil || a.review.unsavedDetail() {
+		t.Fatal("重试裁决后没有正常跳转", posts, a.param, a.message)
 	}
 }
 

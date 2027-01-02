@@ -145,30 +145,52 @@ func (a *nativeApp) nextReview() {
 	if seen == nil {
 		seen = map[string]bool{}
 	}
-	if a.param != "" {
-		seen[a.param] = true
+	// Keep the original cursor for ordering. Saving a new revision in this
+	// view can also move the document we just read to the front of the queue.
+	seen[r.anchor] = true
+	if r.detail != nil {
+		seen[r.detail.Entry.ID] = true
 	}
-	nextPath := r.filters.nextPath(r.anchor)
-	firstPath := r.filters.firstPath()
-	var list reviewList
+	filters, anchor := r.filters, r.anchor
+	var next string
 	var wrapped bool
 	a.reviewRead(func(api teamAPI) error {
-		if err := api.call("GET", nextPath, nil, &list); err != nil {
-			return err
+		// Usually one row is enough. Scan in batches when the queue has
+		// changed or wrapped, stopping after one pass even if the anchor left.
+		cursor, limit := anchor, 1
+		scanned := map[string]bool{anchor: true}
+		for {
+			var list reviewList
+			if err := api.call("GET", filters.nextPath(cursor, limit), nil, &list); err != nil {
+				return err
+			}
+			for _, item := range list.Items {
+				if !seen[item.ID] {
+					next = item.EntryID
+					return nil
+				}
+				if scanned[item.ID] {
+					return nil
+				}
+				scanned[item.ID] = true
+				cursor = item.ID
+			}
+			if len(list.Items) == 0 || len(list.Items) >= list.Total {
+				if wrapped {
+					return nil
+				}
+				cursor, wrapped = "", true
+			}
+			limit = 100
 		}
-		if len(list.Items) == 0 {
-			wrapped = true
-			return api.call("GET", firstPath, nil, &list)
-		}
-		return nil
 	}, func() {
-		if len(list.Items) == 0 || seen[list.Items[0].EntryID] {
+		if next == "" {
 			r.finished = true
 			a.loadReviewDetail("", "previous")
 			return
 		}
 		a.pendingReviewSeen = seen
-		a.goTo("review", list.Items[0].EntryID, r.filters.values().Encode())
+		a.goTo("review", next, filters.values().Encode())
 		if wrapped {
 			a.toast("已回到队列开头继续审核")
 		}
@@ -251,15 +273,24 @@ func (a *nativeApp) decideReview(status string) {
 	if !a.admin() || d == nil || r.edit.dirty() || d.Entry.Published || d.Entry.ID != d.Entry.Current || status == "approved" && len(d.Errors) > 0 {
 		return
 	}
-	a.reviewPost("decision", object{"revision_id": d.Entry.ID, "status": status, "reason": strings.TrimSpace(r.reason)}, func() {
-		r.reason = ""
-		a.toast(label(status))
-		if r.autoNext {
-			a.nextReview()
-		} else {
-			a.loadReviewDetail("", "previous")
-		}
-	})
+	submit := func() {
+		a.reviewPost("decision", object{"revision_id": d.Entry.ID, "status": status, "reason": strings.TrimSpace(r.reason)}, func() {
+			d.Entry.Status = status
+			r.reason = ""
+			a.toast(label(status))
+			if r.autoNext {
+				r.note = ""
+				a.nextReview()
+			} else {
+				a.loadReviewDetail(d.Entry.ID, "previous")
+			}
+		})
+	}
+	if r.autoNext && strings.TrimSpace(r.note) != "" {
+		a.confirm("提交裁决并放弃备注？", "确认后将提交裁决并进入下一条，未提交的备注将丢失。", submit)
+		return
+	}
+	submit()
 }
 
 func (a *nativeApp) reviewDetailView(c *ui.Context) {

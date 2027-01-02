@@ -59,6 +59,7 @@ type reviewList struct {
 type reviewState struct {
 	filters            reviewFilters
 	list               reviewList
+	listStale          bool
 	split              float32
 	widthAt            time.Time
 	reveal             string
@@ -138,18 +139,13 @@ func (f reviewFilters) values() url.Values {
 	return q
 }
 
-func (f reviewFilters) nextPath(anchor string) string {
+func (f reviewFilters) nextPath(anchor string, limit int) string {
 	q := f.values()
 	q.Del("page")
-	q.Set("after", anchor)
-	q.Set("limit", "1")
-	return "/entries?" + q.Encode()
-}
-
-func (f reviewFilters) firstPath() string {
-	q := f.values()
-	q.Del("page")
-	q.Set("limit", "1")
+	if anchor != "" {
+		q.Set("after", anchor)
+	}
+	q.Set("limit", strconv.Itoa(limit))
 	return "/entries?" + q.Encode()
 }
 
@@ -176,6 +172,10 @@ func (a *nativeApp) reviewRead(work func(teamAPI) error, done func()) {
 		}
 		a.review.request = nil
 		if err != nil {
+			if (req.route == "entries" || req.route == "mine") && !a.review.listStale {
+				// A failed preview must not leave the previous document under a new selection.
+				a.review.detail = nil
+			}
 			a.review.problem = redactTeam(err.Error())
 			a.fail(err)
 			return
@@ -300,6 +300,9 @@ func (a *nativeApp) viewReview(c *ui.Context) {
 
 func (a *nativeApp) loadReviewList(page int) {
 	r := &a.review
+	// Keep the previous results visible, but only a successful list read
+	// can make them interactive for the current filters and page.
+	r.listStale = true
 	r.searchAt = time.Time{}
 	r.filters.Page = max(1, page)
 	f, preferred := r.filters, r.selected
@@ -313,6 +316,7 @@ func (a *nativeApp) loadReviewList(page int) {
 			return
 		}
 		r.list = data
+		r.listStale = false
 		if len(data.Items) == 0 {
 			r.selected = ""
 			r.detail = nil
@@ -327,7 +331,10 @@ func (a *nativeApp) loadReviewList(page int) {
 
 func (a *nativeApp) reviewPreview(e reviewEntry) {
 	r := &a.review
-	changed := r.selected != e.EntryID
+	if r.listStale {
+		return
+	}
+	changed := r.detail == nil || r.detail.Entry.EntryID != e.EntryID
 	r.selected = e.EntryID
 	q := r.filters.values()
 	q.Set("selected", e.EntryID)
@@ -461,6 +468,8 @@ func (a *nativeApp) teamEntries(c *ui.Context) {
 	changed, submitted := librarySearch(c, &f.Search, "搜索名称、别名或正文")
 	if changed {
 		r.cancelRead()
+		r.listStale = true
+		r.problem = ""
 		r.searchAt = c.Now().Add(300 * time.Millisecond)
 	}
 	if submitted || !r.searchAt.IsZero() && !c.Now().Before(r.searchAt) {
@@ -492,7 +501,7 @@ func (a *nativeApp) teamEntries(c *ui.Context) {
 	ui.Box(c).Height(1).FillWidth().Background(rule)
 	ui.Scroll(c.Key(f.values().Encode())).Grow(1).Gap(4).Children(func() {
 		for _, e := range r.list.Items {
-			item := ui.Column(c.Key(e.ID)).Focusable().Role(ui.RoleButton).Label(e.Title).Radius(8)
+			item := ui.Column(c.Key(e.ID)).Focusable().Role(ui.RoleButton).Label(e.Title).Radius(8).Disabled(r.listStale)
 			selected := e.EntryID == r.selected
 			if selected {
 				item.Background(accentSoft)
@@ -517,11 +526,11 @@ func (a *nativeApp) teamEntries(c *ui.Context) {
 	})
 	if pages := (r.list.Total + 29) / 30; pages > 1 {
 		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-			if secondaryButton(c, "上一页").Disabled(f.Page <= 1).Clicked() {
+			if secondaryButton(c, "上一页").Disabled(r.listStale || f.Page <= 1).Clicked() {
 				a.loadReviewList(f.Page - 1)
 			}
 			ui.Textf(c, "%d / %d", f.Page, pages).Grow(1).TextAlign(ui.Center).SingleLine().FontSize(12)
-			if secondaryButton(c, "下一页").Disabled(f.Page >= pages).Clicked() {
+			if secondaryButton(c, "下一页").Disabled(r.listStale || f.Page >= pages).Clicked() {
 				a.loadReviewList(f.Page + 1)
 			}
 		})
@@ -540,7 +549,11 @@ func (a *nativeApp) teamEntries(c *ui.Context) {
 		a.goTo("entries")
 	}
 	if refresh {
-		a.loadReviewList(f.Page)
+		if r.searchAt.IsZero() {
+			a.loadReviewList(f.Page)
+		} else {
+			a.loadReviewList(1)
+		}
 	}
 }
 
@@ -554,6 +567,8 @@ func (a *nativeApp) teamEntryPreview(c *ui.Context) {
 		return
 	}
 	e := d.Entry
+	disabled := r.listStale || r.request != nil || r.problem != "" || r.selected != e.EntryID ||
+		!slices.ContainsFunc(r.list.Items, func(item reviewEntry) bool { return item.EntryID == e.EntryID && item.ID == e.ID })
 	libraryHeader(c, e.Title, func() {
 		if status := reviewBadge(e); status != "" {
 			ui.Text(c, status).FontSize(12).TextColor(c.Theme().TextMuted).SingleLine().Shrink(0)
@@ -562,12 +577,12 @@ func (a *nativeApp) teamEntryPreview(c *ui.Context) {
 		if r.filters.reviewing() {
 			caption = "开始审核"
 		}
-		if primary(c, caption) {
+		if primaryButton(c, caption).Disabled(disabled).Clicked() {
 			a.goTo("review", e.EntryID, r.filters.values().Encode())
 		}
 	})
 	libraryToolbar(c, &r.tab, []string{"正文", "原文", "对比"}, func() {
-		if e.Category == "streamer" && secondaryButton(c, "查看主播档案").Height(32).Clicked() {
+		if e.Category == "streamer" && secondaryButton(c, "查看主播档案").Height(32).Disabled(disabled).Clicked() {
 			a.goTo("streamer", e.EntryID, a.query)
 		}
 	})
