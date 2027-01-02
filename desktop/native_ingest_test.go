@@ -125,6 +125,118 @@ func TestIngestBatchEligibility(t *testing.T) {
 	}
 }
 
+func TestIngestImportPollRejectsStaleResponses(t *testing.T) {
+	a := ingestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/imports/b2" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		io.WriteString(w, `{"id":"b2","status":"processing"}`)
+	})
+	a.route, a.user["role"] = "imports", "admin"
+	b := &a.ingest.batch
+	processing := object{"id": "b1", "status": "processing"}
+	preview := object{"id": "b1", "status": "preview", "items": []object{{"id": "i1"}, {"id": "i2"}}}
+	old := &importPoll{id: "b1", teamID: "team"}
+	b.active, b.poll = processing, old
+	a.leaveIngest()
+	current := &importPoll{id: "b1", teamID: "team"}
+	b.active, b.poll = processing, current
+	a.finishImportPoll(old, nil, io.ErrUnexpectedEOF)
+	if b.poll != current || b.paused || a.problem {
+		t.Fatal("an error from the previous visit stopped the new request")
+	}
+	a.finishImportPoll(current, preview, nil)
+	delete(b.chosen, "i1")
+	a.finishImportPoll(old, processing, nil)
+	if str(b.active, "status") != "preview" || len(b.chosen) != 1 || !b.chosen["i2"] {
+		t.Fatal("previous response overwrote the new preview or its selection")
+	}
+
+	b.active, b.poll = processing, old
+	a.openImport("b2")
+	a.finishImportPoll(old, preview, nil)
+	if b.poll != nil || str(b.active, "id") != "b2" || a.param != "b2" {
+		t.Fatal("previous response changed the active batch")
+	}
+	uploadPoll := &importPoll{id: "b2", teamID: "team"}
+	b.poll = uploadPoll
+	tt := ui.NewTester(a.view, 1100, 740)
+	for _, button := range []string{"上传待审核知识", "取消"} {
+		if err := tt.Click(button); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.finishImportPoll(uploadPoll, nil, io.ErrUnexpectedEOF)
+	if b.poll != nil || b.upload || b.paused || a.problem {
+		t.Fatal("poll started before upload blocked subsequent polling")
+	}
+}
+
+func TestIngestContributionDraftsSurviveModeChanges(t *testing.T) {
+	a := ingestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/releases":
+			io.WriteString(w, `[]`)
+		case "/api/contributions/submit":
+			if err := r.ParseMultipartForm(1 << 20); err != nil || r.FormValue("delete_path") != "common/drop.md" ||
+				r.FormValue("material") != "" || len(r.MultipartForm.File) != 0 {
+				t.Errorf("submitted unrelated draft: %v %v", r.Form, err)
+			}
+			io.WriteString(w, `{"created":1}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	})
+	s := &a.ingest.submission
+	s.mode, s.loaded, s.pushAvailable = "material", true, true
+	s.material.text = "尚未提取的资料"
+	tt := ui.NewTester(a.view, 1100, 740)
+	if err := tt.Click("文件与提案"); err != nil {
+		t.Fatal(err)
+	}
+	if s.mode != "file" || a.canLeave() {
+		t.Fatal("hidden material did not block leaving")
+	}
+	s.material = ingestMaterial{}
+	s.path = "common/drop.md"
+	if a.canLeave() {
+		t.Fatal("hidden deletion did not block leaving")
+	}
+	s.material.text = "尚未提取的资料"
+	s.files.files = []uploadFile{{Name: "new.md", Field: "file"}}
+	s.list, s.picked = PushList{ID: "list"}, map[string]bool{"selected": true}
+	s.base, s.current = "previous", "latest"
+	for _, mode := range []string{"local", "file", "local", "delete"} {
+		a.chooseContributionMode(mode)
+		form, err := s.form()
+		wantBase := "previous"
+		if mode == "local" {
+			wantBase = "latest"
+		}
+		if err != nil || form.Fields["base"] != wantBase {
+			t.Fatalf("%s used wrong baseline: %v %v", mode, form.Fields, err)
+		}
+	}
+	if !s.picked["selected"] || s.list.ID != "list" || len(s.files.files) != 1 {
+		t.Fatal("mode change dropped a selection")
+	}
+	form, err := s.form()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.frozen = form
+	s.preview = object{"items": []object{{"stamp": "a"}}}
+	s.chosen = map[string]bool{"a": true}
+	a.submitContribution()
+	if s.submitted == "" || s.path != "" || a.canLeave() {
+		t.Fatal("submission should complete only the active form")
+	}
+	a.continueContribution()
+	if s.submitted != "" || s.mode != "file" || len(s.files.files) != 1 || !s.picked["selected"] || s.material.text != "尚未提取的资料" {
+		t.Fatal("continuing after submission lost other drafts")
+	}
+}
+
 func TestIngestMergeEligibilityAndSplit(t *testing.T) {
 	u := object{"status": "ready", "ai_status": "completed", "bucket": "entity_ambiguity"}
 	if mergeDirect(u) || mergeStage(u) != "manual" {

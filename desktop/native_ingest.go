@@ -55,9 +55,7 @@ func (a *nativeApp) pollIngest() {
 		b := &a.ingest.batch
 		switch str(b.active, "status") {
 		case "queued", "processing":
-			if !b.upload && !b.paused && !b.polling {
-				a.pollImport(str(b.active, "id"))
-			}
+			a.pollImport(str(b.active, "id"))
 		}
 	}
 }

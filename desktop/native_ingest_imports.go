@@ -17,11 +17,16 @@ type ingestBatch struct {
 	batches                []object
 	active, preview        object
 	upload, paused         bool
-	polling                bool
-	pollGen                uint64
+	poll                   *importPoll
 	name, category, source string
 	files                  ingestFiles
 	chosen                 map[string]bool
+}
+
+// A request owns its token even if the user reopens the same batch after
+// leaving the page and resetting the entire ingest state.
+type importPoll struct {
+	id, teamID string
 }
 
 func (b *ingestBatch) unsaved() bool {
@@ -61,6 +66,7 @@ func (b *ingestBatch) toggleGroup(on bool) {
 
 func (a *nativeApp) loadImportPage(n int, id string) {
 	b := &a.ingest.batch
+	b.poll = nil
 	var list []object
 	a.get("/imports?page="+strconv.Itoa(n), &list, func() {
 		b.page, b.batches = n, list
@@ -95,8 +101,7 @@ func (a *nativeApp) applyImportDetail(id string, data object) {
 
 func (a *nativeApp) openImport(id string) {
 	b := &a.ingest.batch
-	b.polling = false
-	b.pollGen++
+	b.poll = nil
 	api := a.api
 	var data object
 	a.task("正在读取批次", func() error {
@@ -113,34 +118,39 @@ func (a *nativeApp) openImport(id string) {
 
 func (a *nativeApp) pollImport(id string) {
 	b := &a.ingest.batch
-	if id == "" || a.route != "imports" || a.busy != "" || b.upload || b.paused || b.polling {
+	if id == "" || a.route != "imports" || a.busy != "" || b.upload || b.paused || b.poll != nil {
 		return
 	}
-	b.polling = true
-	b.pollGen++
-	gen, api := b.pollGen, a.api
-	teamID := str(a.team, "id")
+	poll := &importPoll{id: id, teamID: str(a.team, "id")}
+	b.poll = poll
+	api := a.api
 	run := func() {
 		var data object
 		err := api.call("GET", "/imports/"+url.PathEscape(id), nil, &data)
-		a.update(func() {
-			if a.ingest.batch.pollGen != gen || a.route != "imports" || str(a.team, "id") != teamID || str(a.ingest.batch.active, "id") != id {
-				return
-			}
-			a.ingest.batch.polling = false
-			if err != nil {
-				a.ingest.batch.paused = true
-				a.fail(err)
-				return
-			}
-			a.applyImportDetail(id, data)
-		})
+		a.update(func() { a.finishImportPoll(poll, data, err) })
 	}
 	if a.win == nil {
 		run()
 	} else {
 		go run()
 	}
+}
+
+func (a *nativeApp) finishImportPoll(poll *importPoll, data object, err error) {
+	b := &a.ingest.batch
+	if b.poll != poll {
+		return
+	}
+	b.poll = nil
+	if b.upload || a.route != "imports" || str(a.team, "id") != poll.teamID || str(b.active, "id") != poll.id {
+		return
+	}
+	if err != nil {
+		b.paused = true
+		a.fail(err)
+		return
+	}
+	a.applyImportDetail(poll.id, data)
 }
 
 func (a *nativeApp) ingestImportFiles(paths []string) {
@@ -275,6 +285,7 @@ func (a *nativeApp) viewImports(c *ui.Context) {
 			ingestPicker(c, "批次", b.batches, b.active, a.openImport)
 		}
 		if primary(c, "上传待审核知识") {
+			b.poll = nil
 			b.upload = true
 			b.category = "common"
 		}

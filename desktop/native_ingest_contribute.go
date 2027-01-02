@@ -44,24 +44,45 @@ func canShareProfile(profile string) bool {
 	return profile == "finesub-0.9.0" || profile == "finesub-0.10.0"
 }
 
-func (s *contributionState) unsaved() bool {
+// Switching tabs keeps the other forms in memory. A successful submission
+// only completes the active form, so still offer the remaining drafts.
+func (s *contributionState) draftMode() string {
+	submitted := ""
 	if s.submitted != "" {
-		return false
+		submitted = s.mode
 	}
-	if s.preview != nil || len(s.files.files) > 0 || strings.TrimSpace(s.source) != "" || len(s.picked) > 0 {
-		return true
+	m := &s.material
+	switch {
+	case submitted != "file" && len(s.files.files) > 0:
+		return "file"
+	case submitted != "local" && len(s.picked) > 0:
+		return "local"
+	case submitted != "delete" && strings.TrimSpace(s.path) != "":
+		return "delete"
+	case submitted != "material" && (m.ticket != nil || strings.TrimSpace(m.url) != "" || strings.TrimSpace(m.text) != "" ||
+		strings.TrimSpace(m.attribution) != "" || strings.TrimSpace(m.revision) != ""):
+		return "material"
 	}
-	if s.mode == "delete" && strings.TrimSpace(s.path) != "" {
-		return true
+	return ""
+}
+
+func (s *contributionState) unsaved() bool {
+	return s.draftMode() != "" || s.submitted == "" && (s.preview != nil || strings.TrimSpace(s.source) != "")
+}
+
+func (a *nativeApp) continueContribution() {
+	s := &a.ingest.submission
+	mode := s.draftMode()
+	if mode == "" {
+		a.loadContribution()
+		return
 	}
-	if s.mode == "material" {
-		m := &s.material
-		if m.ticket != nil || strings.TrimSpace(m.url) != "" || strings.TrimSpace(m.text) != "" ||
-			strings.TrimSpace(m.attribution) != "" || strings.TrimSpace(m.revision) != "" {
-			return true
-		}
+	if mode == "local" && !s.pushAvailable {
+		mode = "file"
 	}
-	return false
+	s.mode, s.source, s.submitted = mode, "", ""
+	s.seed, s.checksum, s.uncertain, s.chosen = false, "", false, nil
+	a.refreshContributionBase()
 }
 
 func (a *nativeApp) loadContribution() {
@@ -90,11 +111,8 @@ func (a *nativeApp) chooseContributionMode(mode string) {
 	if s.mode == mode {
 		return
 	}
-	a.discardIngestPush()
 	s.mode = mode
-	s.files = ingestFiles{}
-	if mode == "local" && s.pushAvailable {
-		s.base = s.current
+	if mode == "local" && s.pushAvailable && s.list.ID == "" {
 		a.loadPushEntries()
 	}
 }
@@ -126,9 +144,10 @@ func (s *contributionState) form() (uploadForm, error) {
 			return form, errors.New("请填写条目路径")
 		}
 	case "local":
-		if !s.pushAvailable || s.list.ID == "" || len(s.picked) == 0 || len(s.picked) > sourceMaxFiles || s.base != s.current {
+		if !s.pushAvailable || s.list.ID == "" || len(s.picked) == 0 || len(s.picked) > sourceMaxFiles {
 			return form, errors.New("请重新选择本机词条")
 		}
+		fields["base"] = s.current
 	default:
 		return form, errors.New("请选择提交方式")
 	}
@@ -266,10 +285,18 @@ func (a *nativeApp) submitContribution() {
 			default:
 				s.submitted = fmt.Sprintf("已提交 %d 项改动", count)
 			}
-			s.files = ingestFiles{}
+			switch s.mode {
+			case "file":
+				s.files = ingestFiles{}
+			case "local":
+				a.discardIngestPush()
+			case "delete":
+				s.path = ""
+			case "material":
+				s.material = ingestMaterial{}
+			}
 			s.frozen = uploadForm{}
 			s.preview = nil
-			a.discardIngestPush()
 		})
 	}
 	if s.seed {
@@ -321,7 +348,7 @@ func (a *nativeApp) viewContribution(c *ui.Context) {
 					a.goTo("entries")
 				}
 				if action(c, "继续提交") {
-					a.loadContribution()
+					a.continueContribution()
 				}
 			})
 			return
@@ -345,7 +372,7 @@ func (a *nativeApp) viewContribution(c *ui.Context) {
 			bar(c, func() {
 				muted(c, "基准版本")
 				if s.mode == "local" {
-					muted(c, "当前发布 · "+ingestShort(s.base))
+					muted(c, "当前发布 · "+ingestShort(s.current))
 					return
 				}
 				ids, names := []string{}, []string{}
