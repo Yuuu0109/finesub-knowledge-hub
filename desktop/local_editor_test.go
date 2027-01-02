@@ -448,3 +448,26 @@ func TestLocalEditorRejectsInvalidInputBeforeCallingEngine(t *testing.T) {
 		t.Fatal("uncheckpointed WAL discarded")
 	}
 }
+
+func TestLocalEditorReadInventoryStatCacheInvalidatesOnChange(t *testing.T) {
+	lib, _, _ := savedEditorFixture(t)
+	delete(editorInvCache, lib.dir)
+	first, err := resolveEditorLibraryMode(lib.slotName, true)
+	if err != nil || first.inventory == "" {
+		t.Fatalf("first read resolve failed: %v", err)
+	}
+	cached, ok := editorInvCache[lib.dir]
+	if !ok || cached.inventory != first.inventory || cached.statSig == "" {
+		t.Fatalf("inventory cache not populated: %+v", cached)
+	}
+	// Second read resolve hits the stat cache without failing.
+	second, err := resolveEditorLibraryMode(lib.slotName, true)
+	if err != nil || second.inventory != first.inventory {
+		t.Fatalf("cached read resolve failed: %v", err)
+	}
+	// Modifying a rendered file changes statSig and causes verification to fail against stale slot inventory.
+	writeLocalFixture(t, lib.dir, "rendered/common/tampered.md", []byte("# 外部修改\n"))
+	if _, err := resolveEditorLibraryMode(lib.slotName, true); err == nil {
+		t.Fatal("stat cache failed to detect on-disk change")
+	}
+}

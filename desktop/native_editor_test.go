@@ -533,3 +533,21 @@ func TestNativeEditorEngineRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeEditorSwitchEntryShowsDetailLoadingWithoutFullScreenModal(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows DPAPI")
+	}
+	a := editorAppFixture(t, "# 示例\n原文")
+	a.editor.loadingID = "two"
+	tt := editorTester(a, 1000)
+	if a.busy != "" {
+		t.Fatal("entry loading should not set full-window busy state")
+	}
+	if !tt.HasText("正在读取词条…") {
+		t.Fatalf("detail pane should display inline loading state: %q", tt.Texts())
+	}
+	if _, blocked := tt.Find("working"); blocked {
+		t.Fatal("full-screen modal overlay should not appear when switching entries")
+	}
+}

@@ -63,6 +63,15 @@ func TestNativeEditorCreateDialog(t *testing.T) {
 				t.Fatal("background editor handled a shortcut", tt.Texts())
 			}
 			tt.Key(0, ui.KeyEscape)
+			if e.create == nil || a.dialog.yes == nil {
+				t.Fatal("escape discarded unsaved create form without confirmation")
+			}
+			tt.Key(0, ui.KeyEscape)
+			if e.create == nil || a.dialog.yes != nil {
+				t.Fatal("canceling discard confirmation should keep create form open")
+			}
+			tt.Key(0, ui.KeyEscape)
+			click("确认")
 			if e.create != nil || e.document != doc || !doc.dirty() {
 				t.Fatal("cancel changed the document")
 			}
@@ -71,6 +80,12 @@ func TestNativeEditorCreateDialog(t *testing.T) {
 			if e.create == nil || !e.create.seedStyle || !tt.HasText("带入 FineSub 出厂约定和正反例") {
 				t.Fatal("category filter did not select the style template", tt.Texts())
 			}
+			// An untouched form still closes immediately on Escape.
+			tt.Key(0, ui.KeyEscape)
+			if e.create != nil || a.dialog.yes != nil {
+				t.Fatal("empty create form should close without confirmation")
+			}
+			click("新建词条")
 			tt.Type("日常口语")
 			click("简介")
 			tt.Type("适用于日常对话和直播闲聊的中文字幕。")
@@ -80,6 +95,7 @@ func TestNativeEditorCreateDialog(t *testing.T) {
 				t.Fatal("could not select blank style")
 			}
 			click("取消")
+			click("确认")
 			e.library.ReadOnlyReason = "只读"
 			tt.Frame()
 			click("新建词条")

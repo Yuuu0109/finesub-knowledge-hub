@@ -1,12 +1,21 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -71,12 +80,306 @@ type localEditorReply struct {
 	LocalEntrySaveResult
 }
 
+type cachedInvEntry struct {
+	statSig   string
+	inventory string
+}
+
 var (
 	localEditorAppDirOverride string // overridden in tests
 	runLocalEditorAdapter     = runNonokaAdapter
 	errEditorSwitched         = errors.New("当前知识库已切换，请重新打开词条")
 	errEditorChanged          = errors.New("知识库有新改动，未覆盖原文件，请重试")
+	editorInvCache            = map[string]cachedInvEntry{}
 )
+
+func isRealEditorAdapter() bool {
+	return reflect.ValueOf(runLocalEditorAdapter).Pointer() == reflect.ValueOf(runNonokaAdapter).Pointer()
+}
+
+func fileStatSig(path string) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
+}
+
+// Lightweight stat signature for read-only inventory caching. Any file add,
+// remove, resize or mtime change invalidates the cached full-directory hash.
+func knowledgeDirStat(folder string) (string, error) {
+	if err := isRegularEntry(folder); err != nil {
+		return "", err
+	}
+	var entries []string
+	dbPath := filepath.Join(folder, "knowledge.sqlite")
+	if info, err := os.Lstat(dbPath); err == nil && !info.IsDir() {
+		if err := isRegularEntry(dbPath); err != nil {
+			return "", err
+		}
+		entries = append(entries, fmt.Sprintf("knowledge.sqlite|%d|%d", info.Size(), info.ModTime().UnixNano()))
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	rendered := filepath.Join(folder, "rendered")
+	if info, err := os.Lstat(rendered); err == nil && info.IsDir() {
+		if err := isRegularEntry(rendered); err != nil {
+			return "", err
+		}
+		err := filepath.WalkDir(rendered, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if err := isRegularEntry(p); err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			st, err := d.Info()
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(folder, p)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, filepath.ToSlash(rel)+"|"+strconv.FormatInt(st.Size(), 10)+"|"+strconv.FormatInt(st.ModTime().UnixNano(), 10))
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	sort.Strings(entries)
+	return strings.Join(entries, "\n"), nil
+}
+
+type editorDaemon struct {
+	appDir    string
+	tempRoot  string
+	tmpDir    string
+	savedSrc  string
+	savedSig  string
+	savedCopy string
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	stdout    *bufio.Reader
+	kill      func()
+	release   func()
+	idle      *time.Timer
+}
+
+var (
+	editorDaemonMu     sync.Mutex
+	activeEditorDaemon *editorDaemon
+)
+
+const editorDaemonIdleTimeout = 60 * time.Second
+
+func closeEditorDaemon() {
+	editorDaemonMu.Lock()
+	d := activeEditorDaemon
+	activeEditorDaemon = nil
+	editorDaemonMu.Unlock()
+	if d != nil {
+		d.close()
+	}
+}
+
+func (d *editorDaemon) close() {
+	if d.idle != nil {
+		d.idle.Stop()
+	}
+	if d.stdin != nil {
+		_ = d.stdin.Close()
+	}
+	if d.kill != nil {
+		d.kill()
+	}
+	if d.cmd != nil {
+		_ = d.cmd.Wait()
+	}
+	if d.release != nil {
+		d.release()
+	}
+	if d.tmpDir != "" {
+		_ = os.RemoveAll(d.tmpDir)
+	}
+}
+
+func startEditorDaemon(appDir string) (*editorDaemon, error) {
+	python, err := nonokaPython(appDir)
+	if err != nil {
+		return nil, err
+	}
+	tmp, err := os.MkdirTemp("", "finesub-editor-daemon-")
+	if err != nil {
+		return nil, err
+	}
+	script := filepath.Join(tmp, "nonoka_import.py")
+	if err := os.WriteFile(script, []byte(nonokaImportScript), 0o600); err != nil {
+		_ = os.RemoveAll(tmp)
+		return nil, err
+	}
+	env := []string{"SystemRoot=" + os.Getenv("SystemRoot"), "WINDIR=" + os.Getenv("WINDIR")}
+	for _, key := range []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"} {
+		env = append(env, key+"="+tmp)
+	}
+	args := []string{"-B", "-I", "-u", "-X", "utf8", script, filepath.Join(appDir, "app-resources"), "--editor-daemon"}
+	cmd := newCLICommand(python, args)
+	cmd.Dir, cmd.Env = tmp, env
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		_ = os.RemoveAll(tmp)
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		_ = os.RemoveAll(tmp)
+		return nil, err
+	}
+	kill, release, err := startCommandTree(cmd)
+	if err != nil {
+		_ = stdin.Close()
+		_ = os.RemoveAll(tmp)
+		return nil, fmt.Errorf("启动 Nonoka 词条编辑失败：%w", err)
+	}
+	return &editorDaemon{
+		appDir:   appDir,
+		tempRoot: os.TempDir(),
+		tmpDir:   tmp,
+		cmd:      cmd,
+		stdin:    stdin,
+		stdout:   bufio.NewReader(stdout),
+		kill:     kill,
+		release:  release,
+	}, nil
+}
+
+func (d *editorDaemon) prepareSource(sourceDir string, savedCopy bool) (string, error) {
+	srcDB := filepath.Join(sourceDir, "knowledge.sqlite")
+	if !savedCopy {
+		return srcDB, nil
+	}
+	sig := fileStatSig(srcDB)
+	if d.savedSrc == sourceDir && d.savedSig == sig && d.savedCopy != "" {
+		if _, err := os.Stat(d.savedCopy); err == nil {
+			return d.savedCopy, nil
+		}
+	}
+	dest := filepath.Join(d.tmpDir, "saved-input", "knowledge.sqlite")
+	if err := copyFileAtomic(srcDB, dest); err != nil {
+		return "", err
+	}
+	d.savedSrc, d.savedSig, d.savedCopy = sourceDir, sig, dest
+	return dest, nil
+}
+
+func (d *editorDaemon) call(request map[string]any) (localEditorReply, error, bool) {
+	var reply localEditorReply
+	line, err := json.Marshal(request)
+	if err != nil {
+		return reply, err, false
+	}
+	line = append(line, '\n')
+	if _, err := d.stdin.Write(line); err != nil {
+		return reply, err, true
+	}
+	type readResult struct {
+		data []byte
+		err  error
+	}
+	ch := make(chan readResult, 1)
+	go func() {
+		data, err := d.stdout.ReadBytes('\n')
+		ch <- readResult{data, err}
+	}()
+	timer := time.NewTimer(3 * time.Minute)
+	defer timer.Stop()
+	var res readResult
+	select {
+	case res = <-ch:
+	case <-timer.C:
+		d.kill()
+		<-ch
+		return reply, errors.New("本机词条读取超时"), true
+	}
+	if res.err != nil {
+		return reply, res.err, true
+	}
+	var envelope struct {
+		OK     bool             `json:"ok"`
+		Error  string           `json:"error"`
+		Result localEditorReply `json:"result"`
+	}
+	if err := json.Unmarshal(res.data, &envelope); err != nil {
+		return reply, errors.New("无法读取本机词条处理结果"), true
+	}
+	if !envelope.OK {
+		if envelope.Error != "" {
+			return reply, fmt.Errorf("本机词条编辑失败：%s", envelope.Error), false
+		}
+		return reply, errors.New("Nonoka 运行环境无法完成词条编辑，请在 Nonoka 中检查运行环境"), false
+	}
+	return envelope.Result, nil, false
+}
+
+func runEditorDaemonRead(appDir, sourceDir string, savedCopy bool, request map[string]any) (localEditorReply, error) {
+	editorDaemonMu.Lock()
+	defer editorDaemonMu.Unlock()
+	tempRoot := os.TempDir()
+	for attempt := 0; attempt < 2; attempt++ {
+		if activeEditorDaemon != nil && (activeEditorDaemon.appDir != appDir || activeEditorDaemon.tempRoot != tempRoot) {
+			activeEditorDaemon.close()
+			activeEditorDaemon = nil
+		}
+		if activeEditorDaemon == nil {
+			d, err := startEditorDaemon(appDir)
+			if err != nil {
+				return localEditorReply{}, err
+			}
+			activeEditorDaemon = d
+		}
+		d := activeEditorDaemon
+		if d.idle != nil {
+			d.idle.Stop()
+		}
+		src, err := d.prepareSource(sourceDir, savedCopy)
+		if err != nil {
+			return localEditorReply{}, err
+		}
+		req := make(map[string]any, len(request)+1)
+		for k, v := range request {
+			req[k] = v
+		}
+		req["source"] = src
+		reply, err, transportErr := d.call(req)
+		if transportErr {
+			d.close()
+			activeEditorDaemon = nil
+			if attempt == 0 {
+				continue
+			}
+			return localEditorReply{}, fmt.Errorf("本机词条编辑失败：%w", err)
+		}
+		d.idle = time.AfterFunc(editorDaemonIdleTimeout, func() {
+			editorDaemonMu.Lock()
+			if activeEditorDaemon == d {
+				activeEditorDaemon = nil
+				editorDaemonMu.Unlock()
+				d.close()
+				return
+			}
+			editorDaemonMu.Unlock()
+		})
+		return reply, err
+	}
+	return localEditorReply{}, errors.New("无法读取本机词条处理结果")
+}
 
 // Other desktop tools always work on the running library.
 func currentEditorLibrary() (localEditorLibrary, error) {
@@ -86,6 +389,10 @@ func currentEditorLibrary() (localEditorLibrary, error) {
 // The page selects a registered name, never a filesystem path. The active
 // slot always uses the working directory so it includes unsaved local edits.
 func resolveEditorLibrary(slotName string) (localEditorLibrary, error) {
+	return resolveEditorLibraryMode(slotName, false)
+}
+
+func resolveEditorLibraryMode(slotName string, readOnly bool) (localEditorLibrary, error) {
 	lib := localEditorLibrary{slotName: slotName, slots: defaultNonokaSlotsDir()}
 	if slotName != "" && (!nonokaSlotNameRe.MatchString(slotName) || !filepath.IsLocal(slotName) || strings.HasSuffix(slotName, ".")) {
 		return lib, errors.New("知识库标识无效")
@@ -157,7 +464,7 @@ func resolveEditorLibrary(slotName string) (localEditorLibrary, error) {
 		lib.label = rec.displayLabel(name)
 	}
 	if name != st.Active {
-		if err := lib.resolveSaved(st, rec); err != nil {
+		if err := lib.resolveSaved(st, rec, readOnly); err != nil {
 			return lib, err
 		}
 	}
@@ -172,7 +479,7 @@ func resolveEditorLibrary(slotName string) (localEditorLibrary, error) {
 	return lib, nil
 }
 
-func (lib *localEditorLibrary) resolveSaved(st NonokaSlotsState, rec NonokaSlotRecord) error {
+func (lib *localEditorLibrary) resolveSaved(st NonokaSlotsState, rec NonokaSlotRecord, useInvCache bool) error {
 	root := filepath.Join(lib.slots, lib.slotName)
 	live, base := filepath.Join(root, "live"), filepath.Join(root, "base")
 	if err := checkSourcePath(root); err != nil {
@@ -221,16 +528,39 @@ func (lib *localEditorLibrary) resolveSaved(st NonokaSlotsState, rec NonokaSlotR
 	if !hasNonokaDatabase(lib.dir) {
 		return errors.New("已保存的知识库不完整")
 	}
-	inv, err := checkInventory(lib.dir, &rec)
-	if err != nil || rec.Inventory != inv {
-		return errors.New("知识库内容与保存记录不符，请重新检查")
+	var inv string
+	var statSig string
+	if useInvCache {
+		if sig, statErr := knowledgeDirStat(lib.dir); statErr == nil {
+			statSig = sig
+			if cached, ok := editorInvCache[lib.dir]; ok && cached.statSig == sig && cached.inventory == rec.Inventory {
+				inv = cached.inventory
+			}
+		}
+	}
+	if inv == "" {
+		var err error
+		inv, err = checkInventory(lib.dir, &rec)
+		if err != nil || rec.Inventory != inv {
+			return errors.New("知识库内容与保存记录不符，请重新检查")
+		}
+		if statSig == "" {
+			statSig, _ = knowledgeDirStat(lib.dir)
+		}
+		if statSig != "" {
+			editorInvCache[lib.dir] = cachedInvEntry{statSig: statSig, inventory: inv}
+		}
 	}
 	lib.savedLive, lib.inventory = live, inv
 	return nil
 }
 
 func (lib localEditorLibrary) recheck() error {
-	current, err := resolveEditorLibrary(lib.slotName)
+	return lib.recheckMode(false)
+}
+
+func (lib localEditorLibrary) recheckMode(readOnly bool) error {
+	current, err := resolveEditorLibraryMode(lib.slotName, readOnly)
 	if err != nil {
 		return err
 	}
@@ -287,19 +617,52 @@ func (lib localEditorLibrary) run(tmp, dir, operation, libraryKey string, reques
 	return reply, lib.recheck()
 }
 
+func (lib localEditorLibrary) runRead(operation, libraryKey string, request map[string]any) (localEditorReply, error) {
+	request["operation"] = operation
+	var reply localEditorReply
+	var err error
+	if isRealEditorAdapter() {
+		appDir := localEditorAppDirOverride
+		if appDir == "" {
+			appDir = filepath.Join(os.Getenv("APPDATA"), "Nonoka X")
+		}
+		reply, err = runEditorDaemonRead(appDir, lib.dir, lib.savedLive != "", request)
+	} else {
+		tmp, tmpErr := os.MkdirTemp("", "finesub-read-")
+		if tmpErr != nil {
+			return localEditorReply{}, tmpErr
+		}
+		defer os.RemoveAll(tmp)
+		dir := lib.dir
+		if lib.savedLive != "" {
+			dir = filepath.Join(tmp, "input")
+			if err := copyFileAtomic(filepath.Join(lib.dir, "knowledge.sqlite"), filepath.Join(dir, "knowledge.sqlite")); err != nil {
+				return localEditorReply{}, err
+			}
+		}
+		request["source"] = filepath.Join(dir, "knowledge.sqlite")
+		reply, err = runEditorRequest(tmp, request)
+	}
+	if err != nil {
+		return reply, err
+	}
+	if reply.LibraryID == "" {
+		return reply, errors.New("无法读取本机词条处理结果")
+	}
+	if operation != "editor_list" && libraryKey != lib.key(reply.LibraryID) {
+		return reply, errEditorSwitched
+	}
+	return reply, lib.recheckMode(true)
+}
+
 func (s *shellService) ListLocalEntries(slotName string) (LocalEntryList, error) {
 	nonokaMu.Lock()
 	defer nonokaMu.Unlock()
-	lib, err := resolveEditorLibrary(slotName)
+	lib, err := resolveEditorLibraryMode(slotName, true)
 	if err != nil {
 		return LocalEntryList{}, err
 	}
-	tmp, err := os.MkdirTemp("", "finesub-entries-")
-	if err != nil {
-		return LocalEntryList{}, err
-	}
-	defer os.RemoveAll(tmp)
-	reply, err := lib.run(tmp, lib.dir, "editor_list", "", map[string]any{})
+	reply, err := lib.runRead("editor_list", "", map[string]any{})
 	if err != nil {
 		return LocalEntryList{}, err
 	}
@@ -330,16 +693,11 @@ func readLocalEntry(slotName, libraryKey, id string) (LocalEntry, error) {
 	if libraryKey == "" || id == "" {
 		return LocalEntry{}, errors.New("请选择本机词条")
 	}
-	lib, err := resolveEditorLibrary(slotName)
+	lib, err := resolveEditorLibraryMode(slotName, true)
 	if err != nil {
 		return LocalEntry{}, err
 	}
-	tmp, err := os.MkdirTemp("", "finesub-read-")
-	if err != nil {
-		return LocalEntry{}, err
-	}
-	defer os.RemoveAll(tmp)
-	reply, err := lib.run(tmp, lib.dir, "editor_read", libraryKey, map[string]any{"id": id})
+	reply, err := lib.runRead("editor_read", libraryKey, map[string]any{"id": id})
 	if err != nil {
 		return LocalEntry{}, err
 	}
@@ -619,6 +977,12 @@ func (lib localEditorLibrary) commit(candidate, before string) error {
 	})
 	if err != nil && target != lib.dir {
 		_ = os.Remove(target) // Only remove a newly created, empty live directory.
+	}
+	if err == nil {
+		delete(editorInvCache, lib.dir)
+		if target != "" {
+			delete(editorInvCache, target)
+		}
 	}
 	return err
 }

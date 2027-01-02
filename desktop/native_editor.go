@@ -33,20 +33,22 @@ type editorPreferences struct {
 // Only the editor's own selection changes. Slot activation, rollback and
 // writes to the current working directory remain the library manager's job.
 type editorState struct {
-	slots    []NonokaSlotItem
-	slot     string
-	library  LocalEntryList
-	document *editorDocument
-	create   *editorCreateForm
-	pending  map[string]bool
-	width    float32
-	widthAt  time.Time
-	query    string
-	category int
-	list     ui.ListState
-	visible  []int
-	selected int
-	message  string
+	slots     []NonokaSlotItem
+	slot      string
+	library   LocalEntryList
+	document  *editorDocument
+	create    *editorCreateForm
+	pending   map[string]bool
+	width     float32
+	widthAt   time.Time
+	query     string
+	category  int
+	list      ui.ListState
+	visible   []int
+	selected  int
+	loadingID string
+	readGen   uint64
+	message   string
 }
 
 type editorDocument struct {
@@ -194,6 +196,8 @@ func (a *nativeApp) openEditorLibrary(slot string, refresh bool, expected string
 		return
 	}
 	e := &a.editor
+	e.readGen++
+	e.loadingID = ""
 	e.message = ""
 	reopen := refresh && e.library.LibraryKey != ""
 	if reopen {
@@ -306,27 +310,44 @@ func (a *nativeApp) loadEditorEntry(id string, discard bool) {
 		return
 	}
 	slot, library := e.slot, e.library.LibraryKey
-	var doc *editorDocument
+	e.readGen++
+	gen := e.readGen
+	e.loadingID = id
 	e.message = ""
-	a.task("正在读取词条", func() error {
-		var err error
-		doc, err = a.readEditorDocument(slot, library, id)
-		return err
-	}, func(err error) {
-		if err != nil {
-			e.message = err.Error()
-			return
+	for idx, entryIdx := range e.visible {
+		if e.library.Entries[entryIdx].ID == id {
+			e.selected = idx
+			break
 		}
-		if discard {
-			// Delete only the draft the user actually chose to discard.
-			if err := a.swapState(e.key("draft"), draftValue(e.document.stored), nil); err != nil {
-				e.message = err.Error()
+	}
+	run := func() {
+		doc, err := a.readEditorDocument(slot, library, id)
+		a.update(func() {
+			if e.readGen != gen || a.route != "local/edit" || e.slot != slot || e.library.LibraryKey != library {
 				return
 			}
-			doc = newEditorDocument(doc.entry, nil, editorPosition{e.document.scrollY})
-		}
-		a.showEditorDocument(doc)
-	})
+			e.loadingID = ""
+			if err != nil {
+				e.message = err.Error()
+				e.filterEditorEntries()
+				return
+			}
+			if discard && e.document != nil {
+				// Delete only the draft the user actually chose to discard.
+				if err := a.swapState(e.key("draft"), draftValue(e.document.stored), nil); err != nil {
+					e.message = err.Error()
+					return
+				}
+				doc = newEditorDocument(doc.entry, nil, editorPosition{e.document.scrollY})
+			}
+			a.showEditorDocument(doc)
+		})
+	}
+	if a.win == nil {
+		run()
+	} else {
+		go run()
+	}
 }
 
 func (a *nativeApp) showEditorDocument(doc *editorDocument) {
@@ -402,6 +423,8 @@ func (a *nativeApp) saveEditor(confirmed bool) {
 		Content: d.content, Confirmed: confirmed,
 	}
 	svc := a.svc
+	e.readGen++
+	e.loadingID = ""
 	e.message = ""
 	var result LocalEntrySaveResult
 	a.task("正在保存词条", func() error {

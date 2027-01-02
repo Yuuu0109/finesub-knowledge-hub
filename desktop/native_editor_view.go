@@ -90,6 +90,8 @@ func (a *nativeApp) viewEditor(c *ui.Context) {
 			switch {
 			case a.busy != "":
 				muted(c, "正在读取知识库…")
+			case e.loadingID != "":
+				muted(c, "正在读取词条…")
 			case e.library.LibraryKey != "":
 				muted(c, "当前知识库暂无词条")
 			case len(e.slots) == 0:
@@ -216,13 +218,18 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 	e := &a.editor
 	d := e.document
 	readOnly := e.library.ReadOnlyReason != ""
+	loading := e.loadingID != ""
 	t := c.Theme()
 	libraryHeader(c, d.entry.Name, func() {
-		status := ui.Text(c, d.saveStatus(readOnly)).Role(ui.RoleStatus).SingleLine().Shrink(0).FontSize(12).TextColor(t.TextMuted)
-		if d.dirty() {
+		statusText := d.saveStatus(readOnly)
+		if loading {
+			statusText = "正在读取词条…"
+		}
+		status := ui.Text(c, statusText).Role(ui.RoleStatus).SingleLine().Shrink(0).FontSize(12).TextColor(t.TextMuted)
+		if !loading && d.dirty() {
 			status.TextColor(t.Warning)
 		}
-		primaryButton(c, "保存").Shrink(0).Tooltip("保存到本机 (Ctrl+S)").Disabled(!d.dirty() || readOnly || a.busy != "").OnClick(func() { a.saveEditor(false) })
+		primaryButton(c, "保存").Shrink(0).Tooltip("保存到本机 (Ctrl+S)").Disabled(!d.dirty() || readOnly || loading || a.busy != "").OnClick(func() { a.saveEditor(false) })
 	})
 	if d.message != "" {
 		ui.Text(c, d.message).TextColor(t.Danger).Padding(4, 12).MaxLines(2).Tooltip(d.message)
@@ -262,7 +269,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 			d.body.Run(editor.Find)
 		}
 		menuButton(c, "更多", func(m *ui.Menu) {
-			if m.Item("重新加载").Disabled(a.busy != "").Chosen() {
+			if m.Item("重新加载").Disabled(a.busy != "" || loading).Chosen() {
 				a.reloadEditor()
 			}
 			if m.Item("格式说明").Chosen() {
@@ -272,7 +279,7 @@ func (a *nativeApp) editorBody(c *ui.Context) {
 	})
 	switch d.tab {
 	case 0:
-		d.body.ReadOnly = readOnly || a.busy != ""
+		d.body.ReadOnly = readOnly || loading || a.busy != ""
 		d.body.RenderFindBar = editorFindBar
 		if d.body.Theme == nil {
 			d.body.Theme = editor.DefaultTheme(t)

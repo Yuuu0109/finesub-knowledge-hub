@@ -15,6 +15,47 @@ type editorCreateForm struct {
 	ai                *editorGeneration
 }
 
+func (f *editorCreateForm) hasUnsaved() bool {
+	if f == nil {
+		return false
+	}
+	if strings.TrimSpace(f.name) != "" || strings.TrimSpace(f.intro) != "" {
+		return true
+	}
+	if f.ai != nil {
+		if f.ai.request != nil || strings.TrimSpace(f.ai.description) != "" ||
+			strings.TrimSpace(f.ai.draft.Body) != "" || strings.TrimSpace(f.ai.draft.Name) != "" ||
+			strings.TrimSpace(f.ai.draft.Intro) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *nativeApp) requestCloseEditorCreate() {
+	f := a.editor.create
+	if f == nil || a.busy != "" {
+		return
+	}
+	closeNow := func() {
+		if a.editor.create != nil {
+			if a.editor.create.ai != nil {
+				a.editor.create.ai.stop()
+			}
+			a.editor.create = nil
+		}
+	}
+	if !f.hasUnsaved() {
+		closeNow()
+		return
+	}
+	body := "关闭后已填写的词条内容或 AI 草稿将丢失。"
+	if f.ai != nil && f.ai.request != nil {
+		body = "关闭将停止正在进行的 AI 生成，并丢弃已填写的内容。"
+	}
+	a.confirm("放弃未创建的内容？", body, closeNow)
+}
+
 func (a *nativeApp) openEditorCreate() {
 	e := &a.editor
 	if a.busy != "" || e.create != nil || e.library.LibraryKey == "" || e.library.ReadOnlyReason != "" {
@@ -39,8 +80,8 @@ func (a *nativeApp) viewEditorCreate(c *ui.Context) {
 	}
 	busy := a.busy != ""
 	var closeForm func()
-	if !busy {
-		closeForm = func() { e.create = nil }
+	if !busy && a.dialog.yes == nil {
+		closeForm = a.requestCloseEditorCreate
 	}
 	nativeDialog(c, "新建词条", 550, closeForm, func() {
 		if dialogTabs(c, &f.tab, "词条分类", busy, "主播档案", "通用知识", "翻译风格") {
@@ -64,7 +105,7 @@ func (a *nativeApp) viewEditorCreate(c *ui.Context) {
 				return
 			}
 			if standardControl(secondaryButton(c, "取消")).Disabled(busy).Clicked() {
-				e.create = nil
+				a.requestCloseEditorCreate()
 				return
 			}
 			ready := !busy && strings.TrimSpace(f.name) != "" && strings.TrimSpace(f.intro) != ""
@@ -146,6 +187,8 @@ func (a *nativeApp) createEditorEntry() {
 		return
 	}
 	svc := a.svc
+	e.readGen++
+	e.loadingID = ""
 	var result LocalEntryCreateResult
 	a.task("正在新建词条", func() error {
 		var err error
